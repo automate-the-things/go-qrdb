@@ -170,6 +170,112 @@ func TestCountQuotaUsage_RaisesNeverLowersAndRecounts(t *testing.T) {
 	}
 }
 
+// An older record holds a role slot for the built-in Owner. The first count
+// frees that one slot and no other, and no later count or write undoes it.
+func TestCountQuotaUsage_FreesTheOwnersRoleSlotOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		recorded, existing, counted int64
+	}{
+		{"Owner alone", 1, 0, 0},
+		{"Owner and a create in flight", 2, 0, 1},
+		{"Owner and a custom role", 2, 1, 1},
+		{"no slot for Owner", 1, 1, 1},
+		{"roles that predate the metering", 1, 3, 3},
+		{"nothing recorded", 0, 0, 0},
+	} {
+		for name, c := range racedServices(t) {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				ctx := context.Background()
+				svc := c.svc.(interface {
+					quotaUsageSetter
+					CountQuotaUsage(context.Context, string, quota.Resource, func(context.Context) (int64, error)) error
+				})
+				count := func(existing, want int64) {
+					t.Helper()
+					if err := svc.CountQuotaUsage(ctx, "acme", quota.ResourceRoles, func(context.Context) (int64, error) { return existing, nil }); err != nil {
+						t.Fatalf("CountQuotaUsage: %v", err)
+					}
+					if got, err := c.svc.GetQuotaUsage(ctx, "acme", quota.ResourceRoles); err != nil || got != want {
+						t.Fatalf("usage = %d, %v, want %d", got, err, want)
+					}
+				}
+				if tc.recorded > 0 {
+					if _, err := svc.SetQuotaUsage(ctx, "acme", quota.ResourceRoles, tc.recorded); err != nil {
+						t.Fatalf("SetQuotaUsage: %v", err)
+					}
+				}
+				count(tc.existing, tc.counted)
+
+				// A create in flight is not taken for Owner, whatever else
+				// is written to the record in between.
+				for write, do := range recordWrites {
+					if _, err := do(ctx, c.svc); err != nil {
+						t.Fatalf("%s: %v", write, err)
+					}
+				}
+				if _, err := c.svc.IncrementQuotaUsage(ctx, "acme", quota.ResourceRoles, 1); err != nil {
+					t.Fatalf("IncrementQuotaUsage: %v", err)
+				}
+				count(tc.existing, tc.counted+1)
+			})
+		}
+	}
+}
+
+// Of two first counts only one frees the slot, and a create that reserved
+// beside them keeps its own.
+func TestCountQuotaUsage_ConcurrentFirstCountsFreeOneSlot(t *testing.T) {
+	for name, c := range racedServices(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			svc := c.svc.(interface {
+				quotaUsageSetter
+				CountQuotaUsage(context.Context, string, quota.Resource, func(context.Context) (int64, error)) error
+			})
+			none := func(context.Context) (int64, error) { return 0, nil }
+			if _, err := svc.SetQuotaUsage(ctx, "acme", quota.ResourceRoles, 1); err != nil {
+				t.Fatalf("SetQuotaUsage: %v", err)
+			}
+			// The racing create brings the counter back to the value the
+			// first count read.
+			c.race.write = func() {
+				if err := svc.CountQuotaUsage(ctx, "acme", quota.ResourceRoles, none); err != nil {
+					t.Errorf("racing CountQuotaUsage: %v", err)
+				}
+				if _, err := c.svc.IncrementQuotaUsage(ctx, "acme", quota.ResourceRoles, 1); err != nil {
+					t.Errorf("racing IncrementQuotaUsage: %v", err)
+				}
+			}
+			if err := svc.CountQuotaUsage(ctx, "acme", quota.ResourceRoles, none); err != nil {
+				t.Fatalf("CountQuotaUsage: %v", err)
+			}
+			if got, err := c.svc.GetQuotaUsage(ctx, "acme", quota.ResourceRoles); err != nil || got != 1 {
+				t.Fatalf("usage = %d, %v, want 1 for the racing create", got, err)
+			}
+		})
+	}
+}
+
+// A count that records no usage gives the record no quotas, so the tenant
+// keeps inheriting the default limits.
+func TestCountQuotaUsage_ACountOfNoRolesStoresNoQuotas(t *testing.T) {
+	for name, c := range racedServices(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			svc := c.svc.(interface {
+				CountQuotaUsage(context.Context, string, quota.Resource, func(context.Context) (int64, error)) error
+			})
+			if err := svc.CountQuotaUsage(ctx, "acme", quota.ResourceRoles, func(context.Context) (int64, error) { return 0, nil }); err != nil {
+				t.Fatalf("CountQuotaUsage: %v", err)
+			}
+			if info, err := c.svc.GetTenant(ctx, "acme"); err != nil || info.Quotas != nil {
+				t.Fatalf("record = %+v, %v, want no quotas", info, err)
+			}
+		})
+	}
+}
+
 func TestUpdateQuotas_KeepsUsage(t *testing.T) {
 	for name, c := range racedServices(t) {
 		t.Run(name, func(t *testing.T) {

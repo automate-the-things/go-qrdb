@@ -152,10 +152,14 @@ func TestRoleQuota_BuiltInRolesAreNotMetered(t *testing.T) {
 	kv := newMemKVStore()
 	s := newMeteredRoleStore(t, kv, q)
 	ctx := context.Background()
-	for _, r := range BuiltInRoles("acme") {
+	owner := OwnerRole("acme")
+	for _, r := range append(BuiltInRoles("acme"), owner) {
 		if _, err := s.CreateRole(ctx, &CreateRoleRequest{ID: r.ID, Name: r.Name, TenantID: "acme", Permissions: r.Permissions}); err != nil {
 			t.Fatalf("CreateRole(%s): %v", r.Name, err)
 		}
+	}
+	if _, ok := errors.AsType[*SystemRoleImmutableError](s.DeleteRole(ctx, owner.ID)); !ok {
+		t.Fatal("DeleteRole(Owner) was not refused as a system role")
 	}
 	q.requireCount(t, "acme", 0, 0)
 
@@ -187,6 +191,35 @@ func TestRoleQuota_CountsRolesHeldBeforeTheFirstReservation(t *testing.T) {
 	_, err = newMeteredRoleStore(t, kv, q).CreateRole(context.Background(), customRole("newer"))
 	if exceeded, ok := errors.AsType[*quota.ExceededError](err); !ok || exceeded.Current != 1 {
 		t.Fatalf("CreateRole = %v, want *quota.ExceededError with the older role counted", err)
+	}
+}
+
+// Owner is exempt by its canonical ID. A record from a store that did not
+// reserve the name can hold it under another one, and that role counts.
+func TestRoleQuota_OnlyTheCanonicalOwnerIsExempt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		id   string
+		want int64
+	}{
+		"canonical id": {id: OwnerRole("acme").ID, want: 0},
+		"another id":   {id: "imported-owner", want: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			kv := newMemKVStore()
+			for key, value := range map[string]string{
+				tenantIndexKey("acme", tc.id):       tc.id,
+				nameIndexKey("acme", RoleNameOwner): tc.id,
+			} {
+				if err := kv.Put(ctx, key, []byte(value)); err != nil {
+					t.Fatalf("Put: %v", err)
+				}
+			}
+			got, err := newMeteredRoleStore(t, kv, newMemQuota(1)).countCustomRoles(ctx, "acme")
+			if err != nil || got != tc.want {
+				t.Fatalf("countCustomRoles = %d (%v), want %d", got, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -344,8 +377,9 @@ func TestRoleQuota_AFailedDeleteKeepsTheSlot(t *testing.T) {
 			t.Fatalf("CreateRole: %v", err)
 		}
 		kv.getErr = failKey(key)
-		if err := s.deleteMeteredPrimary(ctx, "acme", "ops-id"); !errors.Is(err, errQuotaFault) {
-			t.Fatalf("deleteMeteredPrimary = %v, want the store's failure", err)
+		// DeleteRole frees the slot when removed is true, whatever the error.
+		if removed, err := s.deleteMeteredPrimary(ctx, "ops-id"); removed || !errors.Is(err, errQuotaFault) {
+			t.Fatalf("deleteMeteredPrimary = %t, %v, want false and the store's failure", removed, err)
 		}
 		q.requireCount(t, "acme", 1, 0)
 		requireRoleStored(t, kv.memKVStore, "ops-id", true)

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -85,9 +86,18 @@ func newMeteredTenants(limits quota.Quotas) *meteredTenants {
 	return &meteredTenants{limits: limits, usage: map[quota.Resource]int64{}}
 }
 
+// startUntilCleanup runs releases as the work of a node that stops when the
+// test ends.
+func startUntilCleanup(t *testing.T) func(func(ctx context.Context)) bool {
+	t.Helper()
+	work := &nodeWork{}
+	t.Cleanup(work.stop)
+	return work.start
+}
+
 func boundQuota(t *testing.T, tenants tenant.TenantServicer) *identityQuota {
 	t.Helper()
-	q := &identityQuota{}
+	q := &identityQuota{start: startUntilCleanup(t)}
 	if err := q.bind(tenants, discardLog()); err != nil {
 		t.Fatalf("bind: %v", err)
 	}
@@ -186,24 +196,27 @@ func TestIdentityQuota_StoreFailures(t *testing.T) {
 }
 
 func TestIdentityQuota_ReleaseOutlivesACancelledCaller(t *testing.T) {
-	tenants := newMeteredTenants(quota.Quotas{MaxUsers: 1})
-	q := boundQuota(t, tenants)
-	ctx, cancel := context.WithCancel(context.Background())
-	if err := q.Reserve(ctx, "acme", quota.ResourceUsers, holds(0)); err != nil {
-		t.Fatalf("Reserve: %v", err)
-	}
-	cancel()
-	q.Release(ctx, "acme", quota.ResourceUsers)
-	if tenants.releaseCtx != nil || tenants.usage[quota.ResourceUsers] != 0 {
-		t.Fatalf("release saw context error %v and left usage %d, want nil and 0",
-			tenants.releaseCtx, tenants.usage[quota.ResourceUsers])
-	}
+	synctest.Test(t, func(t *testing.T) {
+		tenants := newMeteredTenants(quota.Quotas{MaxUsers: 1})
+		q := boundQuota(t, tenants)
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := q.Reserve(ctx, "acme", quota.ResourceUsers, holds(0)); err != nil {
+			t.Fatalf("Reserve: %v", err)
+		}
+		cancel()
+		q.Release(ctx, "acme", quota.ResourceUsers)
+		synctest.Wait()
+		if tenants.releaseCtx != nil || tenants.usage[quota.ResourceUsers] != 0 {
+			t.Fatalf("release saw context error %v and left usage %d, want nil and 0",
+				tenants.releaseCtx, tenants.usage[quota.ResourceUsers])
+		}
+	})
 }
 
 // Stores built with IdentityQuotaOptions hold a tenant to its limits.
 func TestIdentityQuotaOptions_StoresEnforceTheLimits(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
-	userQuota, roleQuota, err := IdentityQuotaOptions(newMeteredTenants(quota.Quotas{MaxUsers: 1, MaxRoles: 1}), discardLog())
+	userQuota, roleQuota, err := IdentityQuotaOptions(t.Context(), newMeteredTenants(quota.Quotas{MaxUsers: 1, MaxRoles: 1}), discardLog())
 	if err != nil {
 		t.Fatalf("IdentityQuotaOptions: %v", err)
 	}

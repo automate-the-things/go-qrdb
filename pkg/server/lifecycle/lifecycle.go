@@ -1197,7 +1197,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		userOpts = append(userOpts, user.WithAuditLogger(infra.AuditLogger))
 	}
 	// Bound to the tenant service once that is built, below.
-	iamQuota := &identityQuota{}
+	iamQuota := &identityQuota{start: n.work.start}
 	userOpts = append(userOpts, user.WithQuota(iamQuota))
 	userSvc, err := user.NewStore(authStore, userIDGen, userOpts...)
 	if err != nil {
@@ -2143,8 +2143,13 @@ type identityQuota struct {
 	usage   service.QuotaUsageRecorder
 	log     *slog.Logger
 
-	// owed holds the units whose return failed. They stay counted until the
-	// next reservation of the same tenant and resource returns them.
+	// start runs a release as the node's own work, under a context that ends
+	// with the node, and reports whether it did. See nodeWork.start.
+	start func(fn func(ctx context.Context)) bool
+
+	// owed holds the units whose return failed. They stay counted until a
+	// retry or the next reservation of the same tenant and resource returns
+	// them.
 	mu   sync.Mutex
 	owed map[quotaUnit]*owedUnits
 }
@@ -2165,9 +2170,12 @@ type owedUnits struct {
 }
 
 // IdentityQuotaOptions returns the store options that hold the tenants of
-// tenantSvc to their user and role limits.
-func IdentityQuotaOptions(tenantSvc tenant.TenantServicer, log *slog.Logger) (user.Option, role.Option, error) {
-	q := &identityQuota{}
+// tenantSvc to their user and role limits. ctx lasts as long as the node: the
+// slots being given back in the background are given up when it ends.
+func IdentityQuotaOptions(ctx context.Context, tenantSvc tenant.TenantServicer, log *slog.Logger) (user.Option, role.Option, error) {
+	work := &nodeWork{}
+	context.AfterFunc(ctx, work.stop)
+	q := &identityQuota{start: work.start}
 	if err := q.bind(tenantSvc, log); err != nil {
 		return nil, nil, err
 	}
@@ -2207,7 +2215,10 @@ func (q *identityQuota) Reserve(ctx context.Context, tenantID string, resource q
 	if q.checker == nil {
 		return nil
 	}
-	q.returnOwed(ctx, quotaUnit{tenantID: tenantID, resource: resource})
+	unit := quotaUnit{tenantID: tenantID, resource: resource}
+	if n, err := q.returnOwed(ctx, unit); n > 0 {
+		q.logNotReturned(unit, n, err)
+	}
 	err := q.reserve(ctx, tenantID, resource, held)
 	if exceeded, ok := errors.AsType[*tenant.QuotaExceededError](err); ok {
 		return &quota.ExceededError{TenantID: tenantID, Resource: resource, Current: exceeded.Current, Limit: exceeded.Limit}
@@ -2235,19 +2246,78 @@ func (q *identityQuota) reserve(ctx context.Context, tenantID string, resource q
 	return err
 }
 
+const (
+	// The pause between two tries of a failed release doubles from the first
+	// to the second of these.
+	releaseRetryMin = 10 * time.Millisecond
+	releaseRetryMax = time.Second
+
+	// releaseWait is the longest a caller waits for the first try.
+	releaseWait = time.Second
+)
+
 // Release gives one unit back, under a context detached from the caller's: a
-// create that failed because its deadline expired still returns its slot. A
-// unit whose return fails is owed until the next Reserve.
+// create that failed because its deadline expired still returns its slot. It
+// runs as the node's own work, and the caller waits only for the first try,
+// for at most releaseWait and half of what its deadline leaves.
+//
+// A failure that provably freed nothing is tried again until that context or
+// the node ends, and a unit still not returned then is owed until the next
+// Reserve, which recounts the objects held after returning it. A return of
+// unknown outcome is never repeated: a second one could free the slot of a
+// create in progress.
 func (q *identityQuota) Release(ctx context.Context, tenantID string, resource quota.Resource) {
 	if q.usage == nil {
 		return
 	}
-	rctx, cancel := database.DropRollbackContext(ctx)
-	defer cancel()
 	unit := quotaUnit{tenantID: tenantID, resource: resource}
-	if q.giveBack(rctx, unit, 1) {
+	tried := make(chan struct{})
+	started := q.start(func(nodeCtx context.Context) {
+		rctx, cancel := database.DropRollbackContext(ctx)
+		defer cancel()
+		defer context.AfterFunc(nodeCtx, cancel)()
+		q.release(rctx, unit, tried)
+	})
+	if !started {
+		// The node is stopping and nothing may outlive this call.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseWait)
+		defer cancel()
+		if err := q.lower(rctx, unit, 1); err != nil {
+			q.logNotReturned(unit, 1, err)
+		}
 		return
 	}
+	wait := releaseWait
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)/2)
+	}
+	select {
+	case <-tried:
+	case <-time.After(wait):
+	}
+}
+
+// release lowers unit's counter by one and closes tried after the first try.
+// A unit that one provably did not return is owed from then on, so that a
+// create arriving between two tries returns it itself.
+func (q *identityQuota) release(ctx context.Context, unit quotaUnit, tried chan<- struct{}) {
+	err := q.lower(ctx, unit, 1)
+	owed := releaseNotApplied(err)
+	if owed {
+		q.owe(unit)
+	}
+	close(tried)
+	for pause := releaseRetryMin; owed && waitRetry(ctx, pause); pause = min(2*pause, releaseRetryMax) {
+		_, err = q.returnOwed(ctx, unit)
+		owed = err != nil
+	}
+	if err != nil {
+		q.logNotReturned(unit, 1, err)
+	}
+}
+
+// owe queues one unit whose return changed nothing.
+func (q *identityQuota) owe(unit quotaUnit) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.owed[unit] == nil {
@@ -2259,44 +2329,85 @@ func (q *identityQuota) Release(ctx context.Context, tenantID string, resource q
 	q.owed[unit].n++
 }
 
+// waitRetry waits for pause and reports whether ctx outlasted it.
+func waitRetry(ctx context.Context, pause time.Duration) bool {
+	select {
+	case <-time.After(pause):
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// releaseNotApplied reports whether err proves that a decrement changed
+// nothing: every swap lost to another writer, the record could not be read, or
+// the store refused the write. An unmarked error may hide a committed write.
+func releaseNotApplied(err error) bool {
+	if errors.Is(err, service.ErrOutcomeUnknown) {
+		return false
+	}
+	if errors.Is(err, tenant.ErrConcurrentUpdate) || errors.Is(err, service.ErrNotStored) || errors.Is(err, kvstore.ErrNotApplied) {
+		return true
+	}
+	read, ok := errors.AsType[*tenant.StoreError](err)
+	return ok && read.Op == "get" && read.ReadTransient()
+}
+
 // returnOwed lowers unit's counter by the units whose return failed before.
-// When that fails again they stay owed and the counter stays too high: a
-// create may then be refused below the limit, but none passes beyond it.
-func (q *identityQuota) returnOwed(ctx context.Context, unit quotaUnit) {
+// When that provably changed nothing they stay owed; when its outcome is
+// unknown they are dropped, so that they cannot be returned twice. Either way
+// the counter may stay too high: a create may then be refused below the
+// limit, but none passes beyond it. An error says that units are still owed,
+// and the count how many of them this call tried to return.
+func (q *identityQuota) returnOwed(ctx context.Context, unit quotaUnit) (int64, error) {
 	q.mu.Lock()
 	owed := q.owed[unit]
 	settled := owed == nil || owed.n == 0
 	q.mu.Unlock()
 	if settled {
-		return
+		return 0, nil
 	}
 	select {
 	case owed.returning <- struct{}{}:
 		defer func() { <-owed.returning }()
 	case <-ctx.Done():
-		return
+		return 0, &kvstore.NotAppliedError{Err: ctx.Err()}
 	}
 	q.mu.Lock()
 	n := owed.n
 	q.mu.Unlock()
-	if n == 0 || !q.giveBack(ctx, unit, n) {
-		return
+	if n == 0 {
+		return 0, nil
+	}
+	if err := q.lower(ctx, unit, n); err != nil {
+		if releaseNotApplied(err) {
+			return n, err
+		}
+		q.logNotReturned(unit, n, err)
 	}
 	q.mu.Lock()
 	owed.n -= n
 	q.mu.Unlock()
+	return 0, nil
 }
 
-// giveBack lowers unit's counter by n, and logs and reports a failure to. A
-// tenant without a record has no counter to lower.
-func (q *identityQuota) giveBack(ctx context.Context, unit quotaUnit, n int64) bool {
+// lower lowers unit's counter by n. A tenant without a record has no counter
+// to lower.
+func (q *identityQuota) lower(ctx context.Context, unit quotaUnit, n int64) error {
 	_, err := q.usage.DecrementQuotaUsage(ctx, unit.tenantID, unit.resource, n)
-	if err == nil || errors.Is(err, tenant.ErrTenantNotFound) {
-		return true
+	if errors.Is(err, tenant.ErrTenantNotFound) {
+		return nil
 	}
-	q.log.Warn("quota units not returned, retrying before the tenant's next create",
+	return err
+}
+
+func (q *identityQuota) logNotReturned(unit quotaUnit, n int64, err error) {
+	msg := "quota units not returned, retrying before the tenant's next create"
+	if !releaseNotApplied(err) {
+		msg = "quota units may not have been returned, and the return is not repeated"
+	}
+	q.log.Warn(msg,
 		"tenant_id", unit.tenantID, "resource", unit.resource.String(), "units", n, "error", err)
-	return false
 }
 
 // credentialServiceOptions binds the barrier registry, when the node has one,

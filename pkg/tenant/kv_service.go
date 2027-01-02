@@ -239,11 +239,11 @@ func (s *kvTenantService) readTenantRecord(ctx context.Context, tenantID string)
 	if data == nil {
 		return nil, nil, ErrTenantNotFound
 	}
-	var info TenantInfo
-	if err := json.Unmarshal(data, &info); err != nil {
+	info, err := decodeTenantRecord(data)
+	if err != nil {
 		return nil, nil, &StoreError{Op: "unmarshal", Err: err}
 	}
-	return data, &info, nil
+	return data, info, nil
 }
 
 // checkTenantUpdate runs UpdateTenant's isolation checks of patch against
@@ -614,10 +614,13 @@ func (s *kvTenantService) SetQuotaUsage(ctx context.Context, tenantID string, re
 }
 
 // CountQuotaUsage raises the current-usage counter for the given resource to
-// the number of objects count finds, when the counter is below it. It never
-// lowers the counter, which may hold the reservation of a create in flight,
+// the number of objects count finds, when the counter is below it. It does
+// not lower the counter, which may hold the reservation of a create in flight,
 // and it does not enforce the limit. A metered create calls it before its
 // reservation, so an object that predates the metering is counted.
+//
+// A tenant's first count of roles is the exception: an older record may hold
+// a slot for the built-in Owner, which takes none, and that count frees it.
 func (s *kvTenantService) CountQuotaUsage(ctx context.Context, tenantID string, resource quota.Resource, count func(context.Context) (int64, error)) error {
 	return countUsage(ctx, s, tenantID, resource, count)
 }
