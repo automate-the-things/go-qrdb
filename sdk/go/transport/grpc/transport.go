@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/replicaconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/retryinfo"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/sealedinfo"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/unsentcall"
 )
 
 // Compile-time interface assertions.
@@ -931,6 +932,10 @@ func (t *Transport) buildDialOptions() ([]grpc.DialOption, error) {
 			grpc.WithChainStreamInterceptor(transport.DatabaseStreamClientInterceptor(t.activeDatabase)),
 		)
 	}
+
+	// Last, so that it sees the call itself: a unary RPC that found no
+	// connection carries *transport.ConnectionError, a lost answer does not.
+	opts = append(opts, grpc.WithChainUnaryInterceptor(unsentcall.UnaryClientInterceptor(t.config.Address)))
 
 	// Override grpc-go's own 4 MiB CLIENT-side receive default: see
 	// transport.DefaultClientMaxRecvMessageBytes's doc comment for why a
