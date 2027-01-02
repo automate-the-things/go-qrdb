@@ -1,6 +1,6 @@
 # Certificate Authority — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb ca` — post-init Certificate Authority operations. It is
@@ -96,7 +96,8 @@ serial with `qrdb ca revoke --serial`. It is listed by `qrdb ca list` like any
 certificate your CA issued.
 
 Refused with an invalid-argument error: a principal named for a built-in
-role (`so`, `admin`, `operator`, `user`, `auditor`), a permission the server does not know, a repeated
+role (`so`, `admin`, `operator`, `user`, `auditor`, `tenant-agent`), a
+permission the server does not know, a repeated
 permission, more than 64 permissions, or a `--ttl` over `24h`. Refused with a
 permission error: a caller in the `system` tenant, and a caller that is itself
 authenticated by a delegation.
@@ -229,6 +230,7 @@ your credential is in:
 | Command | Refused when |
 |---|---|
 | `ca issue --username <u>` / `ca enroll --username <u>` | `<u>` is not an account of your tenant (not found) |
+| the same two | `<u>` holds your tenant's SO role, or its Owner role and you do not hold Owner yourself (`PERMISSION_DENIED`) |
 | `ca list --tenant-id <t>` | `<t>` is not your tenant — whoever you are, `system` included (`PERMISSION_DENIED`) |
 | `ca revoke --serial <s>` | `<s>` belongs to another tenant, or matches no record and you lack `certs:revoke:cross` (`PERMISSION_DENIED`) |
 
@@ -251,7 +253,7 @@ the archive written to `--out`.
 Unavailable when the CLI runs with `GODEBUG=fips140=only`: the format's
 `localKeyId` attribute is a SHA-1 certificate fingerprint, which the Go
 Cryptographic Module refuses to compute under strict enforcement. See
-[../seal/fips140-mode.md](../seal/fips140-mode.md).
+[../barrier-seal/architecture.md](../barrier-seal/architecture.md#sha-1--pkcs12-export-refused-under-strict-enforcement).
 
 | Flag | Type | Meaning |
 |---|---|---|
@@ -272,7 +274,7 @@ The CA certificate is public data and is available even while the barrier is
 sealed:
 
 ```bash
-curl -k https://db.example.com/v1/ca/bootstrap -o ca-bootstrap.pem
+curl -k https://db.example.com:63002/v1/ca/bootstrap -o ca-bootstrap.pem
 ```
 
 That route exists only when a bootstrap certificate is configured — see

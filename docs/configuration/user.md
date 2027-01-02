@@ -10,18 +10,19 @@ Configuring `qrdbd`, and confirming that what you wrote is what is running.
 ## Prerequisites
 
 Access to the daemon's config file and the ability to restart it. Configuration
-is read at boot. Nothing changes it at run time until the SPEC row
-stored-configuration ships ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
+is read at boot. Nothing changes it at run time.
 
 ## How settings are resolved
 
 Four layers, in this order:
 
-1. **Built-in defaults** — every field starts with a production-ready value.
+1. **Built-in defaults** — the values a setting has when nothing else sets it.
 2. **Your YAML** — only the fields you actually write override the defaults.
    Omitting a field leaves the default; it does not zero it.
-3. **`QRDB_` environment variables** — any field, named by its path upper-cased
-   with separators as underscores: `server.host` is `QRDB_SERVER_HOST`.
+3. **`QRDB_` environment variables** — named by the key's path upper-cased
+   with separators as underscores: `server.host` is `QRDB_SERVER_HOST`. A few
+   keys must be in the file first
+   ([which](cli.md#environment-variables)).
 4. **CLI flags you explicitly set** — a flag left at its own default will not
    overwrite what your YAML or environment said.
 
@@ -31,8 +32,7 @@ qrdbd start --config /etc/qrdb/qrdb.yaml
 
 Layer 3 is read while the config file is loaded, so it needs `--config`. If you
 start the daemon with no config file, only the defaults and your flags apply —
-an otherwise empty file is enough to turn the environment layer on. The SPEC
-row stored-configuration removes the need for a file.
+an otherwise empty file is enough to turn the environment layer on.
 
 ## A minimal file
 
@@ -245,10 +245,10 @@ default. If you see a zero, the file loaded (so the key is real), but check
 whether you meant to set it inside a different section than it landed in.
 
 **Your config was refused with `config: validation failed for
-"seal.strategy": must be one of: passphrase, shamir, none`.** The value names no seal strategy; set one of the three.
+"seal.strategy": must be one of: passphrase, shamir, none`.** The value names no seal strategy; set one of the three. The check runs only when `seal.enabled` is true.
 
 **You want to change something without a restart.** Not possible for
-configuration until the SPEC row stored-configuration ships. Some runtime objects are mutable through their own APIs — per
+configuration. Some runtime objects are mutable through their own APIs — per
 database ([../databases/user.md](../databases/user.md)), per tenant
 ([../multi-tenancy/user.md](../multi-tenancy/user.md)), time-series retention
 ([../time-series/user.md](../time-series/user.md)).

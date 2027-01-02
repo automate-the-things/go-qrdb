@@ -18,3 +18,12 @@ c6965e9124268f4d870eb4181fafedcb9456b7ae:pkg/secret/outcome_test.go:generic-api-
 # lines cover only the commit that added it and its forge bot copy.
 2c7c0ab33254f46681ba474625e3f4ef42cf1141:pkg/api/mcp/so_factor_request_test.go:generic-api-key:37
 1a5ab2d8aa46734826a40470736b3c8dd4404f57:pkg/api/mcp/so_factor_request_test.go:generic-api-key:37
+
+# #2866: the sample watch event in docs/watch/api.md shows its key as the wire
+# carries it, in base64: the value is the encoding of "app/config/timeout", a
+# made-up key name, once in "kv" and once in "prev_kv". These lines cover only
+# the commit that added the sample and the lane commit it is a copy of.
+483577744b590bfd3cd86740e1723f7c57a0bc4b:docs/watch/api.md:generic-api-key:68
+483577744b590bfd3cd86740e1723f7c57a0bc4b:docs/watch/api.md:generic-api-key:69
+8da372d92da4aea25dbcee2dc9eda8c407fe8966:docs/watch/api.md:generic-api-key:68
+8da372d92da4aea25dbcee2dc9eda8c407fe8966:docs/watch/api.md:generic-api-key:69

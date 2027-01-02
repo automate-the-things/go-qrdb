@@ -33,8 +33,8 @@ type CertProvider interface {
 }
 ```
 
-`DefaultCertProvider` issues ECDSA P-256 client certificates with the Go
-standard library, stores the CA key like every other replicated system
+`DefaultCertProvider` signs client certificates with an ECDSA P-256 CA key and
+the Go standard library, stores the CA key like every other replicated system
 record — no additional per-record encryption of its own; this node's own
 at-rest storage encryption, when configured, protects the on-disk copy,
 exactly as for the cluster CA (Key A) — never holds a client's private key, and
@@ -77,7 +77,7 @@ for an instant, and a response that carries one is a credential in transit.
   bootstrap its own mTLS.
 - **A revocation *list* rather than a blocklist.** The default provider records
   revocation as a key per serial (`__sys:certs_revoked/{serial}`) and does not
-  generate a CRL. That is a real limitation, and it is the main reason a
+  generate a CRL. An isolated tenant's markers are in its home store. That is a real limitation, and it is the main reason a
   deployment with external relying parties wants the go-xkms provider.
 - **Leaving the CA key outside the barrier.** Rejected: the CA key is the most
   valuable secret in the system. The barrier gates whether this process will
@@ -139,11 +139,11 @@ request -> AuthMiddleware -> MTLSAuthenticator
                                |
                                +-- RevocationChecker (bounded-TTL cache)
                                |     |
-                               |     +-- CertProvider.IsRevoked -> replicated KV
+                               |     +-- CertProvider -> replicated KV
                                |
                                +-- revoked?      -> 401, no identity produced
                                +-- lookup failed -> 503, retryable (fail CLOSED)
-                               +-- barrier sealed -> admitted (see below)
+                               +-- barrier sealed -> admitted; a delegation: 503 (see below)
 ```
 
 **There are three enforcement points, not one.** Two of them are not the
@@ -192,6 +192,9 @@ Three outcomes, and the two failure modes are deliberately different:
   What such a request can reach is separately confined to the sealed-window
   allowlist, which is not the certificate's data plane. This is a stated
   fail-open, bounded to a window in which the store is not serving data at all.
+  A [delegation](#delegations-to-a-service-principal) is the exception: it is
+  refused as unavailable (`*auth.RevocationCheckError`, 503) whenever its
+  revocation state cannot be read, a sealed barrier included.
 
 ### The cache TTL is a security window
 
@@ -202,6 +205,8 @@ default is not quite that: a NOT-REVOKED answer is cached for
 **That value is the maximum time a certificate that has just been revoked
 continues to authenticate on a node that had already seen it.** Set it to `0`
 to close the window entirely, at the cost of a key-value read per request.
+A delegation never uses a cached NOT-REVOKED answer: it is looked up on every
+request, whatever the setting.
 
 A REVOKED answer is cached without expiry and is unaffected by the setting,
 because revocation here is a one-way door (below) and therefore cannot become
@@ -228,7 +233,7 @@ prefix is exempt from tenant namespacing.
 
 ### Deny-by-serial, and what bounds the namespace
 
-Revoking a serial for which this node holds **no record** is a real CA
+Revoking a serial for which the provider finds **no record** is a real CA
 operation — the certificate may have been issued by a peer, or its record
 pruned — and it is retained. The marker is written either way, and the call
 succeeds either way.
@@ -244,7 +249,7 @@ local record has the signal to double-check the serial, without either case
 being reported as a failure.
 
 The cost is that such a marker has no knowable expiry and is permanent. Markers
-for certificates this node did issue carry the certificate's `notAfter` and are
+for certificates with a record carry the certificate's `notAfter` and are
 **reaped once it passes**: an expired certificate fails validation regardless,
 so dropping its marker cannot restore access. Every revocation reaps, which is
 what bounds a namespace that would otherwise only grow.
@@ -259,7 +264,7 @@ the target comes from differs per verb:
 | Verb | Where the target tenant comes from | Gate |
 |---|---|---|
 | `certs:issue`, `certs:enroll` | **the caller's own tenant** — no request names one | authorized against it |
-| `certs:delegate` | **the caller's own tenant**, never the system tenant | authorized against it; refused for a delegated caller |
+| `certs:delegate` | **the caller's own tenant**, never the system tenant | authorized against it; refused for a delegated caller, except a renewal under a standing policy |
 | `certs:list` | the request's `tenantID` | authorized against that tenant |
 | `certs:revoke` | **resolved from the serial** | authorized against the owning tenant |
 
@@ -293,11 +298,12 @@ issued for a different key does not authenticate as it, whatever this CA
 signed. That is what keeps the severity of a future unguarded issuance path at
 "a bad certificate exists" rather than "an identity was handed out".
 
-It holds only for enrolled accounts. The issue and enrol verbs write the
-binding themselves, in the same call. `IssueClientCert` — the provider
-primitive, which an embedder may call directly — writes none: a certificate
-issued that way authenticates on its CN and OU alone until
-`POST /users/{id}/cert-bindings` binds it.
+An account with no binding is refused under the default
+`auth.mtls_binding_policy: required`; under `enrolled` it is admitted on the
+certificate's names alone. The issue and enrol verbs write the binding
+themselves, in the same call. `IssueClientCert` — the provider primitive, which
+an embedder may call directly — writes none:
+`POST /users/{id}/cert-bindings` binds a certificate issued that way.
 
 **Revocation does not unenrol a key, and is not meant to.** A binding is over
 the `SubjectPublicKeyInfo`, so it outlives every certificate issued for that
@@ -349,15 +355,16 @@ revocation runs under.
 ### One rule, four transports
 
 The rule lives once, in the auth middleware, and REST, gRPC, QUIC and MCP all
-call it. They reach the *same* process-wide provider, so a rule enforced on
+call it. The Unix socket serves the gRPC services, so it takes the gRPC gate.
+They reach the *same* process-wide provider, so a rule enforced on
 three of four surfaces is a rule with a door beside it. In a deployment with no
 authentication configured the gates are no-ops, matching every other
 handler-level gate.
 
 On MCP, `qrdb_cert_list` deserves a note: its `tenant_id` argument defaults to
-the **system tenant** when omitted, so the least deliberate call an agent can
-make is also the most privileged one. It is gated exactly like an explicit
-cross-tenant request.
+the caller's own tenant when omitted, as on every other transport, and naming
+any other tenant is refused, so an agent that leaves the argument out never
+reaches beyond its own tenant.
 
 ## Delegations to a service principal
 
@@ -391,12 +398,13 @@ Decisions, and why:
   certifies its key and takes nothing else from it. The Subject is
   `CN=qrdb-service:<principal>`, `OU=<tenant>`, so a delegation can never be
   mistaken for, or resolve to, a user account.
-- **Audited before it is signed.** The `cert.delegate` event is written to the
-  tenant's trail first; a node that cannot write it signs nothing.
+- **Audited before it is signed.** The `cert.delegate` event
+  (`cert.delegation.mint` for a mint or renewal under a standing policy) is
+  written to the tenant's trail first; a node that cannot write it signs nothing.
 - **Withdrawn through ordinary revocation.** A delegation is an issued
   certificate with a record like any other, listed by `certs:list` and revoked
-  by serial through `certs:revoke`; the per-request revocation check above
-  applies to it as to any other certificate.
+  by serial through `certs:revoke`. The authenticator checks it on every
+  request, uncached (see [The cache TTL is a security window](#the-cache-ttl-is-a-security-window)).
 - **No new token format and no new crypto.** The extension is DER read and
   written with `golang.org/x/crypto/cryptobyte`; signing is `crypto/x509` through the same
   `cakey.Provider` every other issuance uses.
@@ -408,7 +416,7 @@ Decisions, and why:
 | CA key algorithm | ECDSA P-256 |
 | Client key | the requester's own: ECDSA P-256/384/521, RSA of at least 2048 bits, or Ed25519 (`cert.CheckClientKey`); the CLI generates ECDSA P-256 |
 | CA validity | 10 years |
-| Default client validity | 1 year |
+| Default client validity | 1 year, never past the CA's own expiry; a delegation 1 hour, at most 24 |
 | Client `ExtKeyUsage` | **ClientAuth only** |
 | Serial number | 128-bit random |
 | PKCS#12 encoding (client-side `ca export-bundle`) | `software.sslmate.com/src/go-pkcs12` |
@@ -425,7 +433,8 @@ here cannot be used to impersonate a server.
 ### `go-pkcs12` is used in ONE direction: encode
 
 Only `EncodePKCS12` (`pkg/cert/pkcs12.go`, through `pkcs12.Modern2023`) uses
-go-pkcs12, and only the `qrdb` client calls it, locally. Nothing in this
+go-pkcs12. The `qrdb` client calls it locally, and the Go SDK exports it to
+applications as `sdk.EncodePKCS12`; no server does. Nothing in this
 repository decodes PKCS#12, so no `.p12` bytes reach a parser through this
 code: the library's decode-side advisories are hygiene here, not exposure.
 Adding a decode changes how its advisories apply.
@@ -434,10 +443,11 @@ Adding a decode changes how its advisories apply.
 
 The certificate **is** the identity:
 
-- **CN** → the username.
+- **CN** → the username, or `qrdb-service:<principal>` for a delegation.
 - **OU** → the tenant ID.
 - **SPIFFE ID SAN** → the tenant ID again, as its trust domain:
-  `spiffe://<tenant>/user/<username>`. Every certificate carries it.
+  `spiffe://<tenant>/user/<username>`, or `spiffe://<tenant>/svc/<principal>`
+  for a delegation. Every certificate carries it.
 - The **SPKI thumbprint** is what a user record binds to.
 
 ### How an issued certificate names its tenant
@@ -453,7 +463,7 @@ cluster trust domain, or whose OU and trust domain name different tenants
 (which is how a foreign trust domain presents) is refused, fail-closed
 (`*auth.CertificateTenantError`, which matches `auth.ErrInvalidCertificate`).
 
-Every certificate either of qrdb's CAs issues therefore carries
+Every user certificate either of qrdb's CAs issues therefore carries
 `CN=<username>`, `OU=<tenant>` and `spiffe://<tenant>/user/<username>`. The
 issuer still needs the cluster trust domain, to refuse a tenant equal to it:
 an issuer handed an empty or invalid one refuses before the CA key is touched
@@ -461,9 +471,10 @@ an issuer handed an empty or invalid one refuses before the CA key is touched
 `spiffe.ErrTrustDomainInvalid`), and one asked to issue for a tenant equal to
 it refuses with `auth.ErrTenantIsClusterTrustDomain`.
 
-**The kind is `user` and the name is the CN.** Every certificate this CA issues
-authenticates as a user-store account named by its CN; node certificates are a
-separate shape (`spiffe://<trust-domain>/node/<id>`, no OU) minted by the
+**The kind is `user` and the name is the CN**, except in a delegation, whose
+kind is `svc` and whose name is the principal. Every other certificate this CA
+issues authenticates as a user-store account named by its CN; node certificates
+are a separate shape (`spiffe://<trust-domain>/node/<id>`, no OU) minted by the
 daemon's node-certificate path and never by this one.
 
 **Neither of qrdb's CAs mints a certificate whose SAN and OU disagree.** Both
@@ -482,8 +493,9 @@ nothing is recorded.
 the node's cluster CA — the CA the mTLS listener trusts for client logins — so
 whatever Subject an officer certificate carries is a login claim. It is
 therefore never taken from the CSR. Every signing path (system, tenant and
-recovery officer registration, `ceremony sign-csr`, and the initial M-of-N
-ceremony) names the registered holder and the registering scope's tenant in
+recovery officer registration, `ceremony sign-csr`, the initial M-of-N
+ceremony, and the first admin's login, whose profile is `administrator`) names
+the registered holder and the registering scope's tenant in
 `ceremony.SignCSROptions`, and the CA issues `CN=<username>`,
 `OU=[<scope tenant>, <profile>]` and exactly one Subject Alternative Name,
 `spiffe://<scope tenant>/user/<username>` — the CSR's own
@@ -492,9 +504,10 @@ tenant stays the first OU whatever its length. A trust domain or name that does
 not make a valid SPIFFE ID is refused before signing
 (`*ceremony.CertSubjectError`, field `SubjectAltName`). The ceremony then
 re-checks every certificate a `CeremonyCA` returns — Subject, that its SANs are
-exactly that one URI, and that it certifies the CSR's own key — and refuses one
-that differs
-(`*ceremony.CertSubjectError`), so a CA composed in from outside qrdb is held
+exactly that one URI, that it certifies the CSR's own key, and that it is no CA
+and has only the key usages asked for — and refuses one that differs
+(`*ceremony.CertSubjectError`, or `*ceremony.IssuedCertCapabilityError` for the
+usages), so a CA composed in from outside qrdb is held
 to the same contract.
 
 **A holder certificate is never a user login.** A certificate whose OU carries
@@ -535,8 +548,8 @@ tenant. See
 [Which tenant a certs call may act on](#which-tenant-a-certs-call-may-act-on).
 
 That is why issuance is a privileged operation and why revocation matters: there
-is no password to change. Revocation is the only way to withdraw an identity
-before its certificate expires, which is why it is enforced rather than merely
+is no password to change. Revocation is the only way to withdraw one certificate
+before it expires, which is why it is enforced rather than merely
 recorded — see "Where revocation is enforced".
 
 ## CA key lifecycle
@@ -559,8 +572,8 @@ Bootstrap (barrier unsealed)
   │  guarded on BOTH being absent
   └─ Seal the key into protected memory (secure.Secret); cache the cert in the clear
 
-Unseal (load-only; auto-establishes on a cold cache with nothing persisted
-yet -- see Initialize)
+Unseal (load-only: with nothing persisted yet it answers
+*NotInitializedError and generates nothing -- see Initialize)
   ├─ Load BOTH the material and certificate records from KVStore
   ├─ Decode the key from material, the cert from certificate
   └─ Seal the key into protected memory (secure.Secret); cache the cert in the clear
@@ -607,7 +620,9 @@ type Provider interface {
 ```
 
 Every signing path in this repository reduces to "get a signer, get the CA
-cert, call `x509.CreateCertificate`", and each takes a `cakey.Provider`:
+cert, call `x509.CreateCertificate`", and each takes a `cakey.Provider`. The
+one exception is the first node's own leaf, signed as Key A is generated (see
+"Bootstrap crash window"):
 
 - `ceremony.NewProviderCA(p)` builds the `ceremony.CeremonyCA` behind
   `SignCSR` and `IssueCertificate`; it resolves signer and certificate from
@@ -616,8 +631,8 @@ cert, call `x509.CreateCertificate`", and each takes a `cakey.Provider`:
 - `cert.DefaultCertProvider` holds one `cakey.Provider` per tenant
   (`cakey.SoftwareProvider` by default, or one from an injected factory), and
   its `getCAMaterial` returns a `crypto.Signer`, not key bytes.
-- `clusterca.IssueLeafForKey(ctx, provider, pub, ...)` issues node leaves
-  and signs member-side cluster-join CSRs (see
+- `clusterca.IssueLeafForKey(ctx, provider, pub, ...)` signs the node leaf
+  for a member-side cluster-join CSR (see
   [../clustering/architecture.md](../clustering/architecture.md)).
 
 **Never return or export a CA private key; only sign through the Signer.**
@@ -643,8 +658,9 @@ schema", and `docs/multi-tenancy/`).
 is not the property of the node that generated it: its records under
 `__sys:cluster_ca/` replicate to every member, and once a node's barrier is
 unsealed its `ClusterCAProv` reads them, so holder enrolment, `sign-csr`,
-CSR-signed admin certificates, node leaves and member-side join signing are
-served on any member. Reads are local; a write (the first adoption of the
+CSR-signed admin certificates and member-side join signing are
+served on any member. The first use reads the records with a linearizable
+read and caches them; a write (the first adoption of the
 key) goes through the Raft leader like every other system-shard record. A
 node started on operator-supplied TLS certificates (`--tls-ca-file`,
 `--tls-cert-file`, `--tls-key-file`) has no Key A and so no CA: it serves
@@ -658,7 +674,8 @@ key, `{prefix}certificate` for the public CA certificate), written together
 in one atomic batch (`kvstore.MultiGuardedBatchKVStore.PutAllIfAllUnchanged`,
 guarded on both being absent). `Certificate(ctx)` on a cold cache reads and
 parses only the certificate record; the private-key record is fetched only
-when something calls `Signer`. The guarded batch makes "does either record
+when something calls `Signer`, or when no certificate is stored yet and the
+CA is first established. The guarded batch makes "does either record
 already exist" and "write both" one indivisible step, so concurrent
 generation (several nodes racing to become the cluster's first) converges on
 exactly one CA, and a crash or a write failure cannot leave one record
@@ -711,21 +728,23 @@ An embedder supplies its own CA keys through `sdk/go/node` options:
   `cakey.ProviderFactory`, below, for why Key B's seam is asymmetric with
   Key A's.
 
+`WithClusterCAMaterial(caCertPEM, caKeyPEM)` is not a replacement: it hands a
+Key A generated before the store existed to the built-in provider for adoption
+(see "Bootstrap crash window"). It is ignored when `WithClusterCAKeyProvider`
+is set.
+
 **What `WithClusterCAKeyProvider` actually wires, precisely, per
 composition root.** The option itself flows into exactly one place,
 `lifecycle.Infra.ClusterCAKeyProvider`, and `lifecycle.BuildServices`
 (shared by every composition root: `cmd/qrdbd`, `sdk/go/node`, the embedded
-SDK) sets `Node.ClusterCAProv` from it unconditionally. Two of the three
-capabilities named by this seam follow from THAT alone, for every caller:
+SDK) sets `Node.ClusterCAProv` from it unconditionally. The first of the two
+capabilities behind this seam follows from THAT alone, for every caller:
 
 - **The ceremony CA** — `ceremony.NewProviderCA(ClusterCAProv)` replaces the
   bootstrap-window `StaticProvider` CA via `ReplaceCA` once `ClusterCAProv`
   exists, so `ceremony-sign-csr` signs through the injected provider.
-- **Node-leaf issuance** — whatever in that composition root calls
-  `clusterca.IssueLeafForKey` reads the signing key through `ClusterCAProv`,
-  the same seam.
 
-**Member-side CSR join signing is the third capability, and
+**Member-side CSR join signing is the second capability, and
 `lifecycle.StartClusterJoin` wires it, not `lifecycle.BuildServices`.**
 `cmd/qrdbd`'s `start` and a clustered `sdk/go/node` node both call it with
 the node's `ClusterCAProv`. With a cluster CA key it records the node's own
@@ -797,12 +816,13 @@ type.
 Key A must exist before the cluster — and before any store — does. The
 first node:
 
-1. Generates Key A in memory.
-2. Uses it immediately to sign its own node leaf and, if the initial M-of-N
-   ceremony runs before the barrier exists, the first officers' CSRs — via a
-   `cakey.StaticProvider` wrapping the in-memory signer, so this step goes
-   through the same `Provider` seam as every later signature rather than a
-   separate code path.
+1. Generates Key A, signs its own node leaf with it
+   (`clustertls.GenerateCABundle`) and writes both to the data directory
+   (`clustertls.PersistMaterial`). `ca-key.pem` is a bootstrap cache of the key.
+2. If the initial M-of-N ceremony runs before the store is open, signs the
+   first officers' CSRs via a `cakey.StaticProvider` wrapping the in-memory
+   signer, so this step goes through the same `Provider` seam as every later
+   signature rather than a separate code path.
 3. Once the barrier is unsealed, the first signing call against the
    replicated `cakey.SoftwareProvider` (constructed with
    `cakey.WithAdoptMaterial`) adopts this same in-memory key into the store
@@ -811,12 +831,14 @@ first node:
    in Raft mode the replicated store is not readable for a brief window
    right after the shard starts (no leader elected yet), so reading it
    eagerly at construction would race that window on every boot, not only
-   the bootstrap one.
+   the bootstrap one. Once the store holds the key, `cmd/qrdbd` deletes
+   `ca-key.pem` (`confirmClusterCAPersisted`).
 
-If the node crashes between steps 1 and 3, no node certificate has been
-issued under the lost key yet (the only thing it has signed is this node's
-own bootstrap leaf, regenerated on restart), so the next boot regenerating
-a fresh Key A is safe: it is a retry, not a rollback.
+If the node crashes before step 1 has written any file, the next boot
+generates a fresh Key A. That is safe: the lost key signed only this node's
+own leaf, which was lost with it. If it crashes between steps 1 and 3, the
+next boot loads the same Key A from the data directory and adopts it, so
+officer certificates already signed stay valid.
 
 ### Signing only while unsealed
 
@@ -849,13 +871,13 @@ ceremony, never after.
 | Cluster CA (Key A, over a `cakey.Provider`) | `pkg/clusterca`, `pkg/clustertls`, `pkg/clusterenroll` — see [../clustering/](../clustering/) | go-qrdb |
 | At-rest protection of the CA key | `pkg/seal` — see [../barrier-seal/](../barrier-seal/) | go-qrdb |
 | Certificate-to-user binding | `pkg/user` — see [../identity-rbac/](../identity-rbac/) | go-qrdb |
-| Ceremony CA adapter (`LocalCA` over raw PEM, `ProviderCA` over `cakey.Provider`) | `pkg/ceremony` — see [../ceremony/](../ceremony/) | go-qrdb |
+| Ceremony CA (`ProviderCA` over `cakey.Provider`; `LocalCA` over raw PEM) | `pkg/ceremony` — see [../ceremony/](../ceremony/) | go-qrdb |
 | CRL, OCSP, HSM-backed CA, profiles, CT | — | **go-xkms**, injected via `WithCertProvider` / `WithClusterCAKeyProvider` / `WithCertKeyProviderFactory` |
 
-`ceremony.CeremonyCA` is satisfied by `ceremony.LocalCA` (raw PEM, used only
-for the pre-store `StaticProvider` window), `ceremony.ProviderCA` (any
-`cakey.Provider`), `cert.CertProvider`, and go-xkms's `ca.TrustedCA`, through
-thin adapters, which is what lets the ceremony run against any of them.
+`ceremony.CeremonyCA` is satisfied by `ceremony.ProviderCA` (any
+`cakey.Provider`, the pre-store `StaticProvider` included), which is what the
+server runs, and by `ceremony.LocalCA` (raw PEM), for a composer that holds
+the CA as PEM. Another CA needs an adapter that implements the interface.
 
 ## Key B trust on the client-facing listeners
 
@@ -931,8 +953,9 @@ copies of the same logic:
     (`ceremony.ProviderCA.CACertificate`) prefers
     `cakey.CertOnlyProvider.CertificateOnly` when the wrapped provider
     offers it, so trust-pool maintenance can never establish a self-issued
-    cluster's Key A as a side effect — every composer instead calls the
-    `lifecycle.EstablishClusterCA` once, deliberately, during startup.
+    cluster's Key A as a side effect — each composer instead establishes
+    it once, deliberately, during startup (`confirmClusterCAPersisted` in
+    `cmd/qrdbd`, `lifecycle.EstablishClusterCA` in `sdk/go/node`).
   - **The snapshot is rebuilt on every invalidation and every 2 seconds**
     (`poolCacheTTL`). The handshake pays none of the cost of scanning and
     parsing every tenant's CA certificate.
@@ -972,11 +995,11 @@ copies of the same logic:
     `auth.IssuerVerifier` to `wiring.BuildAuthMiddleware`, and later calls
     `Wire` on whatever `*tls.Config` the embedder supplied via
     `server.WithTLS` (resolved with `server.ResolveTLSConfig`) — the SAME
-    pool object, not two independently-constructed ones. An embedder that
-    instead relies on `WithCeremonyCA` auto-provisioning (no explicit
-    `WithTLS`) has no config to wire this onto; that composition's
-    listeners keep whatever posture `ceremony.ServerTLSConfig` and the auth
-    middleware already give them.
+    pool object, not two independently-constructed ones. When an embedder
+    instead relies on `server.WithCeremonyCA` auto-provisioning (no explicit
+    `WithTLS`), the node hands the pool to the server
+    (`server.WithAutoTLSClientTrust`), which wires it onto every TLS
+    configuration it auto-provisions.
   - **`qrdb_embedded`** (the Wails binding, `cmd/qrdb/bindings_server.go`)
     opens no network TLS listener at all — only the in-process embedded
     transport — so there is nothing for this seam to widen there.
@@ -1131,6 +1154,8 @@ while the pool could not read its trust state; retry).
   `Unseal` (which loads the key record into memory alongside the
   certificate one, on every call), so a tenant with no established CA
   answers `false`, never minting one as a side effect of being asked about.
+  For an isolated tenant it reads the certificate published at
+  `__sys:cert_ca_pub/{tenantID}/certificate` instead.
   `Initialize`'s own auto-init-on-first-use path is safe under concurrency
   without any lock of `pkg/cert`'s own: `cakey.SoftwareProvider.Initialize`
   writes its two records through `PutAllIfAllUnchanged`, the guarded batch
@@ -1159,7 +1184,7 @@ while the pool could not read its trust state; retry).
   exactly as it does for the built-in path — a certificate issued under
   tenant X's injected CA never satisfies tenant Y's binding. `CACertPEMs`
   enumerates the tenants to widen `ClientCAs` with via
-  `factory.TenantIDs(ctx)`, since qrdb's own `__sys:cert_ca/` scan finds
+  `factory.TenantIDs(ctx)`, since qrdb's own scan of `__sys:cert_ca/` and `__sys:cert_ca_pub/` finds
   nothing for a factory-backed tenant (its material lives in the embedder's
   own backend, never qrdb's store). **Switching an already-running
   deployment from the built-in default to an injected factory (or back)

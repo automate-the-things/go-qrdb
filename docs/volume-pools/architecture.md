@@ -277,13 +277,10 @@ both SDKs and the CLI: start (`volume_pools:move`), inspect
 [api.md](api.md) and [cli.md](cli.md). Each refusal takes its status from
 the shared errclass row of its error.
 
-The design, decided by ruling 1115 for Q1-Q8 and Q10 and by the owner for Q9
-(ruling 1234, superseding owner queue 287: a move off a Lockable pool onto
-one that is not runs only with the explicit, audited
-`allow_unencrypted_destination` flag), is
-[../decisions/volume-pool-tenant-moves.md](../decisions/volume-pool-tenant-moves.md):
-a rolling, per-node copy behind a move journal, cut over by one assignment
-write. Only the parts built and described here are part of this contract.
+A move is a rolling, per-node copy behind a move journal, cut over by one
+assignment write, so the tenant stays served except on the node being copied
+(for a single-replica tenant, all of it). A move off a Lockable pool onto one that is not runs only with the
+explicit, audited `allow_unencrypted_destination` flag.
 
 The node step runs on a node's own pools through
 `seal.BarrierRegistry.RunMoveCopyStep`: it resolves the tenant's source
@@ -292,13 +289,14 @@ closed tree, verifies the copy against its SHA-256 manifest, and on a failure
 removes the partial destination through the inside-pool guard, never the
 source. The node-side `seal.MoveStepRunner` calls it for the node's granted
 copy step. The copy step leaves the destination closed: the runner opens it,
-and lets it serve writes, only after `CompleteMoveStep` has recorded the
+and lets it serve writes, only after `RecordMoveStep` has recorded the
 node copied in the journal, so a crash or a failed journal write before that
 rolls back to a source that holds every acknowledged write. A self-managed
 tenant's barrier comes back sealed after its step, as after a restart: the
-step completes with the tenant's stores closed, and they attach on its
-administrator's unseal. A node that is sealed, or whose destination pool is
-locked or not open, cannot run its copy step: the step waits for the unseal
+step stays settling on that node, with the tenant's stores closed and no
+attempt counted, until its administrator's unseal lets them attach and catch
+up. No other node is granted a step meanwhile. A node that is sealed, or
+whose destination pool is locked or not open, cannot run its copy step: the step waits for the unseal
 without counting an attempt, the node stays pending, and the journal's error
 names the reason ("move copy step waiting: node sealed" or "... pool
 unavailable") until the same step runs.
@@ -307,8 +305,8 @@ The catalog admits a move through `volume.Catalog.AdmitMove`: one
 transaction reserves the tenant's bytes on the destination pool and writes
 the journal `__sys:volumepool/moves/{tenant}` in state `admitted`, with every
 replica node pending, after checking that the destination is ready on every
-replica node (Q3) and that no move already runs (Q10). A move off a Lockable
-pool onto one that is not (Q9, ruling 1234) is refused with
+replica node and that no move already runs. A move off a Lockable
+pool onto one that is not is refused with
 `*volume.MoveToUnencryptedPoolError` unless the request carries the
 operator's `allow_unencrypted_destination` flag. Under the flag,
 `volume.Catalog.MoveTenant` reads whether the move drops encryption and
@@ -350,18 +348,23 @@ journal goes `copying` while a node holds a copy step or between steps, then
 `copied` when no node is pending, or `aborting` after 3 failed attempts of
 one node's copy step. A copy step whose settle fails (its reopened replica
 does not catch up within `TenantMoveConfig.CatchUpTimeout`, or its shard is
-gone) stays settling and counts the failure (`Catalog.FailSettleStep`); the
-third failure, or a cancel recorded meanwhile, sends the move to `aborting`
-with that node copied. A `copied` move is cut over by `Catalog.CutOverMove`:
+gone) stays settling and counts the failure (`Catalog.FailSettleStep`). A
+settle that fails because the shard is electing a leader first waits
+uncounted for 30 s. The third counted failure, or a cancel recorded
+meanwhile, sends the move to `aborting` with that node copied. A `copied` move is cut over by `Catalog.CutOverMove`:
 one transaction points the assignment at the destination pool (same path,
 the move's reserved bytes) and sets the journal `cutover`, the commit point
 after which the move only goes forward. The wired `volume.MoveCutoverRecorder`
 (`tenant.TenantService.RecordTenantPoolMoved`) then makes the tenant record
 name the destination pool; with no recorder wired a copied move waits. Each
-copied node then retires its source copy (Q7 A), retried without bound, and
-the last retire releases the source reservation and deletes the journal in
-one transaction. `Catalog.CancelMove` (Q8 A) sends a move not yet cut over
-to `aborting` and refuses one past it. Abort steps remove the destination
+copied node then retires its source copy, retried without bound,
+and the last retire releases the source reservation and deletes the journal in
+one transaction. `Catalog.CancelMove` sends a move not yet cut over
+to `aborting`, once any running copy step ends, and refuses one past it. An abort step on a copied node first
+copies the destination tree back into a staging directory in the source pool,
+verifies it there and only then replaces the source with it, for single- and
+multi-replica tenants alike, so writes acknowledged on the destination are
+kept ([engineering.md](engineering.md)). Abort steps remove the destination
 copy on copied nodes first, then on pending nodes, retried without bound;
 the last releases the destination reservation and deletes the journal,
 leaving the assignment untouched. In a running node the system shard's
@@ -444,6 +447,38 @@ tick.
   would let a sealed node's volume unlock without qrdb ever unsealing. The routine key comes from qrdb's own barrier
   derivation; go-xkms's hardware key slots are for break-glass recovery
   only, not routine unlock.
+
+For moving a tenant:
+
+- **Refusing the whole tenant for the length of a move.** Rejected: it trades
+  availability for a simpler and faster copy.
+- **Adding a replica on the destination pool and removing the source one.**
+  Rejected: it needs go-quicraft to host two replicas of one shard on one node.
+- **Snapshot export and import, or re-replicating from peers, in place of a
+  file copy.** Rejected: the first needs a go-quicraft API; the second leaves
+  the node with no local copy for a while, so another failure in the group can
+  lose a quorum's data. A file copy keeps the source intact until cut over.
+- **Starting when a quorum of replica nodes has the destination ready.**
+  Rejected: a node that never maps the pool leaves the move stuck.
+- **Verifying by reopening alone, or by a state-machine hash.** Rejected: the
+  first passes a truncated file the store does not read at open; the second
+  needs a go-quicraft API.
+- **A per-node location in the assignment.** Rejected: it is a second kind of
+  location record. The journal sits beside the one assignment.
+- **Nodes scheduling their own steps with leases.** Rejected: one reconciler
+  holds the one-node-at-a-time rule, and a stale lease would stall a move.
+- **Keeping the source for a retention window.** Rejected: it reserves the
+  tenant on two pools and leaves a second copy of its data behind.
+- **No cancel.** Rejected: the abort path exists for failures anyway, and an
+  operator who chose the wrong pool would have to wait and move back.
+- **Making a node's resume on the destination the point after which a move only
+  rolls forward.** Rejected: cancel would end at the first resume, and a later
+  node with an unready pool would leave the tenant split with no way back.
+- **Allowing a move to an unencrypted pool on entitlement alone, or refusing it
+  outright.** Rejected: entitlement does not say the operator meant to drop
+  encryption at rest, and refusing forces the tenant to be recreated.
+- **Letting tenant delete cancel a running move.** Rejected: a delete would
+  imply an abort the operator did not ask for.
 
 ## What this feature deliberately does not do
 

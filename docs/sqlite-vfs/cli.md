@@ -1,87 +1,129 @@
 # SQLite VFS — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-07
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Command group: `qrdb sqlite`. It runs SQL on a SQLite database whose pages
-live in the server's MVCC store under `sqlite/<db>/`, opened through VFS
-`qrdb` over the connected transport. The CLI imports only the Go SDK
-(`sdk/go/sqlitevfs`); the Store and the SQLite engine run in the CLI
-process, and every page read and commit goes to the server.
+`qrdb sqlite` runs SQL against SQLite databases whose pages live in the
+server's MVCC store under `sqlite/<db>/`. The CLI imports only the Go SDK
+(`sdk/go/sqlitevfs`); the SQLite engine runs inside the CLI, and every page
+read and commit goes to the server. Every verb needs a running server.
 
-All verbs take the root transport and authentication flags. The transport
-must be `grpc`, `quic` or `unix`: `rest` and `mcp` are refused before
-anything is read or written, because their transaction and range wires carry
-keys as JSON text and page keys are raw bytes.
+| Verb | Purpose |
+|---|---|
+| `qrdb sqlite exec <db> <sql>` | Run SQL that returns no rows |
+| `qrdb sqlite query <db> <sql>` | Run a query and print its rows |
+| `qrdb sqlite restore <db>` | Return a database to an earlier revision |
 
-`<db>` is the database name: non-empty, at most 255 bytes, no `/`, no NUL
-or other byte below 0x20, not `.` or `..`, and not `:memory:` (SQLite
-reserves it for an in-memory database).
+`<db>` is a name, not a path: 1 to 255 bytes with no `/` and no control
+characters, and not `.`, `..` or `:memory:`.
 
-## `qrdb sqlite exec <db> <sql>`
-
-Executes one SQL statement and prints the rows it affected
-(`N rows affected`; with `--output json` or `yaml`, `rows_affected`).
-Creating a database (the first write to a name with no meta record) needs
-the tenant's `sqlite-vfs` entitlement and a free slot under its
-SQLite-database count cap.
-
-Flags:
+## Connection
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--concurrency` | `lock` | `lock`: one writer holds the database's writer lock; `optimistic`: no lock, a commit checks the pages it read. |
-| `--stage-threshold` | `0` | Bytes of dirty pages above which a commit is staged and published in one revision; `0` is the store's default (4 MiB). |
+| `--transport` | `unix` | `unix`, `grpc` or `quic`. `rest` and `mcp` are refused before anything is read or written: their wires carry keys as JSON text, and page keys are raw bytes |
+| `--server` | transport default | Server address. The defaults are `/var/run/qrdbd/qrdbd.sock` for `unix`, `localhost:63003` for `grpc` and `localhost:63004` for `quic`. A bare `host:port` is read as a socket path while `--transport` is `unix`: pass `--transport grpc` or `--transport quic` with it |
+| `--database` | server default | The qrdb database that holds the SQLite database |
+| `--ca-file`, `--cert-file`, `--key-file` | none | TLS files |
+| `--output` | `table` | `table`, `json` or `yaml` |
+| `--timeout` | `10s` | Time limit of the command |
 
-```bash
-qrdb --transport grpc sqlite exec app.db "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)"
-qrdb --transport grpc sqlite exec app.db "INSERT INTO t(v) VALUES ('a')" --concurrency optimistic
+## exec
+
+Creates the database when it does not exist. That needs the tenant's
+`sqlite-vfs` entitlement and a free slot under its SQLite-database count cap
+([Tenant settings](#tenant-settings)).
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--concurrency` | string | `lock` | `lock` takes the writer lock; `optimistic` checks the pages read at commit |
+| `--stage-threshold` | int | `0` | Dirty bytes above which a commit is staged; 0 uses the 4 MiB default. A negative value is refused |
+
+```
+qrdb sqlite exec app.db "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)"
+qrdb --transport grpc --server qrdb.example.com:63003 \
+  sqlite exec app.db "INSERT INTO t (name) VALUES ('alice'), ('bob')"
 ```
 
-## `qrdb sqlite query <db> <sql>`
+Table output is `2 rows affected`. JSON and YAML carry `rows_affected`.
 
-Runs a query and prints its rows: a table by default (a NULL as `NULL`, a
-blob as `X'..'`), or `columns` and `rows` with `--output json` or `yaml`
-(a blob base64-encoded). Flags as `exec`.
+## query
 
-```bash
-qrdb --transport quic sqlite query app.db "SELECT id, v FROM t" --output json
+Takes the same flags as `exec`.
+
+```
+qrdb sqlite query app.db "SELECT id, name FROM t"
+qrdb --output json sqlite query app.db "SELECT id, name FROM t"
 ```
 
-## `qrdb sqlite restore <db> --revision <rev>`
+| Output | Rows | NULL | Blob |
+|---|---|---|---|
+| `table` | One line per row | `NULL` | `X'FF80'` |
+| `json`, `yaml` | `columns`, and `rows` with cells in column order | null | Base64 |
 
-Returns every key of the database (`sqlite/<db>/`) to the value it held at
-MVCC revision `<rev>` by proposing new writes, as `qrdb kv restore --prefix`
-does: committed history is never discarded. The server restores the
-database through its page store in one revision that bumps its generation,
-so a connection open across the restore gets `SQLITE_BUSY_SNAPSHOT` and the
-next one reads the restored pages. Needs `mvcc:restore`.
+## restore
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `--revision` | required | Target MVCC revision. |
-| `--dry-run` | `false` | Compute and print the plan without writing. |
-| `--force` | `false` | Apply the plan unconditionally, overwriting keys modified since it was computed. |
+Returns every key of the database to the value it held at the revision by
+writing it again; committed history is never discarded. The server does this
+in one revision, so a connection open across the restore gets
+`SQLITE_BUSY_SNAPSHOT` and the next one reads the restored pages.
 
-Without `--force`, a key modified since the plan was computed is left
-untouched and reported as a conflict, and the command exits 1.
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--revision` | int64 | required | Revision to return to |
+| `--dry-run` | bool | `false` | Print the plan and write nothing |
+| `--force` | bool | `false` | Overwrite keys changed since the plan. With `--force`, a writer lock held by another client is an error; without it, the database is reported as a conflict |
 
-```bash
-qrdb --transport unix sqlite restore app.db --revision 1842 --dry-run
 ```
+qrdb sqlite restore app.db --revision 1042 --dry-run
+qrdb sqlite restore app.db --revision 1042
+```
+
+Table output lists `ACTION`, `KEY`, `FROM-REV` and `TO-REV`, then a summary
+line, then any conflicts. Without `--force`, a conflict leaves the database as
+it is and the command exits 1. `qrdb kv revision` prints the current revision.
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | Success. |
-| 1 | Any other error: a refused transport, an invalid name or flag, a restore that left conflicts, a permission, entitlement or count-cap refusal. |
-| 5 | `SQLITE_BUSY`: another writer holds the database, its lease was lost, or (with `--concurrency optimistic`, or after a restore) the database moved under the transaction. Retry. |
-| 13 | `SQLITE_FULL`: the commit would pass the tenant's storage quota; nothing was written. |
+| 0 | Success |
+| 1 | Any other failure: a refused transport, an invalid name or flag, a restore with conflicts, or a permission, entitlement or count-cap refusal |
+| 5 | The database is busy: another writer holds it, its lease was lost, or (with `--concurrency optimistic`, or after a restore) the database moved under the transaction. Run the command again |
+| 13 | A tenant quota is full. Nothing was written |
 
 ## Writer lock holder
 
 With `--concurrency lock` the CLI holds the writer lock as
 `qrdb-cli/<hostname>/<pid>` with the default 30 s lease, and keeps one
-connection open per invocation, so a statement and the next share one page
-cache and never contend with each other.
+connection open per invocation.
+
+## Permissions
+
+`exec` and `query` work with a tenant identity that holds these permissions:
+`transaction:execute`, `kv:put`, `kv:get`, `kv:delete`, `mvcc:current_revision`,
+`mvcc:get_at_revision`, `mvcc:range`, `mvcc:get_revision`, `mvcc:move_prefix`,
+`locks:acquire`, `locks:extend`, `locks:release`, `locks:status` and
+`locks:list`. `restore` needs `mvcc:restore`.
+
+Opening a gRPC, QUIC or Unix connection needs no further permission. It runs a
+health check, which needs no login.
+
+## Tenant settings
+
+| Command | Default | Effect |
+|---|---|---|
+| `qrdb tenant set-entitlement <id> --allow-sqlite-vfs` | `false` | Lets the tenant create SQLite databases |
+| `qrdb tenant update-quotas <id> --max-sqlite-databases N` | `0` | Caps how many it has; 0 or -1 is unlimited |
+
+The server configuration sets both for tenants that have no settings of their
+own: `tenant.default_entitlements.allow_sqlite_vfs` (default `false`) and
+`tenant.default_quotas.max_sqlite_databases` (default `0`).
+
+Each command builds the tenant's whole set from its flags. Repeat the settings
+to keep: a flag left out is sent as its default.
+
+```
+qrdb tenant set-entitlement acme --isolation-modes prefix --allow-sqlite-vfs
+qrdb tenant update-quotas acme --max-sqlite-databases 5 --max-storage-bytes 1073741824
+```

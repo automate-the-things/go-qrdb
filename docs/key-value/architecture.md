@@ -22,17 +22,19 @@ transports that admit requests to it:
         service.KVServicer            request semantics,
               |                       consistency selection, scope resolution
               v
-        state machine                 any registered type  (raft.sm_type, --sm)
-              |                       replicated through Raft when clustered
+        state machine                 raft.sm_type (--sm) in raft mode,
+              |                       the MVCC engine on a standalone node
               v
-        storage backend               pebble | file | memory | objstore  (storage.backend)
+        storage backend               chosen as described below
 ```
 
 The state machine decides *what history is kept*; the storage backend decides
-*where bytes land*. They are configured separately because the useful
-combinations are not a single axis — an MVCC state machine over a memory
-backend is a legitimate test topology, and a Pebble state machine over a Pebble
-backend is the production default.
+*where bytes land*. A standalone node runs the MVCC engine over the engine named
+by `storage.backend` (`pebble`, `file`, `memory` or `objstore`). In raft mode
+`raft.sm_type` names the state machine: `pebble`, the default, and `mvcc` carry
+their own Pebble store, and `disk` and `fast` take theirs from
+`raft.sm_storage` (`pebble`, `file` or `memory`). See
+[engineering.md](engineering.md#configuration).
 
 ### Alternatives rejected
 
@@ -40,7 +42,7 @@ backend is the production default.
   and byte placement have genuinely different lifetimes. Compaction policy
   belongs to the state machine; fsync policy belongs to the backend. Fusing
   them would make every new backend re-implement MVCC.
-- **MVCC always on.** Rejected: revision history costs storage and compaction
+- **MVCC on every shared shard.** Rejected: revision history costs storage and compaction
   work that the majority of consumers (config keys, service registries, lock
   metadata) never read. `raft.sm_type: pebble` is the default precisely because
   most callers never ask for an as-of read.
@@ -57,7 +59,7 @@ backend is the production default.
 |---|---|---|
 | Permission decision (RBAC), per transport | `pkg/api/rest`, `pkg/api/grpc` (Unix too), `pkg/api/quic`, `pkg/api/mcp`, `sdk/go/transport/embedded` | go-qrdb |
 | Request semantics, scope | `pkg/service` | go-qrdb |
-| KV operations | `pkg/kv` | go-qrdb |
+| KV types | `pkg/kv` | go-qrdb |
 | MVCC engine, revision encoding, compaction | `pkg/mvcc` | go-qrdb |
 | Storage engines (file / memory / pebble / objstore) | `pkg/storage` | go-qrdb |
 | Consistency levels and read routing | `pkg/consistency`, `pkg/routing` | go-qrdb |
@@ -81,19 +83,21 @@ A write, clustered:
    `service.Registry`. The service layer makes no permission decision.
 4. The servicer encodes a proposal and submits it to go-quicraft.
 5. Raft replicates it; on commit each replica applies it to its state machine.
-6. The state machine writes through to the storage backend under the write mode
-   in force (`sync`, `wal_durable`, `batched`).
+6. The state machine writes through to the storage backend. The write mode
+   (`sync`, `wal_durable`, `batched`) does not change these steps: every mode
+   takes the same proposal path. See
+   [engineering.md](engineering.md#write-durability--pkgwritemode).
 7. When the barrier is engaged, values are encrypted with the tenant DEK before
    they reach the backend — see [../barrier-seal/](../barrier-seal/).
 
 A read takes the same first three steps -- authorized as `kv:get`, `kv:list`
 or `kv:range` by what it returns, so a caller lacking the permission gets the
 typed denial and never an empty result -- then diverges on consistency level:
-`Strong` goes through consensus, `Linearizable` (the default) uses the ReadIndex
+`Strong` and `Linearizable` (the default) use the ReadIndex
 protocol, `LeaseRead` serves from the leader's local state under a valid monotonic lease
 (still linearizable; the same ReadIndex call, answered without a heartbeat
-round while the lease holds),
-and `Eventual` reads any replica's local state.
+round while the lease holds), `FollowerRead` waits for the replica to apply the
+commit index it knows, and `Eventual` reads any replica's local state.
 
 Embedded mode collapses steps 1–2 into a Go call -- the embedded transport
 still runs step 3 against its own operation-to-permission map -- and, in
@@ -195,7 +199,7 @@ floor for the whole store:
 ```
 compact(prefix "acme/app/", revision 900)
   deletes every data entry under "acme/app/" older than 900,
-          except each key's newest entry (its current state)
+          except each key's newest entry at or below 900 (its state at 900)
   deletes the change-log entries of those keys at or below 900
   records floor["acme/app/"] = 900
 
@@ -245,7 +249,7 @@ GetAtRevision("beta/app/k", 850)  -> served      (no floor for "beta/app/")
 The commands that carry it are the Raft opcodes -- `OpMVCCCompactPrefix`
 (14) and `OpCompactionState` (16) -- emitted only once the cluster feature
 gate reports that every replica of the group applies them
-(`featuregate.PrefixCompaction`). A replica that did not would refuse the
+(`featuregate.PrefixCompaction` in `pkg/cluster/featuregate`). A replica that did not would refuse the
 entry while its peers applied it.
 
 ### Alternatives rejected
@@ -272,4 +276,4 @@ entry while its peers applied it.
 ## Companion documents
 
 - [../01-architecture.md](../01-architecture.md) — the system architecture overview: layers, request path, state machines.
-- [../05-consistency.md](../05-consistency.md) — consistency levels, linearizable and lease reads, routing.
+- [engineering.md](engineering.md#consistency-levels--pkgconsistency) — consistency levels, linearizable and lease reads, routing.

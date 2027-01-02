@@ -1,6 +1,6 @@
 # Clustering — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Covers peer discovery, cluster formation, membership, node administration and
@@ -198,7 +198,15 @@ Nothing the joiner says about itself becomes an identity or an address: the
 address is the one its token or approval is bound to, whatever its request
 claims. The replica number is the joiner's to ask for, and it is refused if it
 is taken. A node with a certificate issued out of band has no record until
-`member add --identity` names its key (`qrdbd node-identity --cert`).
+`member add --identity` names its key. Print the identity from the certificate
+the node will present, then pass it, with the shard and replica ID, to
+`member add` on any node:
+
+```sh
+qrdbd node-identity --cert <tls-cert-file>
+qrdb admin member add --shard-id <shard-id> --replica-id <replica-id> \
+    --identity spki:<hex> <raft-address>
+```
 
 The record supplies the identity and nothing else. `member add` still decides
 whether the node becomes a member, and the feature gate and the node's
@@ -277,13 +285,14 @@ from **any** admitted, unsealed member, not only the first node.
 **The leaf carries the bound identity's own address, never the signer's.**
 `IssueLeafForKey` builds the leaf from `clustertls.IdentityLeafTemplate`, not
 `clustertls.NodeLeafTemplate`'s `LocalSANs()` — the signing member's own
-DNS/IP SANs never leak onto a joiner's certificate. The template does carry
-one address SAN: the bound identity's own address, recovered from the SPIFFE
-URI SAN itself and classified as an IP or DNS SAN, alongside that URI SAN.
-This is not redundant with SPIFFE-identity verification — go-quicraft's Raft
-QUIC transport dials a peer by this exact address and runs the ordinary x509
-SAN check against it, with no SPIFFE-aware substitute, so a leaf without a
-matching SAN could never be dialed as a raft peer at all.
+DNS/IP SANs never leak onto a joiner's certificate. Alongside the URI SAN, the
+template carries the bound identity's own address, recovered from the SPIFFE
+URI SAN itself and classified as an IP or DNS SAN, and the fixed loopback names
+(`clustertls.LoopbackSANs`). The address SAN is not redundant with
+SPIFFE-identity verification — go-quicraft's Raft QUIC transport dials a peer
+by this exact address and runs the ordinary x509 SAN check against it, with no
+SPIFFE-aware substitute, so a leaf without a matching SAN could never be dialed
+as a raft peer at all.
 
 **Admission attempts are rate-limited and locked out per source address**,
 on both transports, through one package-level guard shared by Noise\_NK and
@@ -315,7 +324,7 @@ cluster **Admin** built-in role (mirroring
 survives strict separation of duties, which is always on in a FIPS build and
 strips the `Owner` role id outright — without it, no identity could mint a
 join token under a FIPS build at all; see
-[../seal/fips140-mode.md](../seal/fips140-mode.md#strict-separation-of-duties-and-clusterjoin_token-under-fips).
+[barrier-seal/architecture.md](../barrier-seal/architecture.md#strict-separation-of-duties-and-clusterjoin_token-under-fips).
 A tenant's own Admin still cannot exercise the permission: `ScopeCross`
 admits only a system-tenant caller. The verb is
 wired on all six transports — REST (`POST /v1/cluster/join-tokens`), gRPC
@@ -338,7 +347,7 @@ exactly `MintJoinToken`'s minted token, good for admitting a new node to the
 whole cluster -- must never be returned through a less-trusted local surface
 such as a desktop webview, even though ordinary admin verbs with no secret in
 their response (`AddMember`, `setNodeCompaction`, ...) may stay wired through
-it as the operator's own local UI. See [../embedding.md](../embedding.md) for
+it as the operator's own local UI. See [../run-modes/architecture.md](../run-modes/architecture.md#trust-model-of-an-embedded-node) for
 the full statement of this rule and `sdk/typescript/src/wails.ts`'s
 `admin.mintJoinToken` for the concrete instance: the desktop binding
 deliberately throws `NotImplementedError` rather than wiring this one verb
@@ -352,9 +361,9 @@ exchange therefore runs as qrdb's **own** protocol
 (`clusterenroll.JoinServer` / `clusterenroll.JoinCSR`), on its **own
 dedicated port** with its **own persisted static key**
 (`{dataDir}/join-key.hex`, independent of the anchor advertiser's
-`noise-key.hex` so the two listeners have independent lifecycles — a member
-that is not the first node still runs a join listener, but never an anchor
-advertiser). It is framed with `bootstrap.WriteFrame`/`ReadFrame` over a
+`noise-key.hex` so the two listeners have independent lifecycles — every
+admitted, unsealed member of a self-issued cluster CA serves the anchor, while
+the join listener runs only with `--cluster-join-enabled`). It is framed with `bootstrap.WriteFrame`/`ReadFrame` over a
 session built with go-truststrap's lower-level `noiseproto.Session`
 (handshake + `Encrypt`/`Decrypt` of arbitrary bytes) — a generic Noise\_NK
 primitive that is not specific to the bundle-fetch protocol. This package
@@ -507,7 +516,8 @@ states (`clusterenroll.identityState`): **absent**, a live **reservation**
   case for the signing member to get wrong.
 - **Retirement (`clusterenroll.RetireJoinIdentity`) is permanent.** An
   admin who removes a member from the cluster, or who must treat an
-  issued leaf as revoked, retires its node identity: the ledger record
+  issued leaf as revoked, retires its node identity
+  (`qrdb admin join-token retire <node-id>`): the ledger record
   becomes `retired`, which blocks `MintJoinToken` (with the distinct
   `*RetiredJoinIdentityError`, since this is an authenticated admin
   action, not the anonymous join wire path) and `ConsumeJoinToken` (with
@@ -715,10 +725,13 @@ command is one entry in the same list.
   dynamic-membership join, a scale-up, a rebalance move, and the placement
   scheduler's candidate list for a new group. A node that is not yet a member
   is judged by its own lease-backed record, feature advertisement or member
-  registration. The clearest case for why this is decide, not Enabled, is the
+  registration. An add to the system shard has further refusals, on the
+  candidate's release among others: see
+  [../rolling-upgrades/engineering.md](../rolling-upgrades/engineering.md#raft-membership).
+  The clearest case for why this is decide, not Enabled, is the
   SYSTEM shard before activation: decide(systemShard, f, true) -- every
-  current member advertising f, witnesses included -- is the EXACT condition
-  activation waits for. Admitting a non-advertising node onto the system
+  current member advertising f, witnesses included -- is the condition
+  activation starts from. Admitting a non-advertising node onto the system
   shard right then would immediately make that condition false again,
   blocking activation on a node this check could have refused instead. The
   same decide call protects every other shard identically, activated or not:
@@ -729,18 +742,24 @@ command is one entry in the same list.
   cannot apply an entry already in the group's log.
 - **Activation.** Once every system-shard member -- every node, witnesses
   included, since activation enables the feature everywhere -- advertises a
-  feature, it is **activated**: recorded permanently under
+  feature, the members activate it in rounds. Each prepares it in its own
+  ledger, one member writes the decision, and each commits the decision to its
+  ledger. The feature is then **activated**: recorded permanently under
   `__sys:cluster/features/activated/{feature}`, and enabled for every group from
-  then on with one atomic load. A node whose binary lacks an activated feature
+  then on with one atomic load. The rounds, their keys, rollback and withdrawal
+  are in
+  [../rolling-upgrades/engineering.md](../rolling-upgrades/engineering.md#activation).
+  From the decision on, a node whose binary lacks the feature
   **refuses to start** (`featuregate.UnsupportedFeatureError`), which makes a
   downgrade impossible for every binary that has the gate. A node embedded
-  through the Go SDK is built before it can read the activations, so it
-  cannot refuse; it never advertises, logs the error, and reports its health
-  as `degraded`. A binary from before the gate cannot refuse, so **after
+  through the Go SDK is built before it can read the activations, so it is
+  quarantined instead: it withdraws its member record and feature
+  advertisement, closes its Raft host, and refuses every data-plane call.
+  `Node.Refusal` returns the error. A binary from before the gate cannot refuse, so **after
   activation, no node may be started or added on an older release**, and after
   a crash, wait out the lease TTL before starting a node on an older release.
   An activation record is trusted as replicated system state: it is written
-  only by a gate, with `PutIfAbsent`, once every member advertises the feature;
+  only by a gate, with `PutIfAbsent`, once every member has committed the feature;
   anyone able to forge one can already rewrite any system record. Its
   `activated_by` field is kept for audit, not re-verified.
 - **Learning of an activation.** Every other node enables the feature as soon
@@ -790,7 +809,7 @@ advertises, so a FIPS node on one refuses at the bound. A standalone node has
 no gate and writes the floor at once. The embedded node runs the same step in
 `Node.FirstBoot` and `Node.FirstBootWithCeremony` (`sdk/go/node`). The floor
 side is in [../multi-tenancy/engineering.md](../multi-tenancy/engineering.md)
-and [../seal/fips140-mode.md](../seal/fips140-mode.md).
+and [../barrier-seal/architecture.md](../barrier-seal/architecture.md#fips-140-3-mode).
 
 ## SDK `Cluster()` client
 
@@ -821,8 +840,7 @@ REST, gRPC, Unix, QUIC and MCP — and returns `*transport.NotImplementedError`
 on one that does not. Each server binding authorizes it as
 `admin:remove_member` and, like every membership change, a follower that
 receives it forwards it to the shard's leader, so any node serves it. Server-side it is
-`AdminService.TransferLeadership`, which reuses the leadership move
-`RemoveMember` makes before removing a leader: it asks the Raft host
+`AdminService.TransferLeadership`: it asks the Raft host
 to start the transfer, then polls the shard's leader until the named replica
 holds it, within a five-second bound. Raft only *starts* a transfer when asked
 — the target must catch up and win an election — so a target that is stopped
@@ -836,9 +854,10 @@ with `errors.As` whichever transport carried it ([api.md](api.md)). The
 server's bound is the only deadline on the call: a transport binding adds
 none of its own, since one as long as the bound would race it and answer a
 bare context error in place of the typed refusal. The
-same wait loop, `awaitLeaderTransfer`, serves both callers; `RemoveMember`
-settles when anyone other than the removed replica leads, `TransferLeadership`
-when the named replica does.
+same wait loop, `awaitLeaderTransfer`, serves a rebalance move whose source
+replica leads the shard. The move settles when anyone other than the source
+replica leads, `TransferLeadership` when the named replica does. `RemoveMember`
+moves no leadership: it proposes the removal as it is.
 
 ### Alternatives rejected
 
@@ -894,6 +913,15 @@ when the named replica does.
 - **A dedicated streaming RPC for `WatchMembership`.** Rejected so the facade
   works over every transport including unary-only REST; it polls at
   `DefaultMembershipPollInterval`.
+
+- **Ending every startup wait only on a signal.** Rejected: a read that is
+  truly stuck would hold the boot for ever, with the progress log as the only
+  sign. A settling wait instead stops counting its budget while the system
+  shard has no leader that has committed in its term
+  ([engineering.md](engineering.md)).
+- **Failing the boot on any exhausted settling budget and leaving recovery to a
+  supervisor.** Rejected: a short election storm can then make every node exit,
+  and without a supervisor the cluster stays down.
 
 ## Replica state hashes
 
@@ -1048,8 +1076,9 @@ the WAL directory (see `storage-latency-observability` in
   The hold is bounded by 10 seconds and by the caller's deadline; at the
   bound the request fails with `*raft.LeaderWaitError`, which wraps the
   last refusal and so still reaches the client as a not-leader 503. It sits
-  below the service layer, so every transport gets it. A refusal that names
-  a leader is not held; the transport forwards it as above. Stale reads
+  below the service layer, so every transport gets it. A proposal refused
+  with a leader named is not held; the transport forwards it as above. A read
+  refused that way is run again, and go-quicraft sends it to that leader. Stale reads
   never consult a leader and are not affected.
 - **A write its leader stepped down under is not refused.** When a leader
   loses its term with a proposal or membership change already in its log,
@@ -1091,7 +1120,7 @@ the WAL directory (see `storage-latency-observability` in
 - **No X25519 in FIPS 140-3 mode.** The Noise_NK_25519 suite has no approved DH
   to substitute, so under FIPS it is excluded and the P-256 suite carries
   enrollment instead. See [Bootstrap handshake suites](#bootstrap-handshake-suites)
-  and [../seal/fips140-mode.md](../seal/fips140-mode.md).
+  and [../barrier-seal/architecture.md](../barrier-seal/architecture.md#fips-140-3-mode).
 - **No automatic rebalancing.** Plans are generated and executed deliberately.
   The RaftOperator (row `raft-operator`) adds and replaces replicas to keep a
   group at its desired size; it does not rebalance by itself and moves no replica
@@ -1104,5 +1133,5 @@ the WAL directory (see `storage-latency-observability` in
 
 ## Companion documents
 
-- [../deployment-multi-node-raft.md](../deployment-multi-node-raft.md) — deploying a multi-node Raft cluster.
-- [../embedding.md](../embedding.md) — embedding qrdb in a Go program.
+- [../deployment/user.md](../deployment/user.md#run-dedicated-raft-databases-across-nodes) — running a tenant's dedicated Raft databases across nodes.
+- [../run-modes/user.md](../run-modes/user.md#embed-qrdb-in-a-go-program) — embedding qrdb in a Go program.

@@ -1,6 +1,6 @@
 # Initialization Ceremony — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The ceremony is the barrier's custody bootstrap and the home of the share
@@ -20,7 +20,7 @@ the ceremony see a share.
 
 ## Shape chosen
 
-A three-state machine:
+A three-state machine, plus one fail-closed state:
 
 ```
 awaiting_init  --Initialize()-->  enrolling  --every holder claimed-->  operational
@@ -31,12 +31,16 @@ awaiting_init  --Initialize()-->  enrolling  --every holder claimed-->  operatio
   envelopes.
 - **operational** — every initial holder has claimed. In single-admin mode
   (`threshold < 2`) the state goes straight here from `awaiting_init`.
+- **restore_failed** — not on the path above. The node could not restore its
+  persisted ceremony state at startup, so it reports this state and
+  `Initialize` refuses with `ErrRestoreFailed` instead of guessing.
 
 `Initialize`:
 
 1. provisions the SO and User PINs through the `pin.PINBackend` (or verifies
    them, when barrier initialization already established them);
-2. issues the server TLS certificate from the ceremony CA;
+2. issues the server TLS certificate from the ceremony CA (a node with
+   operator-supplied TLS and no CA key keeps its own server certificate);
 3. with `threshold >= 2`, enrols each named holder (Security Officer or
    custodian, from a CSR) through the same `register` path the holder routes
    use, then asks the barrier to initialize Shamir custody at
@@ -56,7 +60,8 @@ composers wire `pin.SoftwareBackend` over the node's seal store
 hardware deployments inject go-xkms backends through the same option.
 
 - `pin.Provision` sets the SO PIN and then the User PIN (gated by the SO PIN),
-  hashed with Argon2id, or PBKDF2 in FIPS mode.
+  hashed with Argon2id, or PBKDF2 in FIPS mode. The stored hash records its KDF
+  and its costs.
 - Every SO-PIN check anywhere in the stack goes through the backend, which
   compares hashes in constant time. Nothing compares raw PINs.
 - Every SO-PIN-gated operation **fails closed** without a backend
@@ -71,7 +76,8 @@ Each scope has its own registry (public records behind the barrier), its own
 envelope store and its own pending challenges. The engine:
 
 - **enrols** holders: the CA issues a certificate with a CA-assigned identity
-  (`CN=<username>`, `OU=[<scope tenant>, <profile>]`, no SAN); the CSR
+  (`CN=<username>`, `OU=[<scope tenant>, <profile>]`, and exactly one URI SAN,
+  the holder's tenant SPIFFE ID `spiffe://<tenant>/user/<username>`); the CSR
   contributes only its public key, and a certificate a CA returns that differs
   is refused. Self-enrolment and a second share for the same person
   (same username, certificate key or envelope key) are refused;
@@ -137,8 +143,10 @@ qrdb's `LocalCA` and any CA composed in from outside, such as go-xkms's —
   tenant stays the first OU. Encoding the same `pkix.Name` through
   `x509.Certificate.Subject` packs the OUs into one sorted DER SET, which can
   put the profile first;
-- carry **no** Subject Alternative Name, and take nothing from the CSR but its
-  public key, after checking its proof of possession;
+- carry exactly the Subject Alternative Names `SignCSROptions.URIs()` lists —
+  the one tenant SPIFFE URI `spiffe://<TenantID>/user/<Username>` — and no DNS,
+  IP, email or other URI SAN, and take nothing from the CSR but its public key,
+  after checking its proof of possession;
 - issue a leaf: not a CA, no certificate-signing key usage, key usage
   exactly `SignCSROptions.KeyUsage`, and extended key usages exactly the set
   `SignCSROptions.ExtKeyUsage` names (order aside, no duplicates).
@@ -171,13 +179,13 @@ store, not in-process — see [../firstboot/architecture.md](../firstboot/archit
 | Bootstrap admin certificate ISSUANCE (not binding) | `pkg/ceremony` | `CeremonyService.Initialize` / `CeremonyService.ReissueAdminCredential` |
 | System tenant + built-in roles + platform admin user + admin cert BINDING | `pkg/firstboot` | `firstboot.Initialize` |
 
-Daemon startup runs them in order: ceremony (PINs → barrier → CA cert, holder certs,
-shares, admin cert ISSUED) then firstboot (system tenant → built-in roles →
-admin user → admin cert BOUND). **Both are idempotent and safe to re-run on
-cluster nodes** — leader writes propagate via Raft and follower runs are
-no-ops. Re-running the admin-credential step specifically (`qrdb init` again,
-on an already-initialized ceremony) is the retry path for a crash between
-issuance and binding; see
+`qrdb init`, or an SDK `CeremonyInitialize` call, runs the ceremony (PINs, barrier,
+TLS certificate, admin cert ISSUED, holder certs, shares). The daemon runs
+firstboot (system tenant → built-in roles → admin user → admin cert BOUND).
+**Firstboot is idempotent; the ceremony is not**: a second
+`CeremonyService.Initialize` is refused with `ErrAlreadyInitialized`. Re-running
+`qrdb init` on an already-initialized ceremony repeats only the admin-credential
+step, the retry path for a crash between issuance and binding; see
 [../firstboot/architecture.md](../firstboot/architecture.md).
 
 ## Alternatives rejected
@@ -251,4 +259,4 @@ issuance and binding; see
 
 ## Companion documents
 
-- [../ceremony-sdk.md](../ceremony-sdk.md) — the ceremony from the SDK side.
+- [api.md](api.md#go-sdk) — the ceremony from the SDK side.

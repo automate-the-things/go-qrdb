@@ -1,6 +1,6 @@
 # Configuration — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 How the daemon is configured: the load order, the validation contract, and the
@@ -17,9 +17,9 @@ every misconfiguration into a production surprise.
 
 **Four layers, in one order, then validate everything.**
 
-1. `DefaultConfig()` initializes all fields with production-ready defaults.
+1. `DefaultConfig()` supplies the built-in defaults.
 2. The YAML file (if provided via `--config`) is unmarshaled on top of the defaults. Only fields present in the YAML file override the defaults.
-3. `QRDB_`-prefixed environment variables override the file. Every default-bearing key is registered with Viper before the file is merged, so an env var works whether or not the file mentions the key; the variable name is the key path upper-cased with separators as underscores (`server.host` -> `QRDB_SERVER_HOST`).
+3. `QRDB_`-prefixed environment variables override the file. Every key in `DefaultConfig()` is registered with Viper before the file is merged, so its env var works whether or not the file mentions the key. A key the default configuration leaves out (`backup`, `database_defaults`, `storage.volume_pools`, `storage.allow_degraded_volume_boot`, `storage.objstore`, `unix.peer_credentials`) is read from the environment only when the file names it, and an entry of a list has no variable of its own. The variable name is the key path upper-cased with separators as underscores (`server.host` -> `QRDB_SERVER_HOST`).
 4. CLI flags that are explicitly set override everything below them.
 
 **Only fields present in the YAML override the defaults**, and only flags
@@ -29,14 +29,11 @@ not silently overwrite a YAML or environment value.
 Layer 3 lives inside `config.Load`, which the daemon calls only when `--config`
 names a file. A daemon started with no config file therefore resolves from
 defaults and flags alone; environment overrides need a file, even an otherwise
-empty one. The SPEC row stored-configuration moves the environment layer into
-the one loader, which reads it with or without a file
-([below](#what-the-spec-row-stored-configuration-changes)).
+empty one.
 
 ### Infrastructure values are never literals
 
-Per the handbook's `software/conventions/configuration.md` §3, bind
-hosts, ports and advertised/peer addresses come from the config path above. A
+Bind hosts, ports and advertised/peer addresses come from the config path above. A
 literal in non-test code is a defect **unless it is the defaults-layer value
 that path overrides** — `config.DefaultServerHost` is such a value, and it is
 the single source both `DefaultConfig()` and the `--host` flag default read.
@@ -58,22 +55,25 @@ same struct tags Viper's own decode step reads, so the known-key set can
 never drift from what `Load` actually honors into a second, separately
 maintained list.
 
-After merging, `Config.Validate()` checks **every** field and returns the first
-error as a `*ValidationError` carrying the field path and the reason:
+After merging, `config.Load` runs `Config.Validate()`, which returns the first
+error it finds, normally a `*ValidationError` carrying the field path and the
+reason:
 
 ```
 config: validation failed for "raft.shard_id": must be greater than 0
 ```
 
-### Three error types
+### Error types
 
 | Error | Returned when |
 |---|---|
 | `*LoadError` | the YAML file cannot be read or parsed |
 | `*UnknownFieldError` | the YAML file carries a key that names no field in the schema |
 | `*ValidationError` | a field has an invalid value |
+| `*DatabaseConfigError` | a `databases[]` entry is invalid, for example a missing or duplicate name |
+| `*DatabaseDefaultsError` | a `database_defaults` field has an invalid value |
 
-All three implement `error`; `LoadError` and `ValidationError` also implement
+All implement `error`; `LoadError` and `ValidationError` also implement
 `Unwrap()` for `errors.Is` and `errors.As`.
 
 ### Unknown keys are refused, not dropped
@@ -115,9 +115,10 @@ present.
 `logging`, `discovery`, `observability`, `replica_forwarding`, `mvcc`, `watch`,
 `lease`, `index`, `timeseries`, `write_mode`, `auth`, `cors`, `sql`, `codec`,
 `seal`, `bootstrap`, `cluster_join`, `databases` (with per-database `mysql`,
-`postgresql`, `etcd` and `sql.concurrency` — flat on the entry, no `protocol`
-wrapper field), `embedding` (with `EmbeddingProviderConfig`), `rag`, `tenant`,
-`transport` and `import_session`. There is no `audit:` section — audit logging is always on and is not
+`postgresql`, `etcd`, `objstore` and `sql.concurrency` — flat on the entry, no `protocol`
+wrapper field), `database_defaults`, `backup`, `embedding` (with
+`EmbeddingProviderConfig`), `rag`, `tenant`, `transport` and `import_session`.
+There is no `audit:` section — audit logging is always on and is not
 configured; see [../audit/](../audit/architecture.md). See
 [../etcd-compatibility/](../etcd-compatibility/architecture.md) for the
 per-database `etcd` block's own validation (engine/backend/build-tag
@@ -126,6 +127,8 @@ requirements) and the CLI/API verbs (`qrdb database create --etcd` /
 
 Each is documented in its own feature folder; the complete field-by-field
 reference with defaults is [12-configuration.md](../12-configuration.md).
+
+The loader validates `write_mode`, but `qrdbd` does not act on it.
 
 ## Default ports
 
@@ -157,7 +160,7 @@ create --etcd` uses `localhost:2379`).
 ## What the SPEC row stored-configuration changes
 
 **Not built.** This is the design the SPEC row stored-configuration is built
-to; its slices are in [../plans/2813.md](../plans/2813.md). Until a slice
+to. Until a slice of it
 ships, the rest of this page is what runs.
 
 - **One declaration per key.** The struct field is the declaration: its tags

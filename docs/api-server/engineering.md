@@ -26,6 +26,12 @@ func (n *Node) Close()       error   // tears down in reverse order
 func WithServicePrincipal(name string) NodeOption
 func (n *Node) ServiceContext(ctx context.Context) (context.Context, error)
 var ErrNoServicePrincipal error
+
+// The same principal inside one tenant, for a sign-in ceremony only.
+func (n *Node) TenantServiceContext(ctx context.Context, tenantID string) (context.Context, error)
+type TenantServiceContextError struct { TenantID, Reason string; Err error }
+var ErrTenantServiceContextExpired error
+var ErrTenantServiceContextStrictTenant error
 ```
 
 `sdk/go/types_auth.go` re-exports the principal's wire-side names:
@@ -68,6 +74,12 @@ secret, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-sta
   registered under `<name>` — see
   [../identity-rbac/architecture.md](../identity-rbac/architecture.md#tenant-issued-delegations).
   A node built without `WithServicePrincipal` accepts no delegation.
+- **Inside a tenant it can only run a sign-in ceremony.**
+  `TenantServiceContext` acts in one active tenant for two minutes and allows
+  reading a user, activating a pending user and recording a login. It is
+  refused with `*node.TenantServiceContextError` for the system tenant, a tenant
+  that is not active and a tenant under strict isolation. See
+  [../identity-rbac/architecture.md](../identity-rbac/architecture.md#tenant-service-ceremony).
 - **It is audited by name.** Each authorization decision is recorded with
   actor `qrdb-service:<name>`, action `auth.authorize` and the permission as
   the resource.
@@ -75,16 +87,23 @@ secret, err := n.Client().Credentials().CredentialRetrieveBuffer(svcCtx, "ca-sta
 `sdk/go/server/server.go` (package `server`, imported as
 `github.com/jeremyhahn/go-qrdb/sdk/go/server`) — the Tier 2 alias file. It
 lives outside the `sdk/go` root so that importing the root's config, entity,
-seal and error types links no server (#627):
+seal and error types links no server:
 
 ```go
 type ServerOption = qrdbserver.ServerOption
 
-var WithStrategyRegistry = qrdbserver.WithStrategyRegistry
+func WithAuditLogger(l sdk.NodeAuditLogger) ServerOption
+
+var WithStrategyRegistry   = qrdbserver.WithStrategyRegistry
+var WithBarrierKeyProvider = qrdbserver.WithBarrierKeyProvider
+var WithHeadSignerProvider = qrdbserver.WithHeadSignerProvider
 var WithPINBackend       = qrdbserver.WithPINBackend
 var WithFactorRegistry   = qrdbserver.WithFactorRegistry
 var WithCeremonyCA       = qrdbserver.WithCeremonyCA
 var WithServerTLSKey     = qrdbserver.WithServerTLSKey
+var WithBootstrapCABundle = qrdbserver.WithBootstrapCABundle
+var WithGRPCMaxConcurrentStreams = qrdbserver.WithGRPCMaxConcurrentStreams
+var WithMCPMaxConnections = qrdbserver.WithMCPMaxConnections
 var WithModule           = qrdbserver.WithModule
 var WithServerTLS        = qrdbserver.WithTLS
 var WithRESTListener     = qrdbserver.WithRESTListener
@@ -93,6 +112,7 @@ var WithGRPCListener     = qrdbserver.WithGRPCListener
 var WithQUICPacketConn   = qrdbserver.WithQUICPacketConn
 var WithMCPListener      = qrdbserver.WithMCPListener
 var WithGRPCWeb          = qrdbserver.WithGRPCWeb
+var WithWebTransportHandler = qrdbserver.WithWebTransportHandler
 
 type ServiceModule                = apimodule.ServiceModule
 type BaseModule                   = apimodule.BaseModule
@@ -106,6 +126,7 @@ type TenantTargetAuthorizer       = apimodule.TenantTargetAuthorizer
 type ModuleTenantTargetAware      = apimodule.ModuleTenantTargetAware
 
 var NewModuleHTTPRegistrar = apimodule.NewHTTPRegistrar
+var RESTRouteKey           = authmw.RESTRouteKey
 ```
 
 `sdk/go/types_mcp_wire.go` — the MCP tool-error contract (`pkg/api/mcp/wire`):
@@ -242,8 +263,8 @@ table; a module that still implements `MCPToolPermissions()` has it
 ignored, except that a tool it maps to a data permission is refused as
 public.
 
-For a module whose `RegisterHTTP` registers no route of its own, the REST
-server reads the same registration too and derives each unary method's routes
+For every module, the REST server reads the same registration too, after the
+module's `RegisterHTTP`, and derives each unary method's routes
 (`pkg/api/rest/module_rpc_routes.go`): the routes its `google.api.http` rule
 names (the rule and its `additional_bindings`), or, without a rule,
 `POST /<package.Service>/<Method>` with the whole request as its body. The
@@ -252,8 +273,8 @@ body with protojson; the response is the message, or its `response_body`
 field, as protojson. Each route is registered under the method's
 `(qrdb.v1.permission)` option, through the same registration helper (and
 `ModuleAuthFallback`) as a `Handle` route, or as public for a method in
-`PublicGRPCMethods()`. A request that does not fit its rule answers 400 and
-never reaches the handler; a gRPC status the handler returns answers the
+`PublicGRPCMethods()`. A request that does not fit its rule answers 400, or 413
+when its body is over the server's size limit, and never reaches the handler; a gRPC status the handler returns answers the
 HTTP status of its class, with its `ErrorInfo` and `RetryInfo` details.
 Each binding is derived on its own: a route the module registers itself
 (`Handle`, `HandlePublic`, `HandleOptional` or a direct route) on the same
@@ -317,9 +338,11 @@ nothing — the listener is not wrapped at all.
 | QUIC | `handleConnection` spans exactly the connection's life; it reports the open on entry and the close on return, before `Stop`'s wait completes |
 
 Each connection is reported opened exactly once and closed exactly once (the
-close function is a `sync.OnceFunc`, so every close path may call it). A
-connection that fails its TLS handshake was accepted, so it is counted and then
-closed. The callbacks run synchronously on the accept and close paths and must
+close function is a `sync.OnceFunc`, so every close path may call it). On
+the TCP and unix listeners a connection that fails its TLS handshake was
+accepted, so it is counted and then closed. The QUIC and HTTP/3 listeners hand
+over a connection only once its handshake is complete, so one that fails it is
+not reported. The callbacks run synchronously on the accept and close paths and must
 not block. `TestModuleConnObserver_SeesEveryListener` (pkg/server) proves the
 counts balance on all six listeners of a real server while each carries a real
 request.
@@ -327,17 +350,21 @@ request.
 ## Invariants
 
 - **`RegisterGRPC` is invoked once per gRPC-wire transport** — gRPC *and* unix
-  — and once more by each server that derives from it (MCP and QUIC). A module
-  registering side effects there will see them several times.
+  — and once more by each server that derives from it (REST, MCP and QUIC).
+  A node with method rate-limit rules invokes it once more, before any listener
+  opens, to check that each rule names a served method. A module registering
+  side effects there will see them several times.
 - **`RegisterGRPC` and then `RegisterQUIC` are invoked once each, at QUIC
-  server construction**, with one registrar that projects unary methods onto
-  the frame dispatch table — it is NOT the same `*grpc.Server` the gRPC
+  server construction**, with one registrar that projects unary and server-streaming
+  methods onto the frame dispatch table — it is NOT the same `*grpc.Server` the gRPC
   transport's `RegisterGRPC` call receives, so a module that keys state off
   the registrar identity will see different objects. A method `RegisterQUIC`
   registers that the same module's `RegisterGRPC` already registered is
   skipped; the same method from two modules fails construction.
-- **`Start` runs after all transports register and before any accepts
-  traffic**; `Stop` runs LIFO with the server's own stop.
+- **`Start` runs after every transport has registered the module and is already
+  serving**, so a request can reach a module's handlers before its `Start`
+  returns. An error from it stops the whole server. `Stop` runs after the
+  transports have stopped, in reverse module order.
 - **`BaseModule` does not implement `Name`**, forcing every module to supply its
   own identity. A module cannot be anonymous by omission.
 - **Permissions are not declared on `ServiceModule`.** An operation's permission
@@ -437,7 +464,7 @@ request.
 
 ## Public and authenticated-only routes
 
-The no-login client verbs (Health and invitation redemption) are one table,
+The no-login client verbs (Health, invitation redemption and self-registration) are one table,
 `pkg/api/publicverbs.Table`, with each verb's name on every transport and its
 pre-authentication rate-limit dimension. REST, gRPC, Unix, QUIC and MCP read
 their public set from it, so a verb's login requirement is the same on every
@@ -446,15 +473,18 @@ transport.
 | Route | Marker |
 |---|---|
 | `GET /health`, gRPC / Unix `/qrdb.v1.QRDBService/Health`, QUIC `admin.Health`, MCP `qrdb_health` | **public** on every transport (registered when admin is on); each draws the `admin:health` rate-limit bucket by caller address before serving |
-| `POST /v1/invitations/redeem`, gRPC `RedeemInvitation`, QUIC `invitation.Redeem`, MCP `qrdb_invitation_redeem` | **public** (registered when invitations are on) |
+| `POST /invitations/redeem`, gRPC `RedeemInvitation`, QUIC `invitation.Redeem`, MCP `qrdb_invitation_redeem` on the separate `/mcp/enroll` endpoint | **public** (REST registers it when invitations are on) |
+| `POST /v1/registrations`, gRPC `Register`, QUIC `user.Register`, MCP `qrdb_register` | **public**; refused unless the tenant's registration mode is open; each draws the `users:create` rate-limit bucket by caller address before serving |
 | `GET /v1/config/initialized` | **public** |
 | `GET /v1/ca/bootstrap` | **public**, only when exactly one bundle source is configured (cluster CA or host bundle); unconfigured it is not even claimed, so a host never collides with it |
 | `GET /v1/cluster/nodekey`, `POST /v1/cluster/keydelivery` | **public**, only when a cluster key receiver is wired |
+| `POST /v1/enroll/join`, `GET /v1/enroll/join/release` | **public**, only when member-side joining is configured (`server.WithClusterJoin`) |
+| `GET` and `HEAD` of `/`, `/index.html`, `/favicon.ico`, `/assets/*` | **public**, only for the bundled web UI (`server.WithBundledWebUI`) and only where no module registered the route |
 | `GET /metrics` | **authenticated**, no specific permission; served by default, absent only under `server.WithGatherer(nil)` |
 | gRPC / Unix `/grpc.health.v1.Health/*` | **public**: liveness only |
 | gRPC / Unix server reflection (`/grpc.reflection.*`) | **not public**. qrdb registers none. One a composer registers is authenticated and default-denied like any other unmapped method, unless the composer declares it public through `GRPCPublicMethodLister` |
 | MCP `GET /.well-known/oauth-protected-resource` | **public**, only when `mcp.WithProtectedResourceMetadata` is configured |
-| MCP `/mcp` public tools: the built-in `qrdb_health` (from `publicverbs.Table`, when admin is on) and any tool a module declares through `MCPPublicToolLister` | **public**, only those tools; while any exist, an anonymous `initialize`, `notifications/initialized` and `tools/list` are answered too (the listing shows the public set). See [MCP public tools](#mcp-public-tools) |
+| MCP `/mcp` public tools: the built-ins `qrdb_health` (when admin is on) and `qrdb_register`, both from `publicverbs.Table`, and any tool a module declares through `MCPPublicToolLister` | **public**, only those tools; while any exist, an anonymous `initialize`, `notifications/initialized` and `tools/list` are answered too (the listing shows the public set). See [MCP public tools](#mcp-public-tools) |
 | MCP `/mcp`, every other JSON-RPC method (`ping` included) and every other tool | **authenticated at the HTTP layer** before the MCP layer reads the request; each tool call then carries a permission |
 
 Everything else carries a permission.
@@ -545,7 +575,7 @@ admin credential, the tools that gate admits are listed as well.
 | unix | **gRPC over a UDS** — same service definitions as gRPC |
 | REST | HTTP/JSON, chi router |
 | gRPC | HTTP/2 |
-| QUIC | method/frame dispatch — module unary RPCs are reached via the projection of `RegisterGRPC` (and `RegisterQUIC`) |
+| QUIC | method/frame dispatch — module unary and server-streaming RPCs are reached via the projection of `RegisterGRPC` (and `RegisterQUIC`) |
 | MCP | Model Context Protocol tools |
 
 ### gRPC-Web
@@ -592,8 +622,10 @@ Invariants:
   the request's TLS state. `TestGRPCWeb_InterceptorParity` (`pkg/api/grpc`)
   and `TestGRPCWeb_SameAnswerAsNativeGRPC` (`test/integration`) hold every
   caller to the same status code on both.
-- **The prefix has one owner.** `grpcWebDispatch` runs before every REST layer;
-  a REST route whose first segment matches or could match `grpc-web` panics
+- **The prefix has one owner.** `grpcWebDispatch` runs before the REST CORS,
+  sealed-window, authentication, SO, forwarding and routing layers. The
+  layers outside it cover a gRPC-Web call too: the body cap, the TLS and
+  remote-address layers and `canonicalPathMiddleware`. A REST route whose first segment matches or could match `grpc-web` panics
   `*rest.GRPCWebRouteCollisionError` at construction.
 - **Off by default, and refused when it cannot be served.** `config.Validate`
   refuses `enabled` without `protocols.grpc` (`*config.ValidationError`, field
@@ -610,7 +642,7 @@ The contract is the SPEC row `webtransport-session` ([SPEC.md](../SPEC.md)).
 `docs/reference/draft-ietf-webtrans-http3-16.txt`) on the HTTP/3 listener
 through `internal/webtransport`, a patched copy of
 `github.com/quic-go/webtransport-go` v0.13.0 that is a package of the go-qrdb
-module and the shipped library for alpha (ruling 1957); its README.md lists the
+module and the shipped library for alpha; its README.md lists the
 patches, and its "Upstream watch" section records the upstream release last
 read against them:
 
@@ -650,7 +682,8 @@ Invariants:
   requires (`SETTINGS_WT_ENABLED`, `SETTINGS_H3_DATAGRAM`, `reset_stream_at`)
   is reset with `H3_MESSAGE_ERROR` before Upgrade runs, and one whose client
   SETTINGS do not arrive within the 5 s handshake timeout with
-  `H3_REQUEST_REJECTED`.
+  `H3_REQUEST_REJECTED`. Without flow control negotiated, a second session on
+  a connection that already has one is reset with `H3_REQUEST_REJECTED` too.
 - **Nothing changes without a handler.** Only with a handler does the HTTP/3
   listener set `EnableDatagrams` and `EnableStreamResetPartialDelivery` in its
   QUIC configuration (-16 section 3), and only then does it send the
@@ -696,31 +729,34 @@ Invariants:
   method (the internal pre-authentication allowlist in `internal/publicpath`: `/v1/ca/bootstrap`, `/v1/config/initialized`
   and the two `/v1/cluster/` key-transport routes), makes `Start` return
   `*rest.InvalidWebTransportHandlerError`. A CONNECT on a public path would
-  reach the handler with no caller, so every session would be refused.
+  reach the handler with no caller, so every session would be refused. A
+  handler with HTTP/3 switched off makes `Start` return
+  `*rest.HTTP3DisabledError` (`sdkserver.HTTP3DisabledError`).
 - **Closed with the server.** `Stop` closes every WebTransport connection
   first, so each open session and its streams end and the peer sees the
   close before the HTTP/3 server goes down.
 
-**One path per request on every HTTP surface.** The REST handler chain opens
-with `canonicalPathMiddleware`, which clears `r.URL.RawPath` so chi routes on
-the same decoded `r.URL.Path` that authorization, the sealed-window allowlist,
+**One path per request on every HTTP surface.** In the REST handler chain
+`canonicalPathMiddleware` runs before every layer that reads the path. It
+clears `r.URL.RawPath`, so chi routes on the same decoded `r.URL.Path` that authorization, the sealed-window allowlist,
 the SO gate and the handlers read; the HTTP/3 server serves the same handler.
 The escaped path the client sent stays in the request context only for the
-[DPoP target URI](../auth/custom-authorizers.md#dpop-rfc-9449-request-metadata).
-The MCP HTTP listener routes only the exact paths `/mcp` and the
-protected-resource metadata document and authorizes by tool name from the
+[DPoP target URI](../identity-rbac/api.md#dpop-rfc-9449-request-metadata).
+The MCP HTTP listener routes only the exact paths `/mcp`, `/mcp/enroll` (the
+public invitation redemption, when invitations are served) and the
+protected-resource metadata document. It authorizes by tool name from the
 request body, never by path, so it has no route/authorization split to close.
 
-Additionally, **per-database protocol listeners** run beside these: MySQL and
-PostgreSQL ([../sql/](../sql/)) and etcd v3
-([../etcd-compatibility/](../etcd-compatibility/)). Those are separate servers
+Additionally, **database protocol listeners** run beside these: one MySQL and
+one PostgreSQL listener per node ([../sql/](../sql/)) and etcd v3 listeners per
+database ([../etcd-compatibility/](../etcd-compatibility/)). Those are separate servers
 over the same services, not a seventh transport.
 
 ## Error semantics
 
 | Condition | Behavior | Fails closed? |
 |---|---|---|
-| Request whose raw path differs from its decoded path (`%2F` and other escapes) | canonicalised to the decoded path by the outermost layer (`canonicalPathMiddleware`) before the sealed-window, auth, SO and routing layers, so all of them resolve one route | **yes** |
+| Request whose raw path differs from its decoded path (`%2F` and other escapes) | canonicalised to the decoded path by `canonicalPathMiddleware` before the sealed-window, auth, SO and routing layers, so all of them resolve one route | **yes** |
 | Route, RPC or tool with no permission declaration | **startup assertion fails** | **yes** |
 | Two registrations of the same route (module/module or module/built-in, parameter names ignored) | `*RouteCollisionError` panics at construction, naming both | **yes** |
 | A route registered directly on the router that a permission-recorded registration also claims | `*DirectRouteCollisionError` panics at construction | **yes** |
@@ -740,11 +776,11 @@ over the same services, not a seventh transport.
 | gRPC or Unix socket client ping faster than the keepalive `EnforcementPolicy`'s `MinTime` (5s) with no active stream | connection closed with `ENHANCE_YOUR_CALM` | **yes** |
 | Malformed public gRPC method name | rejected at registration; startup fails | **yes** |
 | `server.grpc_web` with an origin that is not `*` or a serialized origin, or `*` with `allow_credentials` | `Start` returns a `*config.ValidationError` (field `server.grpc_web.allowed_origins` / `.allow_credentials`) wrapping `*grpcweb.OriginError` / `*grpcweb.WildcardCredentialsError`; the node does not start | **yes** |
-| `server.grpc_web.enabled` with gRPC (or REST) off | `*config.ValidationError` from `Validate`; `*server.GRPCWebUnavailableError` from `Start` | **yes** |
+| `server.grpc_web.enabled` with gRPC or REST off | gRPC off: `*config.ValidationError` from `Validate`. Either off: `*server.GRPCWebUnavailableError` from `Start` | **yes** |
 | A REST route under `/grpc-web/` | `*rest.GRPCWebRouteCollisionError` panics at construction | **yes** |
 | gRPC-Web request that is not `POST`, or not a gRPC-Web media type | 405 with `Allow: POST`, or 415; never reaches the gRPC server | **yes** |
-| gRPC-Web CORS preflight from an origin not listed, or for a method other than `POST` | 403, no CORS headers | **yes** |
-| Module gRPC method declared public with no permission option, projected onto QUIC | skipped (logged); unreachable over QUIC only | n/a |
+| gRPC-Web CORS preflight from an origin not listed, or for a method other than `POST` | 403; an origin not listed gets no CORS headers | **yes** |
+| Client-streaming or bidirectional module gRPC method, at the QUIC projection | skipped (logged); unreachable over QUIC only | n/a |
 | `ModuleAuthFallback` returning no identity | request unauthenticated | **yes** |
 | A presented identity claiming a service principal (subject `qrdb-service:*` or the principal marker), from any authenticator, an on-behalf assertion or a module fallback, on any network transport — other than a tenant-issued delegation the mTLS authenticator verified in full | `*ServicePrincipalPresentedError`, which unwraps to `auth.ErrUnauthenticated`: REST 401, gRPC/Unix `Unauthenticated`, and the same class on QUIC, MCP, SQL and etcd. No identity is bound | **yes** |
 | `ServiceContext` on a node built without `WithServicePrincipal` | `node.ErrNoServicePrincipal` | **yes** |
@@ -761,7 +797,7 @@ What kind of failure a typed error is, is decided once, by `pkg/api/errclass`:
   `is(tenant.ErrTenantNotFound, NotFound)` for a sentinel — grouped into one
   block per family, so adding a condition is a one-line change to one block.
 - The table is ordered in three bands. **Dominant** rows win however deeply
-  their condition is wrapped: a transport type's own declared class
+  their condition is wrapped, among them a transport type's own declared class
   (`errclass.Classed`), the authentication classifier, a closed store, a sealed
   tenant, a cross-tenant refusal, a failed index rollback, a database create
   that ran out of its own deadline. **Family** blocks hold the leaf
@@ -787,14 +823,15 @@ What kind of failure a typed error is, is decided once, by `pkg/api/errclass`:
   never shadow qrdb's own classification.
 
 Tests that guard it: `TestRules_AreNotShadowed` (every row's sample, wrapped,
-must be answered by that row and not an earlier one),
+must get that row's class, so no earlier row of another class answers it),
 `TestRules_EverySampleIsClaimedByItsOwnRow`, `TestRules_NamesAreUnique`, a
 discovery floor on the row count, and `TestEveryTransportAgreesOnEveryCondition`,
 which drives every row through the real REST, gRPC, QUIC and MCP mappings.
 
 ## Configuration
 
-Transport enablement is per protocol in the daemon config; see
+Transport enablement is per protocol in the daemon config, under `protocols`:
+`rest`, `grpc` and `http3` are on by default, every other listener is off. See
 [../configuration/](../configuration/). Which transports are composed at all
 follows the run mode ([../run-modes/](../run-modes/)).
 
@@ -826,7 +863,7 @@ replaces it for an embedded node. See [gRPC-Web](#grpc-web) above.
   reaches the same decision on all six.
 - **gRPC-Web parity.** `TestGRPCWeb_InterceptorParity` (`pkg/api/grpc`) calls
   one server natively and as gRPC-Web for each caller shape and requires the
-  same code and the same interceptor log. `TestGRPCWeb_SameAnswerAsNativeGRPC`
+  same status code from both. `TestGRPCWeb_SameAnswerAsNativeGRPC`
   (`test/integration`, in `make integration-test-api-server`) does the same
   against a live `qrdbd` with `server.grpc_web.enabled`: the admin certificate,
   a tenant writer, no credentials, a bearer the node never issued, another
@@ -835,7 +872,10 @@ replaces it for an embedded node. See [gRPC-Web](#grpc-web) above.
 - **gRPC-Web conformance.** `pkg/api/grpcweb/conformance_test.go` holds the
   handler to every server-side requirement of the pinned protocol,
   [grpc-web-protocol.md](../reference/grpc-web-protocol.md), against a real
-  `grpc.Server`. Each test is named after its section:
+  `grpc.Server`, or a stub backend where the test fixes what the server receives
+  or answers (`ContentType_SubtypeReachesServer`,
+  `WireProtocol_TrailerNamesLowerCase`, `MessageFraming_TrailersOnly`).
+  `WireProtocol_AnyHTTPVersion` drives HTTP/1.1 and HTTP/2. Each test is named after its section:
 
   | Section of `grpc-web-protocol.md` | Requirement | Test (`TestConformance_…`) |
   |---|---|---|
@@ -891,7 +931,8 @@ replaces it for an embedded node. See [gRPC-Web](#grpc-web) above.
   `syncwatch.SlowThreshold()` per sync unless `syncwatch.WithThreshold` pins
   it. It is an observation threshold for the stall signal only, NOT a
   durability knob: quicraft keeps per-entry fsync with no tunable.
-- `GET /health` public, `GET /status` and `GET /capabilities` authenticated —
+- `GET /health` is public. `GET /status` needs the permission `admin:status`,
+  and `GET /capabilities` needs `admin:capabilities` —
   see [../clustering/](../clustering/api.md) and [../run-modes/](../run-modes/).
 
 ## Integration Target

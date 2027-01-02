@@ -1,6 +1,6 @@
 # SQL — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Design and boundaries are in [architecture.md](architecture.md). This file is
@@ -69,7 +69,8 @@ auth:
   enabled: true        # Required for SQL protocols
 ```
 
-**Validation:** TLS and auth must be enabled when MySQL or PostgreSQL protocols are active.
+**Validation:** TLS and auth must be enabled when MySQL or PostgreSQL protocols
+are active.
 
 **`sql.default_database` exists for every tenant.** Each tenant addresses it by
 the one configured name and reaches its own namespace under it. The wire
@@ -251,19 +252,11 @@ retry on — exactly as a relational table's lost optimistic commit is.
 
 ## Index-Accelerated WHERE Clauses
 
-When a KV table has secondary indexes, the SQL analyzer automatically uses them to accelerate WHERE clauses.
+The query optimizer ([go-mysql-server](https://github.com/dolthub/go-mysql-server) Analyzer) examines the indexes a table reports through `GetIndexes` and selects the lowest-cost plan. A table reports an index over one of its columns as follows:
 
-```sql
--- If "email" is indexed:
-SELECT * FROM kv WHERE key LIKE 'user:%' AND value LIKE '%alice%';
--- Uses email index for user: prefix, then post-filters value
-
--- Range queries:
-SELECT * FROM kv WHERE key >= 'user:100' AND key <= 'user:200';
--- Uses key index (if available) for range scan
-```
-
-The query optimizer ([go-mysql-server](https://github.com/dolthub/go-mysql-server) Analyzer) examines the indexes a table reports through `GetIndexes` and selects the lowest-cost plan.
+- **Relational table:** the indexes declared in its own DDL (see [Secondary indexes on relational tables](#secondary-indexes-on-relational-tables)).
+- **Entity table:** the indexes of the entity's declared index fields, each over the column of its field.
+- **`kv` and collection tables:** every index `index.IndexServicer` lists, each over a column that has the **name of the index**. The indexed field name is not consulted. An index whose name is not the name of a column of the table is never chosen, and the query is a full scan.
 
 ### Creating indexes
 
@@ -277,13 +270,13 @@ qrdb index list
 qrdb index drop email_idx
 ```
 
-The same operations are available on every transport via `index.IndexServicer` (`CreateIndex`, `DropIndex`, `ListIndexes`). Once an index exists, the SQL layer discovers it automatically and the optimizer will use it — index *use* from SQL works; index *creation* from SQL does not.
+The same operations are available on every transport via `index.IndexServicer` (`CreateIndex`, `DropIndex`, `ListIndexes`). The SQL layer lists the indexes each time it plans a statement; the optimizer can use one under the rule above. The `email_idx` index of this example serves no SQL predicate, because no column has that name.
 
 **On user-defined relational tables (see "Relational Tables" below), index DDL is supported**: `CREATE INDEX`, `DROP INDEX`, and `ALTER TABLE ... RENAME INDEX` all work. `CREATE INDEX` on a non-empty table populates the index from existing rows (`sql.IndexBuildingTable`) rather than leaving it empty until the next write.
 
 ## Engine Tables
 
-Every database serves the built-in engine tables under reserved names (OD-12 B, docs/databases/architecture.md): `qrdb_ts_datapoints` and `qrdb_ts_metrics` (`timeseries_table.go`, `metrics_table.go`) only when `capabilities.Has("timeSeries")`, and `qrdb_vector_namespaces` and `qrdb_vector_vectors` (`namespaces_table.go`, `vector_table.go`) only when `capabilities.Has("vector")`, so a build without the `qrdb_ts` or `qrdb_vector` tag has no table for that engine. `pkg/sql/provider.Database` resolves the engine tables before the relational catalog; they are read-only. `CreateTable` and `RenameTable` (`relational_ddl.go`) refuse the four names case-insensitively with `*ReservedTableNameError` (`errors.go`, "provider: table name is reserved: <name>"), which reaches clients as MySQL 1103 (SQLSTATE 42000) / PostgreSQL SQLSTATE 42939 (built as a `*mysql.SQLError`), whether or not the engine is compiled in. The old unprefixed names `datapoints`, `metrics`, `namespaces` and `vectors` are no longer engine tables and are ordinary user table names.
+Every database serves the built-in engine tables under reserved names: `qrdb_ts_datapoints` and `qrdb_ts_metrics` (`timeseries_table.go`, `metrics_table.go`) only when `capabilities.Has("timeSeries")`, and `qrdb_vector_namespaces` and `qrdb_vector_vectors` (`namespaces_table.go`, `vector_table.go`) only when `capabilities.Has("vector")`, so a build without the `qrdb_ts` or `qrdb_vector` tag has no table for that engine. `pkg/sql/provider.Database` resolves the engine tables before the relational catalog; they are read-only and always empty: each table's `PartitionRows` returns no rows, so SQL does not read the time-series or vector data. `CreateTable` and `RenameTable` (`relational_ddl.go`) refuse the four names case-insensitively with `*ReservedTableNameError` (`errors.go`, "provider: table name is reserved: <name>"), which reaches clients as MySQL 1103 (SQLSTATE 42000) / PostgreSQL SQLSTATE 42939 (built as a `*mysql.SQLError`), whether or not the engine is compiled in. The old unprefixed names `datapoints`, `metrics`, `namespaces` and `vectors` are no longer engine tables and are ordinary user table names.
 
 ## Relational Tables
 
@@ -472,7 +465,7 @@ Secondary indexes — including **multi-column (composite)** and `UNIQUE` ones �
 
 ### Index acceleration on the KV, entity, and collection tables
 
-The KV, entity, and collection tables implement `sql.IndexAddressableTable` and `sql.IndexedTable`, so `WHERE` clauses on indexed fields are served by an index lookup or range scan instead of a full scan. Predicate-to-range translation lives in `pkg/sql/provider/range_translator.go`; both tables report `PreciseMatch() == true`, so go-mysql-server does not re-filter the returned rows.
+The KV, entity, and collection tables implement `sql.IndexAddressableTable` and `sql.IndexedTable`, so a `WHERE` clause on a column that has an index (see [Index-Accelerated WHERE Clauses](#index-accelerated-where-clauses)) is served by an index lookup or range scan instead of a full scan. Predicate-to-range translation lives in `pkg/sql/provider/range_translator.go`; all three report `PreciseMatch() == true`, so go-mysql-server does not re-filter the returned rows.
 
 ### Planner statistics
 
@@ -487,7 +480,7 @@ lists. An exact count on each of those calls would make a primary-key point
 
 | Property | Value |
 |---|---|
-| Unit | one generation of one table in one (tenant, database) store — `rowEstimateKey{scope, tableID, generation}` |
+| Unit | one generation of one table in one (tenant, database) store — `rowEstimateKey{store, tableID, generation}` |
 | Where it lives | one `rowEstimates` cache per `Provider`, shared by every table it serves (`pkg/sql/provider/row_estimate.go`) |
 | How it is counted | a keys-only, count-only range over the generation's data prefix, read **locally** — `MVCCKVServicer.RangeWithConsistency` at `consistency.Eventual` (a stale read of this node's state machine, no Raft round trip) |
 | First request | counts synchronously; a failed count fails the statement and caches nothing |
@@ -540,14 +533,15 @@ Within one statement those answers are fixed: the plan is built once, and every
 write the statement makes is fenced on the definition and generation it
 resolved. So the provider memoizes, for the duration of one statement:
 
-- each servicer the registry resolves for the session's (tenant, database);
+- each servicer the registry resolves for the session's (tenant, database),
+  except the index servicer, which each lookup of an entity table resolves again;
 - each table definition (`GetTable`, including "no such table");
 - each view definition (`GetView`, including "no such view");
 - the foreign keys naming a parent table (`ReferencingForeignKeys`).
 
 | Rule | Why |
 |---|---|
-| The scope is opened by `QRDBSession.CommandBegin` and closed by `CommandEnd` | every SQL surface brackets every statement with them: go-mysql-server's MySQL handler, the PostgreSQL wire (each executed statement, simple or extended, and the describe of each parameterized statement at Parse), the ad-hoc query service (each request) and the embedded driver (`Exec`, `Prepare`, and a `Query` until its rows are closed). A caller that brackets nothing resolves on every lookup |
+| The scope is opened by `QRDBSession.CommandBegin` and closed by `CommandEnd` | every SQL surface brackets every statement with them: go-mysql-server's MySQL handler, the PostgreSQL wire (each executed statement, simple or extended, and the describe at Parse of each statement it does not run at once), the ad-hoc query service (each request) and the embedded driver (`Exec`, `Prepare`, and a `Query` until its rows are closed). A caller that brackets nothing resolves on every lookup |
 | Only `SELECT`, `WITH`, `INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `SHOW`, `DESCRIBE`/`DESC`, `EXPLAIN`, `TABLE` and `VALUES` statements are memoized — by their first keyword, after whitespace, comments and parentheses | none of them can change a definition. `CREATE`, `ALTER`, `DROP`, `RENAME`, `TRUNCATE`, `CALL` and `EXECUTE` re-resolve on every lookup, so a DDL statement sees its own changes; a statement opening with an executable comment (`/*! ... */`) is not memoized either |
 | The scope serves only the statement text it was first used with | a statement the engine runs on the same session while the command is open is not served another statement's answers |
 | A command cannot begin while another is open on the session: `CommandBegin` returns `CommandInProgressError` | a command begun inside another would drop the open statement's savepoint, and with it that statement's pending writes. The MySQL and PostgreSQL wires run one statement at a time per connection, so they never meet this. `database/sql` does not serialize statements on one connection: within a `sql.Tx` or `sql.Conn`, a statement run while a query's rows are still open reaches the embedded driver on the same session, and is refused -- as the network MySQL and PostgreSQL drivers refuse it. The next statement after the rows are read or closed runs normally. The driver's `Ping` succeeds without running a statement while one is open, and does not mark the connection bad: `database/sql` closing it would wait forever on the caller's own open rows. `ResetSession` is the opposite case -- a pooled connection reset with a statement still open (`QRDBSession.CommandOpen`), inside an explicit transaction or not, is reported bad (`ErrBadConn`, the only error `database/sql` acts on there) and discarded, never handed to the next caller with the previous user's transaction, the open statement's implicit write-set, or their row locks. `ResetSession` also restores every session system variable (`SET FOREIGN_KEY_CHECKS = 0` included) to this connection's own baseline -- the values it held when the connector opened it, so a connector option such as a DSN's `concurrency=` survives -- before the connection is handed out again, so a caller that set one and never unset it -- the stock GORM migrator's `DropTable` on a failed drop, for one -- cannot leave it changed for whoever the pool hands that connection to next. It fails closed: a variable it cannot read or restore (`*SessionVariableResetError`) marks the connection bad and returns `ErrBadConn`, so `database/sql` discards it, the same as a transaction it cannot roll back (`(*embeddedConn).resetSessionVariables`, `sdk/go/driver/conn_embedded.go`) |
@@ -592,8 +586,8 @@ An open transaction buffers its writes in a `provider.WriteSet` and **commits th
 - **Compares cover the write set, not the read set.** A read-set compare would grow without bound across a large `SELECT` and exceed the proposal's operation ceiling almost immediately. This is the deliberate trade: write-write conflicts are detected, read-write ones are not.
 - **`ROLLBACK` is free** — nothing was ever proposed, so discarding the buffer *is* the rollback. `SAVEPOINT` marks a position in the write-set's undo log; `ROLLBACK TO SAVEPOINT` replays it in reverse and discards any savepoint marked after it, matching MySQL.
 - **A failed statement is undone whole.** go-mysql-server brackets every DML statement with its table editors' `StatementBegin` and then `DiscardChanges` or `StatementComplete`, on every editor the statement uses — the target table's, each foreign-key cascade's, the `ON DUPLICATE KEY` updater's. The relational editor turns these into an implicit statement savepoint on the write-set (`pkg/sql/provider/writeset_statement.go`): a stack of undo-log positions, pushed at `StatementBegin` and popped at the end, with `DiscardChanges` undoing back to its mark. A statement that fails part way — a duplicate key on its third row, a lock-wait timeout, a cascade that cannot proceed — therefore leaves nothing behind, and the transaction's earlier statements are kept, as in InnoDB. `INSERT IGNORE` / `UPDATE IGNORE` are bracketed per row, so only the ignored row is undone. A statement whose context is cancelled — `KILL QUERY`, a client disconnect, a deadline — is undone too: go-mysql-server reports a cancellation noticed between rows without recording it as the statement's error, so the statement reaches `StatementComplete` rather than `DiscardChanges`, and `StatementComplete` discards when the context is done. The statement's reads and row locks are not undone (see [../row-locking/architecture.md](../row-locking/architecture.md)), exactly as `ROLLBACK TO SAVEPOINT` keeps them.
-- **Limits.** A transaction may buffer at most 8 MiB and 100,000 distinct keys; exceeding either fails the *buffering statement* (`WriteSetLimitError`), naming it, rather than deferring the failure to `COMMIT`. If the pinned snapshot is compacted before commit, the transaction fails with `TransactionSnapshotExpiredError` rather than silently downgrading to a fresh read.
-- **One database per transaction.** A single CAS commit targets one Raft shard, so a write to a second database inside an open transaction is refused with `CrossDatabaseTransactionError` rather than split into two non-atomic commits.
+- **Limits.** A transaction may buffer at most 8 MiB and 100,000 distinct keys; exceeding either fails the *buffering statement* (`WriteSetLimitError`), naming it, rather than deferring the failure to `COMMIT`. With `qrdb_isolation = 'written+reads'` the keys read count too. If the pinned snapshot is compacted before commit, the transaction fails with `TransactionSnapshotExpiredError` rather than silently downgrading to a fresh read.
+- **One database per transaction.** A single CAS commit targets one Raft shard, so a read or write of a relational table in a second database inside an open transaction is refused with `CrossDatabaseTransactionError` rather than split into two non-atomic commits.
 - **`START TRANSACTION READ ONLY`** is honoured: any buffered write returns `ReadOnlyTransactionError`.
 
 ### Tuning conflict detection
@@ -601,7 +595,7 @@ An open transaction buffers its writes in a `provider.WriteSet` and **commits th
 The scope of that write-set compare is selectable per session:
 
 ```sql
-SET qrdb_isolation = 'none';          -- last-writer-wins: no preconditions
+SET qrdb_isolation = 'none';          -- last-writer-wins: no row or index key is compared
 SET qrdb_isolation = 'written';       -- the default, described above
 SET qrdb_isolation = 'written+reads'; -- also compare every point read
 SELECT @@qrdb_isolation;
@@ -620,7 +614,9 @@ because the setting is a property of one client's workload and a global default
 would silently change the isolation of every other connection.
 
 Note what is *not* tunable. `none` does not mean "no atomicity": a row and its
-index entries still commit in a single compare-and-swap at every level. And
+index entries still commit in a single compare-and-swap at every level, and
+that commit still fails with 1213 when a concurrent `TRUNCATE` or DDL statement
+changed a table it uses. And
 there is deliberately no "retry automatically" setting — the write-set holds
 *ops*, not the statements that produced them, so replaying `SET n = n + 1`
 re-applies a stale value and loses the concurrent update. A correct retry has to
@@ -677,7 +673,7 @@ through `*driver.QueryExecError`.
 ### What is *not* transactional
 
 - **The `kv`, entity, and collection tables are autocommit-only.** They have no write-set to buffer into, so a write to one of them while a transaction is open fails loudly with `NonTransactionalTableError` rather than silently escaping the transaction's atomicity boundary and surviving a later `ROLLBACK`. Outside a transaction they write at once — but **one statement cannot write both a relational table and one of these**: the statement is atomic, and their write could not be undone with its rows. Such a statement (a multi-table `UPDATE`/`DELETE` joining the two, say) is refused before it writes either, with `MixedTransactionalWriteError`; write the two in separate statements. Each table editor notes which kind it writes on the session's write-set as the statement opens it, and the note belongs to that statement alone: it is cleared at every command boundary and every commit -- including a commit that fails and keeps its write-set for a retry -- and a new transaction starts without one, so a later statement is never refused for an earlier one's writes, whether or not its caller brackets statements as commands.
-- **DDL implicitly commits**, exactly as in MySQL. `CREATE`/`DROP`/`RENAME TABLE`, `ADD COLUMN`, `CREATE`/`DROP`/`RENAME INDEX`, `ADD`/`DROP FOREIGN KEY`, `TRUNCATE` and `ALTER TABLE ... AUTO_INCREMENT = N` all flush any pending write-set before mutating the catalog, and that commit cannot be undone by a later `ROLLBACK`.
+- **DDL implicitly commits**, exactly as in MySQL. `CREATE`/`DROP`/`RENAME TABLE`, `CREATE`/`DROP VIEW`, `ADD`/`MODIFY`/`DROP COLUMN`, `CREATE`/`DROP`/`RENAME INDEX`, `ADD`/`DROP FOREIGN KEY`, `ADD`/`DROP CHECK`, `ALTER DATABASE ... COLLATE`, `TRUNCATE` and `ALTER TABLE ... AUTO_INCREMENT = N` all flush any pending write-set before mutating the catalog, and that commit cannot be undone by a later `ROLLBACK`.
 - **Isolation levels are accepted, not differentiated.** `sdk/go/driver` maps `database/sql`'s four levels onto `SET TRANSACTION ISOLATION LEVEL` statements the engine accepts, but what a relational table actually provides is the snapshot / first-committer-wins model above.
 
 Both wire protocols and the in-process driver carry this, because transaction state lives on the **session**, not the query context — so every statement of a connection must share one `provider.QRDBSession`. `sdk/go/driver`'s connection owns exactly one session for its lifetime; the MySQL listener builds one per connection; on the PostgreSQL listener the session is created once per connection by a `wire.SessionMiddleware` handler (`pkg/sql/pgsql/parse.go`) and threaded through every statement, since `psql-wire` calls its parse function once per statement with no connection handle. PostgreSQL's `END` / `END WORK` / `END TRANSACTION` — spellings the vitess-derived parser does not accept — are rewritten to `COMMIT` before reaching the engine.
@@ -741,11 +737,18 @@ session — which no SQL surface creates — is refused
 | `UPDATE t SET ... FROM others WHERE ...` | `UPDATE t, others SET t.col = ... WHERE ...` (assignments qualified with the target table) |
 | `public.name` | `name` (the public schema and the current database are the same level here) |
 | `text[]`, `integer[3][3]`, any array type | `LONGTEXT` (`VARCHAR(768)` when keyed) — array VALUES round-trip as their PostgreSQL text literal, which lib/pq/pgx array types write and parse; server-side array operators are not supported |
+| `text`, `bytea` columns | `LONGTEXT`, `LONGBLOB` (`VARCHAR(768)`, `VARBINARY(3072)` when the same statement makes the column part of a key) |
+| `uuid` column | `CHAR(36)` |
+| `timestamp`, `timestamptz` columns | `DATETIME(6)`; an explicit precision is kept |
 | `numeric` / `decimal` with no modifier | `DECIMAL(65,30)` (MySQL's bare DECIMAL is (10,0), which silently rounds fractions) |
+| `smallserial`, `serial`, `bigserial` column in a key | `SMALLINT`, `INT`, `BIGINT` + `AUTO_INCREMENT` |
 | serial column outside every key | integer + `DEFAULT (NEXTVAL('<table>_<col>_seq'))` (MySQL allows one AUTO_INCREMENT, and only on a key; the sequence is PostgreSQL's own implicit one) |
 | `CREATE TABLE t ()` | `CREATE TABLE t (qrdb_zero_column TINYINT NULL)` (MySQL's grammar refuses an empty column list) |
 | `DEFAULT current_timestamp` after a `DATETIME(6)` translation | `DEFAULT CURRENT_TIMESTAMP(6)` (MySQL requires matching precision) |
 | `DEFAULT nextval('s')` | `DEFAULT (nextval('s'))` (MySQL expression defaults must be parenthesized) |
+| `INSERT INTO t DEFAULT VALUES` | `INSERT INTO t () VALUES ()` |
+| `current_schema()`, `current_database()` | `DATABASE()` |
+| `FOR NO KEY UPDATE`, `FOR KEY SHARE` | `FOR UPDATE`, `FOR SHARE` |
 
 Two of those rows are about semantics rather than spelling, and both are
 load-bearing:
@@ -787,6 +790,8 @@ Rejected with a typed `*engine.UnsupportedSyntaxError` rather than mistranslated
 |---|---|
 | `ON CONFLICT ... WHERE ...` | A partial-index conflict target, or a conditional `DO UPDATE`; MySQL has neither. |
 
+A column type the translator maps but cannot express as written, such as `text(20)` or `timestamp(3) with time zone`, is rejected with a typed `*engine.UnsupportedColumnTypeError`.
+
 One deliberate, documented divergence: because MySQL keys an upsert off *any* violated unique index, a statement relying on PostgreSQL erroring when the conflict is against some *other* unique index will succeed against QRDB where PostgreSQL would have failed. Only the exact-case spellings `ILIKE`/`ilike` are normalized; a mixed-case `IlIkE` is not rewritten.
 
 ## PostgreSQL Wire Semantics
@@ -827,7 +832,9 @@ statement text alone cannot express:
   `pg_indexes` continues to list both. gorm's pg_index-based per-column index
   introspection is served through the `qrdb_index_columns` relation.
 - **Multi-statement simple queries.** Several `;`-separated statements in one
-  message execute in order; the last one's result is returned.
+  message execute in order; the last one's result is returned. An
+  extended-protocol Parse that carries more than one statement is refused with
+  SQLSTATE `42601`.
 - **`uuid_generate_v4()` / `gen_random_uuid()`** are built in;
   `CREATE EXTENSION` is a no-op.
 - **`SHOW`.** Session parameter `SHOW` statements drivers send
@@ -839,9 +846,8 @@ statement text alone cannot express:
   node's sealed-window probe is closed (its barrier sealed, or a cluster seal
   holding it, cutting it off or not yet confirmed), a new session is refused
   at startup and every Parse is refused, and so is every Bind/Execute of a
-  statement prepared while the node still served -- a parameterized statement
-  would run its query, a parameterless one would write rows it read before
-  the seal. Each is refused with SQLSTATE `57P03` and serves again once the
+  statement prepared while the node still served -- each Execute runs the
+  statement's query. Each is refused with SQLSTATE `57P03` and serves again once the
   probe reopens. A node cut off or not yet confirmed is refused as
   `seal state unconfirmed`, never `barrier sealed`: its barrier is unsealed,
   and the client retries. The MySQL wire matches: every query, prepare, execute and
@@ -939,9 +945,9 @@ Coverage floors are enforced by those targets, not by convention: every
 - SQL statements reach the existing audit system rather than a SQL-specific log
   — see [../audit/](../audit/).
 - Privilege enforcement resolves each identity's privilege set once per query
-  from a lock-free snapshot cache gated on the catalog generation. **An unarmed
-  database costs no reads at all**, which is the signal that the latch has not
-  been tripped.
+  from a lock-free snapshot cache gated on the catalog generation. An unarmed
+  database costs one read per query, of the catalog generation; no privilege
+  record is read.
 - `SELECT @@qrdb_isolation` reports the session's conflict-detection scope.
 - `SELECT @@qrdb_concurrency` reports the session's concurrency mode; row-lock
   metrics (`qrdb_sql_row_lock_*`) are listed in
@@ -949,4 +955,4 @@ Coverage floors are enforced by those targets, not by convention: every
 
 ## Integration testing
 
-`make integration-test-sql` runs this feature's self-spawned integration tests: the `sql_*_test.go` suites and `entity_bridge_test.go`. The per-transport accounting, including every gap, is the `sql` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).
+`make integration-test-sql` runs this feature's self-spawned integration tests: the `sql_*_test.go` suites and `entity_bridge_test.go`. Two suites run under their own feature: `sql_row_lock_test.go` with `make integration-test-row-locking` and `sql_transaction_test.go` with `make integration-test-transactions`. The per-transport accounting, including every gap, is the `sql` row of [test/integration/COVERAGE.md](../../test/integration/COVERAGE.md).

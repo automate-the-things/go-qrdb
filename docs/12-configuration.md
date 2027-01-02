@@ -1,6 +1,6 @@
 # Configuration Reference
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Companion reference for the YAML keys; the code (`pkg/config`) wins on any disagreement.
 
 QRDB uses YAML-based configuration loaded at startup via the `--config` flag.
@@ -30,7 +30,7 @@ section below lists its full set of keys.
 # Under "standalone", raft.join or a multi-member raft.peers list is a
 # validation error whose text names the remedy: "requires mode: raft".
 # mvcc / watch / lease are served, and their enabled toggles valid, in both
-# modes. See docs/run-modes.md for the three-gate
+# modes. See docs/run-modes/architecture.md for the three-gate
 # feature model (build tag > run mode > config).
 mode: ""
 
@@ -190,7 +190,7 @@ seal:
   strategy: "none"
 
 cors:
-  allowed_origins: ["*"]
+  allowed_origins: []           # none: the REST API sends no CORS headers
   allowed_headers: ["Authorization", "Content-Type"]
   max_age: 3600
 
@@ -245,11 +245,11 @@ Configures the QRDB server's network listeners.
 **Notes:**
 
 - The `admin_port` serves both the REST API and operational endpoints (`/status`, `/health`, `/metrics`, `/peers`, `/drain`).
-- When using non-static discovery methods (multicast, dns) without a config file, the server auto-selects free ports for `admin_port` and `grpc_port`, and for `quic_port` when QUIC is enabled.
+- With a non-static discovery method (multicast, dns, token) and no `--config` file, the server auto-selects free ports for `admin_port` and `grpc_port` (and for `quic_port` when QUIC is enabled), unless the matching flag is set.
 - `host` binds **every** API listener: REST, the HTTP/3 (QUIC) listener that
   shares the REST port, gRPC, the native QUIC transport, MCP, MySQL and
-  PostgreSQL. Settable by `server.host`, `QRDB_SERVER_HOST` or `--host` under
-  the documented precedence. The HTTP/3 listener takes the host the REST
+  PostgreSQL. Settable by `server.host`, `QRDB_SERVER_HOST` (read only when
+  `--config` is given) or `--host`; the flag wins. The HTTP/3 listener takes the host the REST
   listener actually bound; if the two ever land on different bind hosts the
   daemon returns `*rest.ListenerHostMismatchError` from start rather than
   serving the same handler on a wider surface than was asked for.
@@ -298,9 +298,9 @@ submitting a CSR to an admitted member for signing (`join_addr`..`join_token_env
   it holds any credential, so containing a node to an interface contains
   enrollment too; give it a different address only when enrollment should be
   reachable somewhere the APIs are not.
-- When neither `bootstrap.addr` nor `direct_url` is set, the bootstrap server
-  URL is derived from the first static peer (or `discovery.dns_domain`) plus
-  `server.admin_port`. If that port is unset the derivation **fails with
+- With `dane_dns` set and `addr` empty, the DANE server URL is derived from the
+  first peer (`discovery.method: static`), else from `discovery.dns_domain`, plus
+  `server.admin_port`. The other methods derive no URL. If that port is unset the derivation **fails with
   `*clusterenroll.MissingAdminPortError`** rather than completing the URL with a
   guessed port.
 - `join_token_file` and `join_token_env` are mutually exclusive (a typed
@@ -315,7 +315,7 @@ submitting a CSR to an admitted member for signing (`join_addr`..`join_token_env
 - With both a Noise and a P-256 key for the same listener, the node uses
   Noise_NK where its runtime allows it and P-256 in FIPS 140-3 mode. With only
   a Noise key, a node in FIPS 140-3 mode is refused before it dials; see
-  [docs/seal/fips140-mode.md](seal/fips140-mode.md).
+  [docs/barrier-seal/architecture.md](barrier-seal/architecture.md#the-system-tenant-under-the-strict-isolation-floor).
 
 ---
 
@@ -363,7 +363,7 @@ Controls which API protocols are enabled.
 **Notes:**
 
 - At least one protocol should be enabled for client access.
-- Disabling both protocols still allows the Raft consensus layer to operate, but the node will not accept client requests.
+- Disabling every protocol still allows the Raft consensus layer to operate, but the node will not accept client requests.
 
 ---
 
@@ -432,7 +432,7 @@ Configures the QuicRaft consensus layer.
 | `compaction_overhead`       | uint64 | `0` (5000)  | no       | `--compaction-overhead`         | Log entries to keep after a snapshot for follower catch-up    |
 | `max_in_mem_log_size`       | uint64 | `0` (none)  | no       | `--max-in-mem-log-size`         | Per-shard in-memory Raft log size limit in bytes; above it proposals are rate-limited |
 | `max_total_in_mem_log_size` | uint64 | `0` (none)  | no       | `--max-total-in-mem-log-size`   | Total in-memory Raft log size across all shards in bytes; above it proposals fail with `ErrSystemBusy` |
-| `sm_type`                   | string | `pebble`            | no       | `--sm`                          | Raft state machine wrapper type                              |
+| `sm_type`                   | string | `pebble`            | no       | `--sm`                          | Raft state machine type                                      |
 | `sm_backend`                | string | `""`                | no       | `--sm-backend`                  | Backend variant: `standard`, `concurrent`, `fast`, `disk`    |
 | `sm_storage`                | string | `""` (`pebble`)     | no       | `--sm-storage`                  | Storage under the storage-generic state machines             |
 | `lease_read`                | bool   | `true`              | no       | `--lease-read`                  | Serve linearizable reads from the leader lease; requires `check_quorum` |
@@ -471,19 +471,15 @@ per-key bounds and what lease reads guarantee are in
 | `mvcc`   | MVCC versioned key-value engine with revision history    |
 | `standard`, `concurrent`, `fast`, `disk`, `highperf` | Raft state machine variants; see [run-modes/architecture.md](run-modes/architecture.md#raft--single--or-multi-node) |
 
-The `sm_type` field selects which Raft state machine wrapper to use for
-distributed (Raft) mode. The state machine is a thin wrapper that delegates
-data operations to a store engine (`pkg/engine/`). For local/embedded mode,
-the `engine` and `backend` fields in the `databases` configuration select
-the store engine (`kv` or `mvcc`) and storage backend (`memory`, `file`,
-`pebble`) independently, without involving a Raft state machine.
+`sm_type` applies in raft mode only. A standalone node runs no Raft state
+machine; `storage.backend` selects its store.
 
 **Peers format:**
 
 The `peers` field uses a comma-separated `replicaID=address` format:
 
 ```yaml
-peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
 ```
 
 **Member identities format:**
@@ -503,6 +499,10 @@ omitted. Ignored for a single-node cluster.
 **Notes:**
 
 - When `listen_address` is empty, `raft_address` is used as the bind address.
+- `--listen` is the Raft bind address, not the REST listener. Its flag default is
+  `0.0.0.0:63001`; when `--config` is given and `--listen` is not, the bind
+  address comes from `raft.listen_address`, else `raft.raft_address`. REST/admin
+  HTTP is `--admin-port` (63002).
 - Setting `snapshot_entries` to `0` uses go-quicraft's default of 100000
   entries; it does not disable snapshots. `18446744073709551615`
   (go-quicraft's `SnapshotsDisabled`) disables automatic snapshots, except the
@@ -550,8 +550,8 @@ database_defaults:
 |----------------------|--------|---------|----------|-------------|
 | `backend`            | string | `""`    | no       | Backend of a database created without one; empty selects the run mode's default (raft in raft mode, pebble in standalone mode) |
 | `replicas`           | int    | `1`     | no       | Replication factor of a raft database created without one; zero selects one |
-| `raft.cluster_mode`  | string | `none`  | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` in a block the request did not carry |
-| `raft.state_storage` | string | `pebble` | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty selects `pebble` at binding |
+| `raft.cluster_mode`  | string | `none`  | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` |
+| `raft.state_storage` | string | `pebble` | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty records `pebble` |
 
 **Validation rules:**
 
@@ -571,13 +571,13 @@ Configures the underlying storage backend.
 | Field            | Type  | Default  | Required | Description                                       |
 |------------------|-------|----------|----------|---------------------------------------------------|
 | `backend`        | string | `pebble` | no       | The standalone node store's engine; the only setting that selects it (no `databases[]` entry does) |
-| `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes                |
+| `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes (`0` is 512 MiB) |
 | `wal_dir`        | string | `""`     | no       | Separate directory for the PebbleDB WAL           |
-| `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |
-| `max_open_homes` | int    | `128`    | no       | Most tenant homes a standalone node keeps open    |
+| `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         (`0` is 2000) |
+| `max_open_homes` | int    | `128`    | no       | Most tenant homes a standalone node keeps open    (`0` is 128) |
 | `volume_pools`   | []VolumePoolConfig | `[]` | no | Map of this node's local mounts to catalog pool names; see [volume-pools](volume-pools/user.md#2-map-it-on-each-node) |
 | `allow_degraded_volume_boot` | bool | `false` | no | Start even when a `volume_pools` entry fails to open, skipping only that pool's databases (`--allow-degraded-volume-boot`) |
-| `objstore`       | ObjstoreConfig | — | no | Object-storage backend settings, used when a backend is `objstore`; see [storage-engines](storage-engines/engineering.md#configuration) |
+| `objstore`       | ObjstoreConfig | — | no | The standalone node store's object storage, used when `storage.backend` is `objstore`; a `databases[]` entry with that backend carries its own `objstore` block; see [storage-engines](storage-engines/engineering.md#configuration) |
 
 **Validation rules:**
 
@@ -588,6 +588,9 @@ Configures the underlying storage backend.
 - `objstore.settings` must not carry a credential (`secret_key`, `access_key_id`, `account_key`, `sas_token`, `session_token` and their spellings): the provider credential is referenced by file under `objstore.credentials`.
 - `objstore.settings` and `volume_pools[].options` keys pass to the provider exactly as written (go-objstore's `forcePathStyle` stays camelCase); two keys in one map that differ only in case are refused.
 - `objstore.credentials.key_file` requires `objstore.credentials.secret_file`.
+- When the node store is `objstore`, a credential file its provider does not read is refused: `s3` reads both files, `azure` only `secret_file`, and `gcs`, `local` and `memory` neither.
+- Each `volume_pools` entry needs a unique `name` and an absolute `path`. Pool paths must not overlap each other or the node's data directory.
+- `wal_dir`, and the `local` provider's `objstore.settings.path`, must not lie inside the store directory of another backend under the data directory.
 
 **`storage.objstore.credentials`** (optional; omit both to use the provider's default credential chain):
 
@@ -607,8 +610,6 @@ Configures the underlying storage backend.
 
 **Notes:**
 
-- Setting `cache_size` to `0` uses the PebbleDB default cache size.
-- Setting `max_open_files` to `0` uses the PebbleDB default file limit.
 - On a standalone node each tenant has a home store of its own. All homes
   share one block cache of `cache_size` and one budget of `max_open_files`,
   apart from the node's own store, which has a cache and files of the same
@@ -619,9 +620,9 @@ Configures the underlying storage backend.
   is free, so set the limit above the number of tenants that hold leases or
   watches at the same time. Each open home holds about ten files outside the
   shared table cache. The limit does not apply to the `memory` backend.
-- When `wal_dir` is empty, the WAL is stored in the default data directory. Placing the WAL on a separate disk can improve write throughput by isolating sequential WAL writes from random SSTable I/O. A standalone node with a `wal_dir` outside its Pebble store cannot take an at-rest encryption migration: the migration is refused before it starts (see `docs/barrier-seal/engineering.md`, "What a system-scope migration re-encrypts").
-- **`backend` selects the standalone node store, and nothing else does.** The first `databases[]` entry's `backend` no longer selects it: a file that named its store only there now opens `pebble` (or the `backend` set here). A `databases[]` entry naming `raft` is refused in standalone mode.
-- **A node refuses another backend's store.** Before it creates or opens anything, a standalone node checks its data directory's node store roots (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`). When a non-empty root of another backend than `backend` holds a store, start fails with `StoreBackendMismatchError`, which names the directory, the backend found and the one configured; the store is left as it was. `memory` refuses over a persistent store too. The way out: set `storage.backend` to the backend the directory holds.
+- When `wal_dir` is empty, the WAL is stored in the node store's own directory (`pebble/` or `objstore-lsm/` under the data directory). Tenant homes do not use `wal_dir`: each keeps its WAL beside its data. Placing the WAL on a separate disk can improve write throughput by isolating sequential WAL writes from random SSTable I/O. A standalone node with a `wal_dir` outside its Pebble store cannot take an at-rest encryption migration: the migration is refused before it starts (see `docs/barrier-seal/engineering.md`, "What a system-scope migration re-encrypts").
+- **`backend` selects the standalone node store, and nothing else does.** A `databases[]` entry's `backend` applies to that database only. A `databases[]` entry naming `raft` is refused in standalone mode.
+- **A node refuses another backend's store.** Before it creates or opens its node store, a standalone node checks its data directory's node store roots (`pebble/`, `file/`, `objstore-lsm/`, `objstore/`). When a non-empty root of another backend than `backend` holds a store, start fails with `StoreBackendMismatchError`, which names the directory, the backend found and the one configured; the store is left as it was. `memory` refuses over a persistent store too. The way out: set `storage.backend` to the backend the directory holds.
 
 ---
 
@@ -637,6 +638,11 @@ Configures TLS for all network listeners (REST, gRPC, Raft).
 | `key_file`       | string   | `""`      | no       | `--tls-key-file`  | Path to TLS private key PEM file                    |
 | `client_auth`    | string   | `""`      | no       | `--tls-client-auth` | Client certificate requirement; see below        |
 | `additional_cas` | []string | `[]`      | no       | N/A               | Extra CA PEM files layered onto the client-CA pool  |
+
+Client CAs used only to verify client certificates go under the top-level
+`mtls.client_ca_files` key (a list of PEM file paths). They are merged into the
+server listeners' client-CA pool and do not change the trust chain that
+authenticates the server.
 
 TLS material comes from `resolveTLS` (`cmd/qrdbd/bootstrap.go`), an ordered
 fallback driven by what is set:
@@ -658,7 +664,8 @@ of the three is not a supported partial state.
   true (see [identity-rbac](identity-rbac/architecture.md)).
 - Nothing selects a TLS version: every listener is TLS 1.3. A file that still
   has the removed `min_version` key is refused as an unknown field.
-- When `enabled` is `false`, no TLS validation is performed.
+- `client_auth` is checked whether or not `enabled` is `true`. Certificate and
+  key files are not required: `enabled: true` with no files passes validation.
 
 **Notes:**
 
@@ -719,10 +726,10 @@ detail in [clustering](clustering/architecture.md).
 |-----------------------------|--------|--------------|----------------------------|------------------------------------------------------|
 | `method`                    | string | `static`     | `--discovery`              | Discovery mechanism (default: single-node static)    |
 | `multicast_secret`          | string | `""`         | `--multicast-secret`       | Shared PSK for multicast auth; **required** for multicast, no default, minimum 16 bytes |
-| `multicast_group`           | string | `""`         | —                          | Override multicast address (host:port)               |
+| `multicast_group`           | string | `""` (`239.255.77.77:63777`) | `--multicast-group` | Override multicast address (host:port)       |
 | `dns_domain`                | string | `""`         | `--dns-domain`             | DNS domain for DNS SRV peer discovery                |
-| `dns_service`               | string | `_raft`      | —                          | SRV service label                                    |
-| `dns_proto`                 | string | `_udp`       | —                          | SRV protocol label                                   |
+| `dns_service`               | string | `_raft`      | `--dns-service`            | SRV service label                                    |
+| `dns_proto`                 | string | `_udp`       | `--dns-proto`              | SRV protocol label                                   |
 | `token_endpoint`            | string | `""`         | `--discovery-endpoint`     | Token discovery service URL (token method)           |
 | `token`                     | string | `""`         | `--discovery-token`        | Shared bootstrap token (token method)                |
 | `token_cluster_size`        | int    | `0`          | `--discovery-cluster-size` | Expected cluster size for token discovery            |
@@ -747,7 +754,7 @@ detail in [clustering](clustering/architecture.md).
 
 - **Default is single-node `static`** with no network auto-join and no shared secret — the production-safe default. Multi-node discovery (multicast/dns/token) is an explicit opt-in.
 - **Static discovery** requires the `raft.peers` field to contain the complete initial member list. A single entry (`1=127.0.0.1:63001`) creates a single-node cluster with transport disabled.
-- **Multicast discovery** requires an operator-chosen `multicast_secret` shared across all nodes (the protocol is authenticated-only; there is deliberately **no well-known default** PSK). The secret must be at least 16 bytes: it is the HMAC-SHA256 key, and FIPS 140-3 (SP 800-107 §5.3.4) sets the floor for an HMAC key at 112 bits — a shorter secret is rejected at construction with a `*discovery.Error`, and would otherwise panic under `GODEBUG=fips140=only` (see [seal/fips140-mode.md](seal/fips140-mode.md)). The default minimum cluster size for bootstrap is 3 nodes.
+- **Multicast discovery** requires an operator-chosen `multicast_secret` shared across all nodes (the protocol is authenticated-only; there is deliberately **no well-known default** PSK). The secret must be at least 16 bytes: it is the HMAC-SHA256 key, and FIPS 140-3 (SP 800-107 §5.3.4) sets the floor for an HMAC key at 112 bits — a shorter secret is rejected at construction with a `*discovery.Error`, and would otherwise panic under `GODEBUG=fips140=only` (see [barrier-seal/architecture.md](barrier-seal/architecture.md#hmac-key-length--minimum-multicast-shared-secret)). The default minimum cluster size for bootstrap is 3 nodes.
 - **DNS discovery** requires `dns_domain` to be set. It looks up SRV records at `{dns_service}.{dns_proto}.{dns_domain}` (default `_raft._udp.{dns_domain}`).
 - **Token discovery** requires `token_endpoint` and `token`. Each node registers via the endpoint and polls until `token_cluster_size` (or `min_peers`) nodes have registered. The endpoint must use `https://` unless `allow_insecure_token_http` is set. The token is sent as an `Authorization: Bearer` header, never in the URL.
 - When using multicast, dns, or token discovery without a config file, the server auto-generates `replica_id`, selects free ports, and appends the replica ID to `data_dir` to avoid collisions.
@@ -789,8 +796,8 @@ Configures the real-time watch notification system for key change events.
 | Field          | Type | Default | Description                                         |
 |----------------|------|---------|-----------------------------------------------------|
 | `enabled`      | *bool | omitted (enabled) | Toggles the watch service in either mode; omitted means enabled |
-| `buffer_size`  | int  | `1024`  | Per-watcher event channel buffer size               |
-| `max_watchers` | int  | `0`     | Maximum number of concurrent watchers allowed       |
+| `buffer_size`  | int  | `1024`  | Responses a watcher may fall behind before it is ended; `0` means `4096` |
+| `max_watchers` | int  | `0`     | Most watchers callers may hold open at once on the node; `0` is unlimited |
 
 **Validation rules:**
 
@@ -799,8 +806,8 @@ Configures the real-time watch notification system for key change events.
 
 **Notes:**
 
-- Larger `buffer_size` values reduce back-pressure on publishers at the cost of increased memory usage per watcher.
-- Setting `max_watchers` to `0` allows unlimited concurrent watchers. In production, consider setting a limit to bound memory usage.
+- A slow watcher does not hold writers back. One that falls `buffer_size` responses behind is ended with `ErrWatcherOverflow`. A larger value tolerates slower watchers and uses more memory per watcher.
+- A watch past `max_watchers` is refused with `WatcherLimitError` (gRPC `RESOURCE_EXHAUSTED`). In production, consider setting a limit to bound memory usage.
 
 ---
 
@@ -871,9 +878,9 @@ Configures the time-series storage engine.
 
 **Notes:**
 
-- Setting `default_retention` to `0` disables automatic data retention. Data points are retained indefinitely.
+- `default_retention` applies to a metric that has no retention policy of its own, or one with a zero duration. At `0` such a metric keeps its data points indefinitely.
 - Setting `max_metrics` to `0` allows unlimited distinct metric names. Above zero it caps each shard: a write that would create a metric past it is refused with `MetricLimitError` (HTTP 429, gRPC `RESOURCE_EXHAUSTED`), and a write to an existing metric never is. The cap is decided in the apply path, so it holds across nodes. In a cluster the cap is carried only once every replica runs a release with the `command-caps` cluster feature and the feature is activated; until then a write is proposed uncapped, as an older node would propose it. See [time series](time-series/engineering.md).
-- Data points older than `default_retention` seconds are eligible for automatic deletion.
+- Data points of such a metric older than `default_retention` seconds are eligible for automatic deletion.
 
 ---
 
@@ -896,7 +903,7 @@ Configures authentication and role-based access control (RBAC).
 | `mtls_binding_policy` | string | `"required"` | no     | N/A                | **Whether every certificate login must present an enrolled key** (`"required"`, the default) or only accounts that enrolled one are held to it (`"enrolled"`). See the note below |
 | `invitation_ttl`   | string | `"24h"`     | no       | N/A                | How long a `users:invite` token stays redeemable. Positive, at most 7 days |
 | `invitation_require_key_pin` | bool | `false` | no   | N/A                | Refuse any invitation not pinned to the invited user's key            |
-| `registration_mode` | string | `"invite_only"` | no | N/A                | **Node default account registration mode.** `"invite_only"` admits no unauthenticated account creation; `"open"` lets a caller with no credential create their own account (`qrdb register`, the public `Register` verb), which gets only the tenant's built-in `user` role. A tenant may set its own mode (`qrdb tenant registration set <tenant> invite_only\|open\|inherit`, permission `tenants:set_registration`); one that does not inherits this default. The system tenant is always `"invite_only"`. See [identity-rbac/registration.md](identity-rbac/registration.md) |
+| `registration_mode` | string | `"invite_only"` | no | N/A                | **Node default account registration mode.** `"invite_only"` admits no unauthenticated account creation; `"open"` lets a caller with no credential create their own account (`qrdb register`, the public `Register` verb), which gets only the tenant's built-in `user` role. A tenant may set its own mode (`qrdb tenant registration set <tenant> invite_only\|open\|inherit`, permission `tenants:set_registration`); one that does not inherits this default. The system tenant is always `"invite_only"`. See [identity-rbac/user.md](identity-rbac/user.md#letting-people-register-themselves) |
 | `invitation_redeem_limit` | object | see below | no  | N/A                | `per_source`/`per_tenant` token-bucket throttles for invitation redemption, each `{rate_per_second, burst}` |
 | `so_dual_factor`   | bool   | `false`     | no       | N/A                | Require the Security Officer PIN (`X-QRDB-SO-PIN` header) on SO-gated REST routes; needs an SO authenticator wired (`server.WithSOAuthenticator`) |
 | `peer_admin_urls`  | list   | `[]`        | no       | N/A                | Peer admin HTTPS base URLs for cluster key delivery, each `{raft_addr, admin_url}`; a peer not listed is reached on its Raft host at the local `admin_port` |
@@ -945,7 +952,7 @@ Configures authentication and role-based access control (RBAC).
 **Notes:**
 
 - When `enabled` is `false`, all requests are treated as unauthenticated and all authorization checks are bypassed. `enabled: false` is the only way to run with `seal.enabled: false` too (see the `seal` section below) -- an auth-enabled node requires the seal.
-- The `admin_username` is used as the CN for the bootstrap admin's certificate, issued and bound through the `qrdb init` ceremony (see [../firstboot/user.md](firstboot/user.md)) rather than auto-generated by the daemon itself.
+- The `admin_username` is used as the CN for the bootstrap admin's certificate, issued and bound through the `qrdb init` ceremony (see [firstboot/user.md](firstboot/user.md)) rather than auto-generated by the daemon itself.
 - The `default_tenant` is used as the OU for the admin certificate, establishing the bootstrap admin's membership in the structurally privileged `system` tenant.
 - The `perm_cache_ttl` controls how long resolved permissions are cached per user in the RBAC authorizer's `sync.Map`. Setting to `0` disables caching.
 - **`revocation_cache_ttl` is a security window, not a performance knob.** Certificate revocation is enforced on the authentication path of every transport, on every request. To keep that off the replicated store in the overwhelmingly common not-revoked case, a NOT-REVOKED answer is cached for this duration — which makes it the maximum time a certificate that has *just been revoked* continues to authenticate on a node that had already seen it. Setting it to `0` closes the window entirely, at the cost of one key-value read per authenticated request. A REVOKED answer is cached without expiry and is unaffected, because revocation in go-qrdb is a one-way door (nothing un-revokes). See [certificate-authority/architecture.md](certificate-authority/architecture.md).
@@ -969,7 +976,7 @@ Configures authentication and role-based access control (RBAC).
   and `qrdb_audit_gate_failures_total{component,outcome="permitted"}`
   respectively. There is deliberately no `auth.so_audit_failure_policy`: two
   keys would let a deployment end up recording one assertion and not the other.
-  See [seal/so-dual-factor.md](seal/so-dual-factor.md).
+  See [barrier-seal/user.md](barrier-seal/user.md#security-officer-dual-factor-so-pin).
 - **`cluster_trust_domain` is the cluster's own trust domain, which no tenant
   may be.** A tenant is a SPIFFE trust domain: a client certificate names a
   tenant only when its first Subject OU and the trust domain of its SPIFFE ID
@@ -979,8 +986,8 @@ Configures authentication and role-based access control (RBAC).
   `spiffe://<tenant>/user/<username>` into every client certificate it mints,
   and refuses a tenant that is not a valid trust domain name, a tenant equal to
   this trust domain, or a `/` in the username, and tenant creation refuses
-such a tenant ID before the tenant exists. The value itself must be a bare host name that round-trips
-  through a SPIFFE ID; anything else fails the load. When unset it is
+  such a tenant ID before the tenant exists. The value itself must be a bare
+  host name that round-trips through a SPIFFE ID; anything else fails the load. When unset it is
   `"qrdb.cluster"`, so every deployment pins a trust domain and issues the
   SAN. Set the same value on every node. See
   [certificate-authority/architecture.md](certificate-authority/architecture.md#how-an-issued-certificate-names-its-tenant).
@@ -991,7 +998,7 @@ such a tenant ID before the tenant exists. The value itself must be a bare host 
   tenant name it. `"required"` refuses the second kind — and a certificate
   that names no account — with 401. A node still **boots** under
   `"required"` when the bootstrap admin does not hold an unexpired binding
-  (which is why `qrdb init` -- see [../firstboot/user.md](firstboot/user.md)
+  (which is why `qrdb init` -- see [firstboot/user.md](firstboot/user.md)
   -- issues and binds one in the same call that brings the system barrier
   up), but comes up in "awaiting admin credential," serving only the two
   verbs that can repair it, rather than admitting nobody able to.
@@ -1137,8 +1144,9 @@ and a file carrying `engine` is refused at load as an unknown key.
 | `postgresql` | bool   | `false` | no       | Enable the PostgreSQL wire protocol for this database  |
 | `etcd`       | object | --      | no       | etcd v3 gRPC protocol configuration; see `DatabaseEtcdConfig` below |
 | `sql`        | object | --      | no       | Per-database SQL settings; see `DatabaseSQLConfig` below |
+| `objstore`   | ObjstoreConfig | -- | when `backend` is `objstore` | The database's own object-storage provider; needs `objstore.provider`. Refused for any other backend |
 
-`mysql`, `postgresql`, `etcd` and `sql` sit directly on the database entry —
+`mysql`, `postgresql`, `etcd`, `sql` and `objstore` sit directly on the database entry —
 flat, there is no `protocol` wrapper field.
 
 **`DatabaseSQLConfig`** (the `sql` field):
@@ -1164,6 +1172,8 @@ entry, not nested under anything else.
 
 - `name` must not be empty and must be unique across `databases`.
 - `backend` must be one of: `memory`, `file`, `pebble`, `raft`, `objstore`.
+- `backend: objstore` requires `objstore.provider`; an `objstore` block on any
+  other backend is refused.
 - `etcd.enabled`, when `true`, requires `etcd.listen_addr`
   (`database.EtcdListenAddrRequiredError`). The etcd listener also needs TLS
   and auth configured on the server; without them it refuses to start
@@ -1270,7 +1280,7 @@ and semantic retrieval.
 |-------|------|---------|-------------|
 | `default_chunk_strategy` | string | `"fixed"` | Chunking strategy: `"fixed"`, `"sentence"`, or `"paragraph"` |
 | `default_chunk_size` | int | `512` | Target chunk size in characters |
-| `default_overlap` | int | `50` | Overlapping characters/sentences between adjacent chunks |
+| `default_overlap` | int | `50` | Overlapping characters between adjacent chunks; `sentence` and `paragraph` use it only where they split an over-long sentence or paragraph |
 | `max_document_size` | int64 | `0` | Max document size in bytes; 0 = unlimited |
 | `default_top_k` | int | `5` | Default number of retrieval results when caller does not specify |
 
@@ -1342,7 +1352,7 @@ unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 (the booleans default `false`, the lists empty).
 
 **Vector namespace creation and the cluster isolation-policy floor**
-([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):
+([docs/multi-tenancy/architecture.md](multi-tenancy/architecture.md#the-isolation-policy)):
 
 - **Cluster floor is `strict`** (including a FIPS 140-3 build, which always
   tightens the floor to `strict`): vector namespace creation requires the
@@ -1356,7 +1366,7 @@ unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 **Notes:**
 
 - The tenant is derived from the authenticated identity, not a request header (see
-  [scoping.md](scoping.md)).
+  [multi-tenancy/architecture.md](multi-tenancy/architecture.md#scoping)).
 - Vector namespaces are tenant-partitioned under either floor.
 
 ---
@@ -1370,7 +1380,7 @@ larger-message opt-in.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_message_bytes` | int | `4194304` (4 MiB) | Caps a single request or response message any transport accepts or produces: the REST request body, the gRPC and Unix `MaxRecvMsgSize`, the QUIC wire frame payload (checked against this bound before a buffer is allocated for it), and the MCP JSON-RPC request body |
+| `max_message_bytes` | int | `4194304` (4 MiB) | Caps a single request message any transport accepts; responses are not capped by it: the REST request body, the gRPC and Unix `MaxRecvMsgSize`, the QUIC wire frame payload (checked against this bound before a buffer is allocated for it), and the MCP JSON-RPC request body |
 | `max_conns_per_peer` | int | `256` | Caps the number of concurrent connections a single remote IP may hold open against REST's HTTP/2 listener, gRPC, MCP, native QUIC, and REST's own HTTP/3 (QUIC) listener. A negative value means unlimited |
 | `max_streams_per_conn` | int | `128` | Caps the number of concurrent streams a single QUIC connection may have open against the native QUIC transport. A negative value means unlimited |
 | `client_rate_limit.rate_per_second` | float | `0` (off) | Sustained requests per second one client address may make, counted before authentication on REST, gRPC (gRPC-Web included), native QUIC, MCP, the Unix socket, MySQL, PostgreSQL and the etcd v3 listener, against one bucket per address the node's listeners share. Must be positive and finite when the limit is set |
@@ -1488,6 +1498,124 @@ observability:
 
 ---
 
+### mode
+
+A top-level key, not a section.
+
+| Field | Type | Default | CLI Flag | Description |
+|---|---|---|---|---|
+| `mode` | string | `"raft"` | `--mode` | `"raft"`: single- or multi-node consensus with the full feature set. `"standalone"`: no Raft; the data plane runs on one node, without the cluster, backup, rebalance or etcd families. Empty means `"raft"`; any other value is refused |
+
+Standalone mode refuses a database `backend` of `raft`, `raft.join: true` and
+more than one entry in `raft.peers`. An explicit `--mode` overrides the file.
+
+---
+
+### mcp
+
+Configures the Model Context Protocol server. The service itself is switched
+on by `protocols.mcp` (`--enable-mcp`).
+
+| Field | Type | Default | CLI Flag | Description |
+|---|---|---|---|---|
+| `port` | int | `63005` | `--mcp-port` | TCP port of the MCP HTTP server; 0 to 65535, where `0` keeps the default |
+| `endpoint` | string | `"/mcp"` | `--mcp-endpoint` | HTTP path of MCP requests; must start with `/` |
+
+---
+
+### mtls
+
+Extra client-certificate trust, kept apart from the node's own CA.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `client_ca_files` | []string | `[]` | CA PEM file paths used only to verify client certificates. They merge into the server's client-CA pool (duplicates by file name are dropped) and do not change the chain that authenticates the server |
+
+---
+
+### backup
+
+Where the node keeps its backup repository. The block is optional.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `destination.provider` | string | none | Required when `destination` is set. Object-storage provider that backup artifacts are written to and restored from: `local` (a directory outside the data directory), `s3` (MinIO is an S3 endpoint), `azure` or `gcs` |
+| `destination.settings` | map[string]string | `{}` | Provider settings passed through as given, such as `bucket`, `region`, `endpoint` or `path`. A credential here is refused |
+| `destination.credentials.key_file` | string | `""` | Path to the access-key identifier (for S3, the access key ID). Requires `secret_file` |
+| `destination.credentials.secret_file` | string | `""` | Path to the secret key, or to the one key a provider uses alone (an Azure storage account key). With no credential files the provider uses its SDK's default credential chain |
+
+Credential files must be regular files, owned by the daemon's user, mode
+`0600` or `0400`.
+
+`backup.destination` and `--backup-dir` (a file-backed repository) are
+mutually exclusive. With neither, the repository is in memory and lost on
+restart. The restore and key-directory options are flags only:
+`--restore-backup-id`, `--restore-decryption-key-file`,
+`--allow-plaintext-restore`, `--backup-key-dir` and `--dek-key-dir`. See the
+CLI table below.
+
+---
+
+### write_mode
+
+These settings are checked at start but have no effect today. The server does not
+read them after the check, and it runs no batch aggregator.
+
+| Field | Type | Default | Accepted values |
+|---|---|---|---|
+| `default` | string | `"sync"` | `"sync"`, `"wal_durable"`, `"batched"` or empty |
+| `batch.max_size` | int | `1000` | `0` or more |
+| `batch.flush_interval_ms` | int | `50` | `0` or more |
+| `batch.queue_size` | int | `10000` | `0` or more |
+
+Any other value is refused. Every write takes the same path, whatever mode a
+request names: see
+[key-value/engineering.md](key-value/engineering.md#write-durability--pkgwritemode).
+
+---
+
+### codec
+
+These settings are checked at start but have no effect today.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `storage_codec` | string | `"msgpack"` | Encoding for stored values: `json`, `msgpack`, `yaml` or `protobuf` |
+| `wire_codec` | string | `"json"` | Encoding for API wire responses: `json`, `msgpack`, `yaml` or `protobuf` |
+| `use_optimized` | bool | `true` | Reuse buffers through `sync.Pool` on hot paths |
+
+---
+
+### sql
+
+Settings shared by the MySQL and PostgreSQL servers. It does not enable a
+protocol (see `protocols.mysql`, `protocols.postgresql` and the per-database
+fields).
+
+| Field | Type | Default | CLI Flag | Description |
+|---|---|---|---|---|
+| `default_database` | string | `"qrdb"` | `--sql-database` | Database name reported to SQL clients |
+| `max_connections` | int | `100` | N/A | Concurrent SQL connections across all SQL servers; `0` is unlimited, negative is refused |
+| `query_timeout` | string | `"30s"` | N/A | Longest a single MySQL or PostgreSQL statement may run before it is cancelled; `"0"` disables |
+| `wait_timeout` | string | `"8h"` | N/A | Idle time before a MySQL connection is closed; `"0"` disables |
+| `write_timeout` | string | `"60s"` | N/A | Longest wait for a write to a stalled MySQL client; `"0"` disables |
+
+The three timeouts are Go duration strings, zero or more.
+
+---
+
+### replica_forwarding
+
+A raft-mode node that holds no replica of a database forwards a request for it
+to a node that does, as the caller.
+
+| Field | Type | Default | CLI Flag | Description |
+|---|---|---|---|---|
+| `enabled` | bool | on in raft mode | `--replica-forwarding` | With it off, the node answers a request for a database it holds no replica of with a typed refusal naming the replica set |
+| `timeout` | string | `"10s"` | `--replica-forwarding-timeout` | Bound on one forward, connection included; a Go duration greater than zero |
+
+---
+
 ## Configuration Loading
 
 ### Load Order
@@ -1496,16 +1624,20 @@ observability:
    names no field in the `Config` schema fails the load as
    `*UnknownFieldError`, naming the key's full path (e.g.
    `databases[2].protocol`) and, where known, the file and line.
-1. `DefaultConfig()` initializes all fields with production-ready defaults.
+1. `DefaultConfig()` initializes all fields with their defaults.
 2. The YAML file (given with `--config`) overlays the defaults. Only fields
    present in the file override them.
 3. `QRDB_`-prefixed environment variables override both, with nested keys
    joined by `_` (`seal.shamir_total` → `QRDB_SEAL_SHAMIR_TOTAL`). This
    layer is part of `config.Load`, so it applies only when `--config` is
-   given.
-4. With no `databases` entry, `config.Load` adds one database named
-   `system` on `storage.backend` (`pebble` when that is empty), then runs
-   `Config.Validate()`.
+   given. These keys are read from the environment only when the file also
+   sets them: `backup.*`, `database_defaults.*`,
+   `storage.objstore.*` and `storage.allow_degraded_volume_boot`. Fields
+   inside list entries, such as `databases[]`, have no variable.
+4. With no `databases` key, the default entry stays: one database named
+   `system` on `pebble`, whatever `storage.backend` says. With an empty list
+   (`databases: []`), `config.Load` adds `system` on `storage.backend`
+   (`pebble` when that is empty). It then runs `Config.Validate()`.
 5. `qrdbd start` applies the CLI flags that are explicitly set over the
    result and validates the merged configuration again.
 
@@ -1513,7 +1645,8 @@ observability:
 
 After loading and merging, the configuration is validated by `Config.Validate()`.
 Validation checks every field and returns the first error encountered: a
-`*DatabaseConfigError` for a `databases` entry, otherwise a
+`*DatabaseConfigError` for a `databases` entry, a `*DatabaseDefaultsError`
+for `database_defaults`, otherwise a
 `*ValidationError` containing the field path and reason:
 
 ```
@@ -1527,7 +1660,8 @@ config: validation failed for "raft.shard_id": must be greater than 0
 | `*LoadError`          | The YAML file cannot be read or parsed                      |
 | `*UnknownFieldError`  | The YAML file carries a key that names no field in the schema |
 | `*ValidationError`    | A configuration field has an invalid value                   |
-| `*DatabaseConfigError` | A `databases` entry has an empty or duplicate name, an unknown backend or an invalid `sql.concurrency` |
+| `*DatabaseConfigError` | A `databases` entry has an empty or duplicate name, an unknown backend, an invalid `sql.concurrency`, a missing `objstore.provider` on an `objstore` backend, or an `objstore` block on any other backend |
+| `*DatabaseDefaultsError` | A `database_defaults` field has an invalid value |
 
 `LoadError` and `ValidationError` implement `Unwrap()` for use with
 `errors.Is` and `errors.As`.
@@ -1544,7 +1678,7 @@ tag.
 
 ### Minimal Single-Node
 
-The simplest deployment. Uses in-memory storage, static discovery and
+The simplest deployment. Uses an in-memory state machine, static discovery and
 auto-generated TLS, and leaves the native QUIC API off (the default).
 
 ```yaml
@@ -1559,9 +1693,6 @@ raft:
   replica_id: 1
   raft_address: "127.0.0.1:63001"
   sm_type: "memory"
-
-storage:
-  backend: "memory"
 
 tls:
   enabled: true  # ca_file/cert_file/key_file omitted: auto-generated
@@ -1579,7 +1710,7 @@ discovery:
 A production cluster with three nodes using PebbleDB storage, manual TLS
 certificates, and static peer discovery.
 
-**Node 1** (`/etc/qrdb/qrdb.yaml` on `10.0.0.1`):
+**Node 1** (`/etc/qrdb/qrdb.yaml` on `192.0.2.1`):
 
 ```yaml
 server:
@@ -1596,9 +1727,9 @@ raft:
   deployment_id: 1
   shard_id: 1
   replica_id: 1
-  raft_address: "10.0.0.1:63001"
+  raft_address: "192.0.2.1:63001"
   listen_address: "0.0.0.0:63001"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   # Identities of the other replicas: qrdbd node-identity --cert <their cert>
   member_identities: "2=spki:<node-2 identity>,3=spki:<node-3 identity>"
   snapshot_entries: 10000
@@ -1608,12 +1739,6 @@ raft:
   # (sm_type disk/fast): pebble (default), file, memory. Objstore is a
   # snapshot/backup tier and is refused as the hot apply path.
   # sm_storage: "pebble"
-
-storage:
-  backend: "pebble"
-  cache_size: 1073741824  # 1 GB
-  wal_dir: "/var/lib/qrdb/wal"
-  max_open_files: 4096
 
 tls:
   enabled: true
@@ -1629,7 +1754,7 @@ discovery:
   method: "static"
 ```
 
-**Node 2** (`/etc/qrdb/qrdb.yaml` on `10.0.0.2`):
+**Node 2** (`/etc/qrdb/qrdb.yaml` on `192.0.2.2`):
 
 ```yaml
 server:
@@ -1642,9 +1767,9 @@ raft:
   deployment_id: 1
   shard_id: 1
   replica_id: 2
-  raft_address: "10.0.0.2:63001"
+  raft_address: "192.0.2.2:63001"
   listen_address: "0.0.0.0:63001"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   # Identities of the other replicas: qrdbd node-identity --cert <their cert>
   member_identities: "1=spki:<node-1 identity>,3=spki:<node-3 identity>"
   snapshot_entries: 10000
@@ -1654,12 +1779,6 @@ raft:
   # (sm_type disk/fast): pebble (default), file, memory. Objstore is a
   # snapshot/backup tier and is refused as the hot apply path.
   # sm_storage: "pebble"
-
-storage:
-  backend: "pebble"
-  cache_size: 1073741824
-  wal_dir: "/var/lib/qrdb/wal"
-  max_open_files: 4096
 
 tls:
   enabled: true
@@ -1675,7 +1794,7 @@ discovery:
   method: "static"
 ```
 
-**Node 3** (`/etc/qrdb/qrdb.yaml` on `10.0.0.3`):
+**Node 3** (`/etc/qrdb/qrdb.yaml` on `192.0.2.3`):
 
 ```yaml
 server:
@@ -1688,9 +1807,9 @@ raft:
   deployment_id: 1
   shard_id: 1
   replica_id: 3
-  raft_address: "10.0.0.3:63001"
+  raft_address: "192.0.2.3:63001"
   listen_address: "0.0.0.0:63001"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   # Identities of the other replicas: qrdbd node-identity --cert <their cert>
   member_identities: "1=spki:<node-1 identity>,2=spki:<node-2 identity>"
   snapshot_entries: 10000
@@ -1700,12 +1819,6 @@ raft:
   # (sm_type disk/fast): pebble (default), file, memory. Objstore is a
   # snapshot/backup tier and is refused as the hot apply path.
   # sm_storage: "pebble"
-
-storage:
-  backend: "pebble"
-  cache_size: 1073741824
-  wal_dir: "/var/lib/qrdb/wal"
-  max_open_files: 4096
 
 tls:
   enabled: true
@@ -1741,9 +1854,9 @@ raft:
   deployment_id: 1
   shard_id: 1
   replica_id: 1
-  raft_address: "10.0.0.1:63001"
+  raft_address: "192.0.2.1:63001"
   listen_address: "0.0.0.0:63001"
-  peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
+  peers: "1=192.0.2.1:63001,2=192.0.2.2:63001,3=192.0.2.3:63001"
   # Identities of the other replicas: qrdbd node-identity --cert <their cert>
   member_identities: "2=spki:<node-2 identity>,3=spki:<node-3 identity>"
   snapshot_entries: 50000
@@ -1751,12 +1864,6 @@ raft:
   max_in_mem_log_size: 10485760       # 10 MB per shard
   max_total_in_mem_log_size: 104857600 # 100 MB total
   sm_type: "mvcc"
-
-storage:
-  backend: "pebble"
-  cache_size: 4294967296   # 4 GB block cache
-  wal_dir: "/mnt/nvme/qrdb-wal"
-  max_open_files: 16384
 
 tls:
   enabled: true
@@ -1778,7 +1885,6 @@ watch:
 lease:
   min_ttl: 5
   max_ttl: 86400          # 24 hours
-  check_interval: 1
   checkpoint_interval: 5m
   failover_grace: 5s
 
@@ -1795,13 +1901,13 @@ timeseries:
 - **`raft.snapshot_entries: 50000`** -- Takes a snapshot every 50k entries to bound log replay time during recovery.
 - **`raft.compaction_overhead: 10000`** -- Retains 10k entries after snapshot for slow followers to catch up without requiring a full snapshot transfer.
 - **`raft.max_in_mem_log_size: 10485760`** -- Limits per-shard in-memory log to 10 MB, enabling rate limiting under sustained write pressure.
-- **`storage.cache_size: 4294967296`** -- Allocates 4 GB to the PebbleDB block cache to minimize disk reads for hot keys.
-- **`storage.wal_dir: "/mnt/nvme/qrdb-wal"`** -- Isolates WAL writes on a dedicated NVMe device to eliminate I/O contention with SSTable compaction.
-- **`storage.max_open_files: 16384`** -- Raises the file descriptor limit to handle large LSM trees without thrashing.
-- **`watch.buffer_size: 4096`** -- Large event buffers reduce back-pressure on the watch publisher under bursty write loads.
+- **`watch.buffer_size: 4096`** -- Lets a slow watcher fall 4096 responses behind under bursty write loads. A watcher that falls further behind is closed; it never blocks the publisher.
 - **`watch.max_watchers: 10000`** -- Caps concurrent watchers to bound memory allocation.
 - **`lease.max_ttl: 86400`** -- Prevents clients from acquiring leases longer than 24 hours.
-- **`timeseries.default_retention: 604800`** -- Automatically expires time-series data points older than 7 days.
+- **`timeseries.default_retention: 604800`** -- Automatically expires time-series data points older than 7 days in a metric whose retention policy sets no duration of its own.
+
+The raft-mode examples set no `storage.cache_size`, `storage.wal_dir` or
+`storage.max_open_files`: the Raft state machines do not read them.
 
 ---
 
@@ -1822,7 +1928,7 @@ precedence. The following table maps CLI flags to their YAML equivalents.
 | `--shard-id`                    | `raft.shard_id`                    |
 | `--replica-id`                  | `raft.replica_id`                  |
 | `--raft-address`                | `raft.raft_address`                |
-| `--listen`                      | `raft.listen_address`              |
+| `--listen`                      | `raft.listen_address` (Raft bind address, not REST) |
 | `--peers`                       | `raft.peers`                       |
 | `--member-identities`           | `raft.member_identities`           |
 | `--join`                        | `raft.join`                        |
@@ -1845,6 +1951,67 @@ precedence. The following table maps CLI flags to their YAML equivalents.
 | `--dns-domain`                  | `discovery.dns_domain`             |
 | `--debug-raft`                  | N/A (forces `logging.level: debug`)|
 | `--auth-enabled`                | `auth.enabled`                     |
+| `--mode`                        | `mode`                             |
+| `--host`                        | `server.host`                      |
+| `--advertise-host`              | `server.advertise_host`            |
+| `--quic-port`                   | `server.quic_port`                 |
+| `--mysql-port`                  | `server.mysql_port`                |
+| `--pgsql-port`                  | `server.pgsql_port`                |
+| `--secure-memory-budget-mib`    | `server.secure_memory_budget_mib`  |
+| `--enable-quic`                 | `protocols.quic`                   |
+| `--enable-http3`                | `protocols.http3`                  |
+| `--enable-unix`                 | `protocols.unix`                   |
+| `--enable-mcp`                  | `protocols.mcp`                    |
+| `--enable-mysql`                | `protocols.mysql`                  |
+| `--enable-pgsql`                | `protocols.postgresql`             |
+| `--unix-socket-path`            | `unix.socket_path`                 |
+| `--mcp-port`                    | `mcp.port`                         |
+| `--mcp-endpoint`                | `mcp.endpoint`                     |
+| `--sql-database`                | `sql.default_database`             |
+| `--tls-client-auth`             | `tls.client_auth`                  |
+| `--multicast-group`             | `discovery.multicast_group`        |
+| `--dns-service`                 | `discovery.dns_service`            |
+| `--dns-proto`                   | `discovery.dns_proto`              |
+| `--discovery-endpoint`          | `discovery.token_endpoint`         |
+| `--discovery-token`             | `discovery.token`                  |
+| `--discovery-cluster-size`      | `discovery.token_cluster_size`     |
+| `--discovery-insecure-http`     | `discovery.allow_insecure_token_http` |
+| `--cluster-min-peers`           | `discovery.min_peers`              |
+| `--dynamic-membership`          | `discovery.dynamic_membership`     |
+| `--replica-forwarding`          | `replica_forwarding.enabled`       |
+| `--replica-forwarding-timeout`  | `replica_forwarding.timeout`       |
+| `--cluster-trust-domain`        | `auth.cluster_trust_domain`        |
+| `--bootstrap-noise-key`         | `bootstrap.noise_key`              |
+| `--bootstrap-p256-key`          | `bootstrap.p256_key`               |
+| `--bootstrap-noise-addr`        | `bootstrap.noise_addr`             |
+| `--bootstrap-noise-port`        | `bootstrap.noise_port`             |
+| `--bootstrap-noise-host`        | `bootstrap.noise_host`             |
+| `--bootstrap-spki-pin`          | `bootstrap.spki_pin`               |
+| `--bootstrap-dane-dns`          | `bootstrap.dane_dns`               |
+| `--bootstrap-dane-dot`          | `bootstrap.dane_dot`               |
+| `--bootstrap-direct-url`        | `bootstrap.direct_url`             |
+| `--bootstrap-addr`              | `bootstrap.addr`                   |
+| `--bootstrap-join-addr`         | `bootstrap.join_addr`              |
+| `--bootstrap-join-key`          | `bootstrap.join_key`               |
+| `--bootstrap-join-p256-key`     | `bootstrap.join_p256_key`          |
+| `--bootstrap-join-url`          | `bootstrap.join_http_url`          |
+| `--bootstrap-join-token-file`   | `bootstrap.join_token_file`        |
+| `--bootstrap-join-token-env`    | `bootstrap.join_token_env`         |
+| `--bootstrap-join-approval-poll-interval` | `bootstrap.join_approval_poll_interval` |
+| `--cluster-join-enabled`        | `cluster_join.enabled`             |
+| `--cluster-join-listen-host`    | `cluster_join.listen_host`         |
+| `--cluster-join-listen-port`    | `cluster_join.listen_port`         |
+| `--allow-degraded-volume-boot`  | `storage.allow_degraded_volume_boot` |
+| `--backup-dir`                  | N/A (file-backed backup repository; exclusive with `backup.destination`) |
+| `--backup-key-dir`              | N/A (directory of backup key-wrap key files) |
+| `--dek-key-dir`                 | N/A (directory of tenant DEK key-wrap key files) |
+| `--restore-backup-id`           | N/A (one-shot offline restore of this backup ID) |
+| `--restore-decryption-key-file` | N/A (key file name, inside `--backup-key-dir`, for the restore) |
+| `--allow-plaintext-restore`     | N/A (permits restoring a plaintext backup) |
+
+`--mysql-port` and `--enable-mysql` exist only in a binary built with the tag
+`qrdb_mysql`, `--pgsql-port` and `--enable-pgsql` only with `qrdb_pgsql`, and
+`--sql-database` only with `qrdb_sql`. All three are in the default build.
 
 There is no `--audit-enabled` flag or `audit.enabled` key -- audit logging is
 always on; see the [audit](#audit) section above.
@@ -1855,8 +2022,8 @@ always on; see the [audit](#audit) section above.
 
 The authoritative table — every listener, its protocol, whether it is on by
 default, and who must reach it — is
-[Network ports](clustering/user.md#network-ports) in the clustering feature
-folder. The configuration fields that move each one:
+the [pinned port set](cluster-verification/user.md#pinned-port-set) in the
+cluster verification feature folder. The configuration fields that move each one:
 
 | Service | Default Port | Configuration Field |
 |---------|-------------|---------------------|
@@ -1870,3 +2037,4 @@ folder. The configuration fields that move each one:
 | MySQL | 3306 | `server.mysql_port` |
 | PostgreSQL | 5432 | `server.pgsql_port` |
 | etcd | none; `qrdb database create --etcd` uses `localhost:2379` | `databases[].etcd.listen_addr` |
+| Multicast peer discovery | 63777 | `discovery.multicast_group` |

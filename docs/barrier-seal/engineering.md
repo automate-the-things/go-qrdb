@@ -111,7 +111,7 @@ func NewSoftwareStrategyWithParams(ctx context.Context, passphrase []byte, time,
 func NewSoftwareStrategyFIPS(ctx context.Context, passphrase []byte, iterations int) (*SoftwareStrategy, error)                        // PBKDF2-SHA256
 func NewDeferredSoftwareStrategy() *SoftwareStrategy
 func NewDeferredSoftwareStrategyWithParams(version KDFVersion, params KDFParams) (*SoftwareStrategy, error)
-func NewNoneStrategy() SealingStrategy
+func NewNoneStrategy() *quicraftseal.NoneStrategy
 
 type KDFVersion = quicraftseal.KDFVersion // KDFArgon2id, KDFPbkdf2SHA256
 type KDFParams  = quicraftseal.KDFParams  // read off a strategy with KDFVersion() / KDFParams()
@@ -267,7 +267,7 @@ services and to the server, which wraps the node's sealed-window probe with
   and protected memory from there on.** The transport request field, the
   protobuf field and the service-layer parameter are all `[]byte`, never
   `string`, because a Go string is immutable and therefore cannot be zeroized.
-  `seal.Credentials.Secret` is a `*enclave.SealedEnclave` (go-enclave): the service copies the borrowed slice into a
+  `seal.Credentials.Secret` is a `*enclave.Sealed` (go-enclave): the service copies the borrowed slice into a
   sealed enclave with `seal.CredentialsFor`, and the strategy that needs the
   passphrase opens that enclave itself for exactly as long as its KDF runs.
   Nothing between the decoder and the KDF holds the plaintext as a `[]byte`.
@@ -307,7 +307,7 @@ services and to the server, which wraps the node's sealed-window probe with
 
   MCP is the one transport that cannot honour this end to end: tool arguments
   are JSON strings, so `pkg/api/mcp.secretArg` and
-  `sdk/go/transport/mcp.secretArg` are the single documented conversion points
+  `sdk/go/transport/mcp.putSecret` are the single documented conversion points
   on each side. The residue is one string per call and goes no further.
 
   The rule does **not** reach SO/User PINs, which are text strings on every
@@ -366,12 +366,14 @@ services and to the server, which wraps the node's sealed-window probe with
   version travels with the params
   so the FIPS leg cannot be got wrong: a PBKDF2 strategy stays PBKDF2 and an
   Argon2id one stays Argon2id, and a version the build or runtime policy
-  refuses is refused by the constructor. A strategy of another type registered
-  under `StrategyPassphrase` has no parameters to preserve and is refused with
+  refuses is refused by the constructor. A strategy registered under
+  `StrategyPassphrase` that does not report them (`seal.KDFDescriber`) has no
+  parameters to preserve and is refused with
   `ErrPassphraseStrategyNotSoftware` rather than re-sealed under defaults.
 - **Multiple registered strategies require an explicit choice.**
-  `ErrNoStrategySpecified` otherwise. Exactly one registered is selected
-  unconditionally.
+  `ErrNoStrategySpecified` otherwise. `BarrierConfig.PreferenceOrder`, when
+  set, makes the choice: the first available entry wins. Without it, a single
+  registered strategy is used.
 - **Sealed refuses everything.** `ErrBarrierSealed` for every data-path read and
   write until unsealed. Only the sealed-window allowlist -- the unseal call,
   barrier status, and the first-boot verbs while enrollment is open -- is
@@ -390,7 +392,7 @@ services and to the server, which wraps the node's sealed-window probe with
   QUIC and MCP), keyed on the node barrier alone, and while it reports sealed
   a request takes the boot-time listener's chain instead of authentication,
   so nothing reads the user store behind the sealed barrier
-  ([seal/sealed-window.md](../seal/sealed-window.md#auth-model-during-the-sealed-window)).
+  ([architecture.md](architecture.md#auth-model-during-the-sealed-window)).
   Sealed refusal also includes what was opened before the seal: on the SQL wires every statement of
   an open session, every Execute of a statement prepared while the node served
   (PostgreSQL `57P03`) and MySQL `COM_INIT_DB`, and the session itself, whose
@@ -524,11 +526,11 @@ services and to the server, which wraps the node's sealed-window probe with
   (`featuregate.Gate.ActivationsLoaded`) refuses the same way: it cannot yet
   tell an inactive feature from one it has not learned of. Both composers
   read them before they serve: `cmd/qrdbd` before its listeners start,
-  `sdk/go/node` in `startClusterSeal` before it installs the monitor (both
-  through `server.WhileSystemShardSettling`, a startup read whose attempts
-  are each bounded by `server.StartupReadAttemptTimeout`, so a read stranded
-  on a gone leader is retried rather than held); a cluster that has activated a feature the
-  binary lacks fails the boot.
+  `sdk/go/node` in `startClusterSeal` before it installs the monitor (through
+  `server.WhileSystemShardSettlingWrites` and `server.WhileSystemShardSettling`;
+  each attempt is bounded by `server.StartupReadAttemptTimeout`, so a read
+  stranded on a gone leader is retried rather than held); a cluster that has
+  activated a feature the binary lacks fails the boot.
 - **Activation opens no window.** `Monitor.poll` reads and publishes the
   records, and renews the lease, before `cluster-seal` is activated too; it
   enforces nothing and cuts nothing off until it is. No record can exist
@@ -574,8 +576,8 @@ services and to the server, which wraps the node's sealed-window probe with
   A sealed node barrier means the node's encrypted log cannot take an entry,
   and an entry proposed into it halts the shard. The node's own background
   writers -- the feature-gate advertisement, the member record, the dynamic
-  membership manager, the volume-pool node report, and the lease-expiry
-  sweep -- run through ungated
+  membership manager (`cmd/qrdbd` only), the volume-pool node report, and the
+  lease-expiry sweep -- run through ungated
   in-process clients, so each consults the node barrier itself (both
   composers pass it in: `cmd/qrdbd` the `StorageBarrier`, `sdk/go/node` the
   `Node`). A `cluster.Advertiser` composed with `WithAdvertiseSealProbe`
@@ -594,15 +596,13 @@ services and to the server, which wraps the node's sealed-window probe with
   take. The probe is the node barrier alone, not `server.NodeSealProbe`: a
   node whose cluster-seal lease has lapsed still holds its keys and its log
   still takes entries, and its records must stay alive for it to be found
-  again. The check and the proposal are
-  not atomic, so a seal landing between them still sends one entry to the
-  sealed log. The consensus library does not refuse such an entry
-  harmlessly: the WAL write fails against the sealed barrier, the library
-  retries it for under a second and then trips the shard's failure latch,
-  which the unseal does not clear (see *The node barrier waits for every
-  node before wiping* in [architecture.md](architecture.md)). Gating every
-  writer narrows that window to the check-then-propose race; it does not
-  close it.
+  again. The check and the proposal are not atomic, so a writer can still
+  propose as a seal lands. A node seal drains the node's Raft proposals and
+  pauses its shards before it wipes the key (`server.ShardPauser`), so that
+  entry is refused with an error wrapping `quicraft.ErrShardPaused` (see *The
+  node barrier waits for every node before wiping* in
+  [architecture.md](architecture.md)). A pause that fails is reported, and the
+  key is wiped all the same.
 - **An encrypted Pebble store refuses work once its barrier seals, with a
   typed error.** A sealed barrier refuses every file `encfs` would create, and
   Pebble retries a refused flush at once and forever and panics when it cannot
@@ -619,11 +619,11 @@ services and to the server, which wraps the node's sealed-window probe with
   (seal-quiesce). The check alone would leave a window between it and
   Pebble's next file creation, so every flush, durable write and compaction
   the watch admits holds its store's quiesce lease (`SealWatch.Admit` ...
-  `SealWatch.Done`, one atomic add and one atomic load). The Raft state
+  `Admission.Done`). The Raft state
   machines' commits hold it too: every `PebbleStorage` that `pkg/store` wraps
   over a sealed store's db takes the store's watch (`NewFromDB(...,
-  WithSealWatch(w))`), and the Pebble state machine's own `Update` batch
-  commits take the lease around `Commit`, so a seal never reports a store
+  WithSealWatch(w))`), and each state machine's `Update` holds one lease from
+  before it stages anything until its commit has finished, so a seal never reports a store
   drained while a state-machine commit is in flight; a commit that meets the
   closed gate is refused with the typed sealed error. Snapshot recovery, on
   both state-machine families, takes one lease for the whole recovery, from
@@ -686,17 +686,18 @@ services and to the server, which wraps the node's sealed-window probe with
   `system` tenant is refused. Database barrier: the owning tenant only.
 - **The CA key is never a plain `[]byte` or `*ecdsa.PrivateKey`; it is reached
   only through an opaque, barrier-checked `crypto.Signer`.** Both Key A and
-  Key B are `cakey.SoftwareProvider` instances; neither `pkg/clusterca`
+  Key B are `cakey.SoftwareProvider` instances unless an embedder injects its
+  own (`WithClusterCAKeyProvider`, `WithCertKeyProviderFactory`); neither `pkg/clusterca`
   nor `pkg/cert` holds key material in a field of its own. `Signer` cannot be
   type-asserted back to the concrete key and re-checks the barrier's sealed
   state and the provider's own `Seal` generation on every `Sign` call, so a
   `Signer` obtained before a `Seal()` refuses afterward even though the
   caller is still holding it. The stored record itself carries no additional
   barrier encryption — the barrier only gates
-  whether this process will touch the key at all. The decrypted key is held
-  in memory only until the next `Seal()`, which zero-fills it with
-  `secure.Wipe` (a plain overwrite, not a go-enclave locked-memory enclave)
-  and drops the reference. After sealing, every `Signer`/`Certificate` call
+  whether this process will touch the key at all. Between
+  signatures the key stays sealed in a `secure.Secret`: each `Sign` opens it
+  into a locked buffer and destroys that buffer before it returns, and
+  `Seal()` destroys the `Secret`. After sealing, every `Signer`/`Certificate` call
   returns `BarrierSealedError`.
 - **Reads of protected key material hold the borrow across the read**, not just
   across the accessor. Where a contract needs the bytes to outlive the borrow
@@ -737,9 +738,9 @@ services and to the server, which wraps the node's sealed-window probe with
   epoch, so without a pin, after one restart and one snapshot such a value's
   epoch would fall below the floor and be dropped, and the value would stop
   decrypting: an auto-unsealed tenant would stay sealed after its node's next
-  restart. A `StorageBarrier` pins (`RegisterInFlightEpoch`) each epoch it encrypts
-  under, in the same step as the encrypt. Each unseal also pins every epoch the
-  persisted blob still knows, before the `EpochBarrier` unseals and so before
+  restart. A `StorageBarrier` pins each epoch it encrypts under, in the same
+  step as the encrypt (`EncryptWithEpochPinned`). Each unseal also pins
+  (`RegisterInFlightEpoch`) every epoch the persisted blob still knows, before the `EpochBarrier` unseals and so before
   any purge can run (`pkg/seal/epoch_pins.go`). The cost is that a barrier's
   `KnownEpochs` keeps one entry per rotation. Retiring an epoch safely would
   mean re-encrypting what was written under it, and nothing does that.
@@ -764,6 +765,14 @@ to a keyed strategy, **re-encrypting at-rest data in place**.
 | `--mechanism` | `swap`, `in-place` | `swap` |
 | `--availability` | `quiesced`, `online` | `quiesced` |
 | `--tenant` | tenant ID | system barrier |
+| `--passphrase` | the unseal passphrase for the keyed barrier | none |
+| `--shamir-threshold`, `--shamir-total` | Shamir M and N, with `--strategy shamir` | `0` |
+| `--assume-yes`, `-y` | skip the confirmation prompt | prompts |
+
+```
+qrdb barrier enable-encryption --strategy passphrase --passphrase 'hunter2' --assume-yes
+qrdb barrier enable-encryption --tenant acme --strategy passphrase --passphrase 'pw' --assume-yes
+```
 
 The migration runs **asynchronously on the server**: a system-scope migration
 recycles the node's data plane in process, so the call returns once the
@@ -772,17 +781,22 @@ migration has *started*. Poll `barrier status` until the strategy changes from
 
 The migration has no time budget: every transport runs it on a context with no
 deadline or cancellation, and it derives the new key once when it mints the
-target barrier and again when the reopened barrier unseals, so with a
+target barrier and again when the reopened barrier is unsealed, so with a
 passphrase its wall time follows the host's load. A poller bounds the wait by
-its own deadline, never by a fixed window. A migration that fails after it was
-accepted reopens the data plane under the source strategy and logs the error;
-`barrier status` then reports the strategy still `none`, the same answer it
-gave before the migration began, so a remote poller cannot tell a failed
-migration from an unfinished one and only its deadline ends that wait. An
-embedder holding the `Node` can: the recycle publishes a new `Node.Services()`
-graph whether the migration committed or fell back, so a graph other than the
-one read before the call means the migration is over, and the strategy it then
-reports is the outcome.
+its own deadline, never by a fixed window.
+
+A system-scope migration that fails after `qrdbd` stopped its data plane logs
+the error and the daemon exits; the next start reconciles the stores from the
+migration journal. An embedded node whose migration fails before its commit
+reopens the data plane under the source strategy; one that committed but cannot
+finish keeps the node down until a restart. After a failure before the commit
+`barrier status` reports the strategy still `none`, the same answer it gave
+before the migration began, so a remote poller cannot tell a failed migration
+from an unfinished one and only its deadline ends that wait. An embedder holding the `Node` can: a recycle
+that reopens the data plane publishes a new `Node.Services()` graph whether the
+migration committed or fell back, so a graph other than the one read before the
+call means the migration is over, and the strategy it then reports is the
+outcome.
 
 The recycle stops every background worker of the old data plane before it
 closes that plane's storage — the lease and reclaim sweepers and the
@@ -840,9 +854,11 @@ record (`database.ReencryptFileStore`, `database.VerifyReencryptedFileStore`).
 `nodeMigrationProvider.StoreDirs` name these. A snapshot data file under a
 swapped store rides that store's swap. Any other snapshot data file is
 re-encrypted with the WAL into a keyed sibling, recorded in the journal's
-`StagedSnapshots`, and renamed into place once the swaps commit. A
-verification mismatch rolls the migration back before any swap, leaving every
-store under the old key.
+`StagedSnapshots`, and renamed into place once the swaps commit. The secret
+records the barrier wrote to the seal store are staged and verified as records
+beside the live ones, listed in `StagedRecords`, and copied over them once the
+swaps commit. A verification mismatch rolls the migration back before any swap,
+leaving every store under the old key.
 
 A standalone node whose `pebble` store keeps its write-ahead log outside the
 store directory (`storage.wal_dir` naming another directory) is refused
@@ -852,6 +868,12 @@ directory alone: records still only in the external WAL would be lost, and
 that WAL would stay under the old encryption. A node that will migrate keeps
 `storage.wal_dir` empty from its first boot: Pebble refuses to reopen a store
 whose WAL directory has changed.
+
+An embedded standalone node whose node store is `objstore`
+(`storage.objstore`, its SSTables kept as bucket objects) is refused the same
+way, with `MigrationNotSupportedError` naming `storage.objstore`. The
+copy-verify-swap mechanisms re-encrypt local directories and cannot
+re-encrypt bucket objects.
 
 ### A tenant-scope migration right after a system-scope recycle
 
@@ -903,8 +925,8 @@ naming the directory or the file); off unix, where the file cannot be opened
 without following a symlink, every credential file is refused. The trimmed
 newline is wiped with the rest of the buffer; a refused file also
 leaves the owner in `awaiting-credential`, with the reason as the status
-detail, so fixing the file is enough. One trailing newline is not part of the
-credential. A tenant ID that is not a plain file name is refused.
+detail, so fixing the file is enough. One trailing newline (`\n` or `\r\n`) is
+not part of the credential. A tenant ID that is not a plain file name is refused.
 
 ```go
 // pkg/clustermig
@@ -946,7 +968,8 @@ recycling every owner at once takes the whole shard away. Once the
 advertises it -- the coordinator writes the request with
 `ClusterMigration.Steps`: one `NodeStep` per owner, the coordinating leader
 last, each `pending`, `recycling` or `serving`. The first step is
-`recycling` when the record is written.
+`recycling` when the record is written. When the request supersedes a rollout,
+the owner still in its turn there goes first, even if it is that leader.
 
 | Step state | Meaning |
 |---|---|
@@ -1067,14 +1090,40 @@ the same steps as before the stop. The restarted node, leading again, hands
 that turn on. Raft does not keep a leader in place: a leader that loses its
 quorum steps down, and the node elected then hands the turn on from the
 record instead. So the test looks for the hand-on in every node's log since
-the restart, and accepts another node's only when the restarted node's log
-shows it stepped down (`leader lost` on shard 1). Its own turn comes last and waits for its credential file,
-because the restart discarded the request credential. The rollout ends with
+the restart, and accepts another node's only when that node's log shows it
+became leader of shard 1, at a later term than the restarted node's, before it
+handed on. The restarted node's own turn comes last and waits for its credential
+file, because the restart discarded the request credential. The rollout ends with
 one hand-on per owner. A stale coordinator's conditional write, which
 loses and is decided again on the record it re-reads, and a shard with no
 leader, are unit-tested in `pkg/clustermig`. A write is retried only in the class the
 key-value API documents as retryable: `503 UNAVAILABLE`, or a node that does
 not answer, retried on another node.
+
+### Failure modes and recovery
+
+- **The request reaches the wrong node.** Only the system KV shard's leader
+  accepts it. Any other node forwards the unchanged request to that leader and
+  returns its answer. A node that cannot forward it refuses it.
+- **An owner is down.** The intent record `__sys:encmig/{tenant}/{db}` is
+  replicated, so the node finds it on its next start, sees that it has not
+  acknowledged the current generation, reads its credential file and converts
+  its replica. A node never converts twice for one generation.
+- **The leader restarts or changes.** The new leader resumes from the record.
+  The request's passphrase was only in the old process, so a restarted leader
+  reads its own credential file like every other owner.
+- **A node crashes while it converts.** `MigrationJournal` records the store
+  directories, the staged snapshot files and the staged records. `RecoverInterruptedMigration` runs
+  before the system barrier is built; each tenant barrier is recovered when the
+  `BarrierRegistry` registers it, before the tenant's stores open. A crash
+  after the journal recorded the commit rolls forward: the pending swaps are
+  finished and the staged root key is adopted. An earlier crash rolls back to
+  the untouched source stores.
+- **A roll-forward cannot complete**, because the staged root key is unreadable
+  or a Shamir target's staged wrapped key is missing or empty. For the node
+  barrier startup stops; for a tenant barrier its registration fails with
+  `MigrationRecoveryError`. Nothing is changed, the journal stays, and the next
+  attempt tries again.
 
 ## Per-node barrier keys: init statement
 
@@ -1100,6 +1149,11 @@ type InitStatement struct {
 func (s InitStatement) Message() []byte
 func Sign(signer crypto.Signer, s InitStatement) (InitStatement, error)
 func Verify(s InitStatement, a Anchors) error
+// A signature made away from the process: sign ForSigner's Message, then Attach.
+func ForSigner(s InitStatement, pub crypto.PublicKey) (InitStatement, error)
+func Attach(s InitStatement, signature []byte) (InitStatement, error)
+// The signer check Verify makes, for any record signed by a barrier's owner.
+func CheckSigner(sg Signed, a Anchors) error // *SignerError
 
 type Anchors struct {
 	FirstAdmin string         // user.PublicKeySPKIThumbprint of the pending first admin
@@ -1123,6 +1177,8 @@ func (b *Book) Versions(ctx context.Context, barrier clusterseal.Barrier) ([]Ini
 func NewWatcher(cfg WatcherConfig) (*Watcher, error) // KV, Anchors, Serves, Handle required
 func (w *Watcher) Run(ctx context.Context) error
 func (w *Watcher) Poll(ctx context.Context) error
+func (w *Watcher) Deliver(ctx context.Context, b clusterseal.Barrier) error // b's latest statement now
+const DefaultPollInterval = time.Second // WatcherConfig.PollInterval overrides it
 
 // The wire form a client sends beside an init request.
 const MaxEncodedLength = 16*MaxFieldLength + 2*MaxRosterLength
@@ -1150,6 +1206,9 @@ type AnchorSource func(ctx context.Context, b clusterseal.Barrier) (Anchors, err
 func NewClaimer(book *Book, anchors AnchorSource) *Claimer
 func (c *Claimer) ClaimTenantInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, raw []byte) error
 func (c *Claimer) ClaimTenantShamirInit(ctx context.Context, tenantID string, prepared *seal.ShamirInitParams, raw []byte) error
+// The two halves of an init whose statement is signed away from the node.
+func (c *Claimer) PrepareTenantInit(tenantID string, strategyID seal.StrategyID, keyRef string, prepared *seal.ShamirInitParams, signerSPKI []byte, issuedAt time.Time) (statement, message []byte, err error)
+func (c *Claimer) AttachTenantInit(statement, signature []byte) ([]byte, error)
 ```
 
 The pins live under `__sys:cluster/barrier/anchor/<barrier>` through the same
@@ -1161,8 +1220,8 @@ records are behind its barrier.
 
 `pkg/tenant` cannot import `pkg/barrierinit` (`barrierinit` imports `user`,
 which imports `tenant`), so the tenant seam carries the encoded statement:
-`tenant.BarrierInitBook` is the `ClaimTenantInit` and `ClaimTenantShamirInit`
-methods,
+`tenant.BarrierInitBook` is the `ClaimTenantInit`, `ClaimTenantShamirInit`,
+`TenantInit`, `PrepareTenantInit` and `AttachTenantInit` methods,
 `tenant.WithBarrierInitBook` injects it and `tenant.WithInitStatement` passes
 a request's statement to `TenantBarrierInitWithStrategy`. With a book
 injected, an init claims the statement before this node registers or
@@ -1175,9 +1234,9 @@ already-initialized barrier as done, and leaves a Shamir barrier or one that
 needs a credential for its owner's own init or unseal.
 
 `pkg/server/lifecycle` composes `BarrierInit` (`newBarrierInit`): the system
-store adapter and the pins. Onboarding pins through it, and
-a `Watcher` runs on every node with `TenantBarrierSelfInit` as its `Handle`.
-On a clustered node `startBarrierInitWatcher` starts it with `Serves` "a
+store adapter and the pins. Onboarding pins through it, and a `Watcher`
+delivers the claimed statements. On a clustered node with dedicated Raft
+groups `startBarrierInitWatcher` starts it with `Serves` "a
 tenant barrier placed on this node" (an unreadable placement table is an
 error, retried); on a standalone node `BuildServices` starts it through
 `startLocalBarrierInitWatcher`, serving every tenant barrier, since the node
@@ -1186,7 +1245,9 @@ is the only one.
 `pkg/server.NewBarrierInitKV(service.KVServicer) barrierinit.KV` is the store
 adapter: `PutIf` is a `service.WriteGuard` comparing the key's value to
 `expected` (an absent key compares equal to the empty value), proposed as
-`protocol.OpGuarded`; a refused guard is `(false, nil)`.
+`protocol.OpGuarded`; a refused guard is `(false, nil)`. A cluster that has not
+enabled guarded writes is `*barrierinit.GuardedWritesUnavailableError`, with
+nothing proposed.
 
 The activation check `NewBook` and `tenant.WithPerNodeBarrierKeysGate` take
 returns the refusal itself: the composer builds the
@@ -1199,9 +1260,10 @@ the check once per node (`perNodeBarrierKeysRequired`): nil on a host that is
 not a `service.FeatureGatedHost` — a standalone node, which gates nothing —
 and otherwise a function that returns
 `*feature.NotActiveError{Feature: per-node-barrier-keys}` until
-`FeatureEnabled(0, PerNodeBarrierKeys)` holds cluster-wide. The same check is
-passed to `tenant.WithPerNodeBarrierKeysGate` and to the book, so neither an
-isolated tenant nor a statement is admitted before every member can
+`FeatureEnabled(0, PerNodeBarrierKeys)` holds cluster-wide. The book takes that
+check. `tenant.WithPerNodeBarrierKeysGate` takes `isolatedTenantRequired`,
+which on a gated host also waits for `featuregate.ClusterShardIDs`. So neither
+an isolated tenant nor a statement is admitted before every member can
 self-initialise. Pinned by
 `TestCheckActivated_AdoptsPerNodeBarrierKeysActivation`,
 `TestGate_PerNodeBarrierKeysInactiveWithoutRecord`,
@@ -1216,7 +1278,9 @@ self-initialise. Pinned by
 - `Message` is injective: a fixed context string, then every field but
   `Signature` length-prefixed (uint32 big-endian) or fixed-width (uint64
   big-endian). Changing any covered field invalidates the signature.
-- `Verify` checks, in order: every field present and within
+- `Verify` checks, in order: the barrier, epoch, issue time, strategy, SPKI and
+  signature present, for Shamir also the roster and unseal key check; a roster
+  hashes to `RosterHash`; every field within
   `MaxFieldLength` (16 KiB), `Roster` within `MaxRosterLength` (128 KiB); the
   statement was not issued after `Anchors.At`; the SPKI parses; the signer is
   the anchor's (epoch 1 without a certificate: its thumbprint equals
@@ -1228,8 +1292,8 @@ self-initialise. Pinned by
   verifies (`mtls.VerifyNonceSignature`: ECDSA and RSA over SHA-256, Ed25519).
 - `Claim` and `Advance` verify before they write, so an unverified statement
   is never stored. Both are idempotent for the stored statement, compared by
-  `Message` alone: an ECDSA signer signs the same statement differently on
-  every call, so a retry that re-signs it still matches, and both sides have
+  `Message` with `IssuedAt` left out: a retry signs again, at a later time and,
+  with ECDSA, to a different signature, and still matches. Both sides have
   already verified.
 - A record decodes only to the barrier's dense epochs from 1; anything else is
   `*CorruptRecordError` and is never delivered.
@@ -1258,9 +1322,9 @@ func SignTenantInit(signer crypto.Signer, tenantID, strategy string, issuedAt ti
 func SignTenantShamirInit(signer crypto.Signer, tenantID string, threshold int, roster, check []byte, issuedAt time.Time) ([]byte, error)
 
 // pkg/tenant
-func WithBarrierInitBook(book BarrierInitBook) TenantServiceOption // *barrierinit.Claimer
+func WithBarrierInitBook(book BarrierInitBook) TenantServiceOption // an adapter over *barrierinit.Claimer
 func WithInitStatement(raw []byte) TenantBarrierInitOption
-func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string) error
+func (s *TenantService) TenantBarrierSelfInit(ctx context.Context, tenantID string, strategyID seal.StrategyID, keyRef string, epoch uint64) error
 // BarrierInitBook.TenantInit reports the strategy, key reference and epoch of
 // a barrier's verified statement (found=false when none is recorded); a tenant
 // barrier unseal resolves exactly that strategy through the key provider.
@@ -1281,21 +1345,21 @@ type FirstAdminPinner interface { // *barrierinit.Pins
 ```
 
 `pkg/server/lifecycle` builds one `BarrierInit` per node over the system store
-(`Node.BarrierInit`, nil exactly when `Node.Tenant` is): onboarding pins
+(`Node.BarrierInit`, nil on a node without a barrier registry): onboarding pins
 through its `Pins`, and `ComposeRaftTenantCluster` — on a
 node with dedicated Raft groups — starts a `Watcher` whose `Serves` asks the
 placement table whether a group of the barrier's tenant has a replica on this
-node (`placement.Placement.ReplicaForNode`, keyed by Raft address) and whose
-`Handle` dispatches on `clusterseal.Kind`; only `KindTenant` is handled, any
-other is `*lifecycle.UnsupportedBarrierKindError` and retried. On a
+node (`placement.Placement.ReplicaForNode`, keyed by Raft address). A barrier
+of any other `clusterseal.Kind` is not served. `Handle` refuses a key reference
+on a built-in strategy (`seal.CheckKeyRef`) and a node the tenant's placement
+policy does not admit, then arms a Shamir barrier (`TenantBarrierArmShamir`)
+and passes every other strategy to `TenantBarrierSelfInit`. On a
 standalone node (`*backend.LocalBackend` host) `BuildServices` starts the same
 `Watcher` with `Serves` true for every tenant barrier. The watcher is stopped
-with the node. The tenant service is composed with the book as its
-`Claimer` — `tenant.WithBarrierInitBook(barrierInit.claimer(required))` —
-beside `tenant.WithPerNodeBarrierKeysGate(required)`, both taking the same
-`perNodeBarrierKeysRequired(host)` check, so a statement a transport carries
-reaches `WithInitStatement` and is claimed before the node generates its own
-key.
+with the node. The tenant service is composed with the book
+(`tenant.WithBarrierInitBook`, over the `Claimer`), so a statement a transport
+carries reaches `WithInitStatement` and is claimed before the node generates
+its own key.
 
 **Invariants.**
 
@@ -1307,7 +1371,9 @@ key.
   then verify against the pinned anchor; a refused claim leaves nothing
   initialised.
 - `IsolationRaft` without a statement is `*tenant.InitStatementRequiredError`
-  when a book is composed; other isolation types may init without one.
+  when a book is composed. Other isolation types may init without one while the
+  book holds none for the barrier; once it does, they get the same error. An
+  init naming a key reference always needs a statement.
 - An isolated tenant (`barrier`, `volume` or `raft`, each with a home group
   placed on every node) created with `BarrierAutoUnseal` (platform custody)
   claims
@@ -1337,8 +1403,8 @@ key.
   a follower for either strategy (`ownKeyOnEveryNode`), nor for a barrier not
   yet initialised. A `none` barrier's other nodes initialise from the owner's
   claimed statement. A `passphrase` barrier's nodes each need the passphrase,
-  which only the owner holds, so the client sends the init to every serving
-  node, concurrently, and returns one result per node; each call proves the
+  which only the owner holds, so the `qrdb` CLI sends the init to every serving
+  node, concurrently, and prints one result per node; each call proves the
   init on its own connection and re-signs the statement, which `Book.Claim`
   accepts as the same init (`sameStatement`). The serving nodes come from
   `TenantBarrierStatus.Nodes` (`tenant.BarrierNode`): every node holding a
@@ -1364,15 +1430,18 @@ key.
   (`ErrAlreadyInitialized`).
 - `TenantBarrierSelfInit` initialises only a strategy with
   `seal.CredentialNone`; Shamir and credential-bearing strategies return nil
-  untouched. An already-initialised barrier is nil, so redelivery is
-  harmless. It serialises with the owner's init on the same per-tenant lock,
-  and it runs no barrier-ready hook.
+  untouched. `seal.StrategySystemBarrier` initialises only a tenant that chose
+  platform custody (`ErrNotPlatformCustody` otherwise). An already-initialised
+  barrier is nil, so redelivery is harmless. It serialises with the owner's
+  init on the same per-tenant lock, and it runs no barrier-ready hook.
 - The pending-admin completion (the tenant service's barrier-ready hook,
   composed in `pkg/server/lifecycle`) runs
   `bootstrap.CompletePendingTenantAdminWithin` on `context.WithoutCancel` of
   the caller's context, cancelled only when the node stops, within
   `bootstrap.AdminCompletionBounds` (10 s per attempt, 2 min in all, by
   default), so its replicated writes are not cut short by the request's. A
+  request whose own deadline ends first is answered
+  `tenant.ErrTenantAdminPending` while the completion goes on. A
   request that must not wait for the tenant's home group -- a Shamir barrier
   init -- makes one attempt instead (`CompletePendingTenantAdminOnce`).
 - A tenant barrier's trust-on-first-init window admits the pending first
@@ -1397,13 +1466,13 @@ key.
 | Unknown strategy name | registry lookup error | **yes** |
 | an SO PIN source without a User PIN source (or vice versa) | refused — dual control | **yes** |
 | Any PIN with `--barrier-strategy=none` | `PINsNotAllowedError` | **yes** |
-| CA operation while sealed | `CAKeyNotAvailableError` | **yes** |
+| CA operation while sealed | `*cert.BarrierSealedError` | **yes** |
 | `enable-encryption` on a tenant using the shared system barrier | rejected | **yes** |
 | `enable-encryption` on a node that cannot migrate (see above) | refused before any teardown, `ErrMigrationProviderUnavailable` | **yes** |
 | tenant `enable-encryption` while a system migration is rebuilding the data plane | `DataPlaneRecyclingError`, `503` / `Unavailable`; retry | **yes** |
 | `enable-encryption` queued on an embedded node when `Close` begins | refused, not queued: `service.ErrNodeClosed`, `503` / `Unavailable` | **yes** |
 | Wrong passphrase on unseal | refused; barrier stays sealed (`seal.ErrDecryptionFailed`, inside `*node.UnsealError` for `Node.Unseal`) | **yes** |
-| Unseal of a barrier never initialized | `seal.ErrNotInitialized` (`BARRIER_NOT_INITIALIZED` on QUIC and MCP), never `ErrCorruptRootKey` | **yes** |
+| Unseal of a barrier never initialized | `seal.ErrNotInitialized` (`BARRIER_NOT_INITIALIZED`), never `ErrCorruptRootKey` | **yes** |
 | Passphrase change whose current passphrase does not open the persisted root key | `seal.ErrCredentialMismatch`; nothing written | **yes** |
 | Passphrase change or `VerifyCredentials` whose strategy fails to unseal for a reason other than a refused credential (enclave or hardware open failure) | `*seal.UnsealError` (errors.Is `seal.ErrUnsealFailed`, wraps the cause), never `ErrCredentialMismatch`; nothing written | **yes** |
 | Passphrase change whose blob was replaced between the check and the write | `seal.ErrPassphraseChangeConflict`; nothing written; retry | **yes** |
@@ -1440,6 +1509,35 @@ key.
 | Rolling migration: the owner on its turn never acks (no credential, recycle failing, left sealed) | its step stays `recycling` and every later owner stays `pending`; the cluster keeps quorum on the owners not yet recycled | **yes** |
 | Rolling migration: the coordinating leader changes mid-migration | the new leader's coordinator resumes from the replicated `Steps`; no owner is recycled twice | **yes** |
 
+## SO PIN lockout
+
+For rekey start and holder revocation, the barrier **service**
+verifies the request's `so_pin` field. Every SO PIN comparison on the node -- these, the
+transports' checks for seal, recovery-key generation and initialization, and
+`CeremonySignCSR` -- runs through the PIN backend's SO PIN lockout
+(`pin.NewLockoutBackend`), installed once where the node's backend is chosen,
+so a guess costs the same on every operation and every transport. The
+lockout counts each caller separately -- each authenticated identity, each
+verified client certificate, and, for a caller with neither, its remote address
+(an IPv6 one by its /64) (`auth.CallerPrincipal`) -- so neither anonymous guesses nor a tenant user's
+or share holder's certificate can lock the officer's rekey or revocation out.
+Two separate aggregate caps, each 64 failures per 15 minutes, bound guessing by
+many callers together: one over authenticated principals, one over remote
+addresses. Reaching the authenticated cap delays authenticated checks for the
+rest of the window, but never those of a known-good principal: one that has
+presented the correct SO PIN before, remembered persistently (as an unkeyed
+digest, so the record does not store principal ids, read and written under
+no lock with a bounded deadline). The residual is
+a delay only for an officer that has not yet done so from that principal. The tenant SO PIN this
+gate verifies (`auth.SOAuthenticator`) is held to the same lockout, per
+tenant (`auth.SOPINLockout`); a locked tenant PIN answers `429` with the
+delay rather than "invalid PIN". Rekey and revocation refuse while no SO PIN has been
+provisioned (`pin.ErrPINNotSet`, `412` / `FAILED_PRECONDITION`). A
+locked-out check answers `429` / `RESOURCE_EXHAUSTED`, with the wait as a
+gRPC / Unix `google.rpc.RetryInfo` detail, a `google.rpc.RetryInfo` detail in
+the QUIC error frame's payload, MCP `retry_after_seconds`, and `Retry-After` on
+REST -- the tenant SO PIN's lockout from the SO gate included.
+
 ## Permission model
 
 | Permission | Gates | Scope |
@@ -1455,6 +1553,7 @@ key.
 | `seal:generate_recovery` | recovery key generation and deletion | cross |
 | `seal:officer_register` / `seal:officer_list` | share holder enrolment (unseal and recovery domains) and listing | cross |
 | `seal:officer_revoke` | share holder revocation (a quorum-gated rekey) | cross |
+| `seal:store_manage` | the seal store operations: put, get, list, delete, reseal and status | cross |
 
 **Cross** is `ScopeCross` (`pkg/permission/node_barrier_scope.go`): only a
 `system`-tenant identity may exercise it. These routes name no tenant, and
@@ -1499,9 +1598,15 @@ tenant could act on any tenant's database.
 
 ```yaml
 seal:
-  enabled: true          # false (the default) runs with no barrier at all
-  strategy: passphrase   # passphrase | none | shamir
+  enabled: true          # the default; false runs with no barrier at all
+  strategy: passphrase   # passphrase | none | shamir; the default is none
   drain_timeout: 10s     # how long a seal waits for in-flight store work to drain
+  root_key_path: "__sys:seal/root_key"  # storage key of the sealed root-key blob
+  shamir_threshold: 3    # strategy shamir only: at least 2; no default
+  shamir_total: 5        # strategy shamir only: at least shamir_threshold; no default
+  share_ttl: 15m         # how long a share-holder quorum round stays open
+  credential_strategy: barrier          # barrier | manual
+  credential_rotation_check_period: 1m  # how often a node runs due credential rotation policies
 ```
 
 `drain_timeout` must be a positive duration; a seal that waits it out still
@@ -1534,8 +1639,8 @@ Per-database and per-tenant barrier configuration lives in
   (`persistedStrategyCache`).
 - Each tenant's Key B CA (key and certificate together, as one JSON record
   with no additional barrier encryption of its own) is stored at `__sys:cert_ca/{tenantID}/material`.
-- **Compatibility**: the sealed blob format carries a version sentinel — see
-  [seal/sealed-window.md](../seal/sealed-window.md).
+- **Compatibility**: the store carries a format-version sentinel; see
+  [below](#format-version-sentinel).
 - **Cluster seal records** live in the replicated system store under
   `__sys:cluster/seal/records/<barrier>`, and node-barrier acknowledgements
   under `__sys:cluster/seal/acks/<node>`. Records are never deleted: a barrier's
@@ -1550,6 +1655,29 @@ Per-database and per-tenant barrier configuration lives in
   enforcer seals the database the record names for the tenant it names; a
   database another tenant holds under that name is left alone. A database with
   no barrier of its own is never recorded sealed.
+
+### Format-version sentinel
+
+The seal sub-store carries a one-key sentinel
+`__sys/barrier_format_version`, written at the first boot, while the
+sub-store is still empty. The daemon calls
+`seal.EnsureFormatSentinel(ctx, sealBackend, sealStoreEmpty)` right after
+constructing the barrier; on a non-empty seal sub-store with no sentinel, or
+with one newer than the build supports, the daemon refuses to start.
+
+A missing sentinel is reported as `LegacyDataDirError`, which names the data
+directory the operator has to act on and states what was detected:
+
+```
+cli: refusing to start on legacy data dir /var/lib/qrdb (pre-encfs
+format detected): qrdb/seal: data dir was created with a
+pre-barrier-refactor version; in-place upgrade is not supported
+```
+
+There is no in-place upgrade from a pre-encfs data dir: the only remedy is
+migrating the data in that directory through application-level
+export/import. The error unwraps to `seal.ErrLegacyDataDir`, so callers
+match it with `errors.Is`.
 
 ### A per-tenant barrier has durable records beyond the sealed blob
 
@@ -1613,10 +1741,9 @@ Key material in this repository is held through `pkg/secure`, a facade over a
 process-wide mlocking allocator. Three rules protect that boundary, and they
 are enforced by a `go vet` plugin under `pkg/secure/analyzer/` that `make
 secure-analyzer` runs over **every Go module in the tree** under **every
-combination in the Makefile's `SUPPORTED_TAG_SETS`**: in CI's `lint` job on a
-push to `main` and on `workflow_dispatch` (`make lint-sweeps`), and in
-`release.yml` before every tag. A pull request runs its self-test,
-`make test-secure-analyzer`, but not the sweep.
+combination in the Makefile's `SUPPORTED_TAG_SETS`**: in ci.yml's `lint-sweeps`
+job, which a draft pull request and a change to only docs or only the web code
+skip, and in `release.yml`. `make test-secure-analyzer` is its self-test.
 
 | # | Rule | Scope |
 |---|---|---|
@@ -1770,6 +1897,209 @@ binary.
 A clean sweep and a neutered analyzer print the same thing; only the red run
 distinguishes them.
 
+## The FIPS 140-3 job
+
+ci.yml's `fips` job runs the unit tests of every package of both modules with
+the Go Cryptographic Module, one matrix shard per name in the Makefile's
+`FIPS_LEGS`, without `-race`. It runs on every full-tier run: each push to
+`main` and dispatch on it, merge-queue and scheduled run, and each non-draft pull request that
+carries the `ci:full` label. A change that touches only docs or only the web
+code skips it. A green run means that no unit test of either module reached a
+primitive the module rejects. It is not a compliance claim about a deployed
+build.
+
+Each shard runs, in the toolchain image:
+
+```
+GOFIPS140=latest GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<shard>
+```
+
+The shard `make -s print-fips-build-leg` names also runs `go build ./...` in
+the root module first. The SDK module has no build step of its own; its tests
+compile it.
+
+`GOFIPS140` selects the module at build time and `GODEBUG` the enforcement
+level at run time. The level must be `only`: under `on` the module still
+permits MD5, SHA-1 and X25519, so the job could not fail on what it checks.
+
+**The scope is the whole suite, sharded.** The job
+runs every package the unit legs run, each whole and once, never a subset: a
+FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
+runs without the race detector: the coverage legs already
+run every package of both modules under `-race`. Speed comes from sharding,
+not from narrowing. `make -s print-fips-packages` lists what the shards run
+as `<module dir> <import path>` lines, a package run whole, and
+`<module dir> <import path> <unit leg>` lines, the share of a package one
+shard cannot hold that the unit leg's test filter selects: `pkg/server` and
+`sdk/go/node` run split this way, with the filters the unit legs use
+(`test/buildgates/fips_split_test.go` proves they select each test once), on
+the shards the Makefile's `FIPS_SHARD_<shard>` gives them. The other
+`FIPS_LEGS` shards (`make -s print-fips-legs`) take every other package whole,
+heaviest first, each to the least loaded shard, by the seconds the package
+measured under FIPS (`FIPS_WEIGHTS`) plus a per-package build cost
+(`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every test runs in
+exactly one shard and no shard carries two of the slowest. The last shard
+also runs `make test-clusterproof`. Each shard's limit is 120 minutes, and
+go test's per-package budget is the limit less 5 minutes (115 minutes).
+
+`test/buildgates/fips_legs_test.go` fails when a package of `make test`,
+`make test-sdk` or any unit leg is in no shard, a package or split leg is in
+two shards or outside both suites, a split package lacks one of its split
+legs, a shard is empty, `FIPS_WEIGHTS` weighs a package of neither suite,
+ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
+no limit of its own, one over 350 minutes, or a per-package budget other than
+its limit less 5 minutes. A new package joins a shard on its own; nothing is
+left out.
+
+A failing shard does not stop the others, and any failing shard fails the job.
+The job is in `ci-gate`'s `needs`, which calls `check fips "$RESULT_FIPS" full`.
+`test/buildgates/ci_tiers_test.go` pins the job to the full tier and proves
+that a failed, cancelled or skipped `fips` on a full-tier run turns the gate
+red.
+
+To check a change before it is pushed, run the FIPS tests of the packages it
+touches:
+
+```
+make test-fips-touched BASE=<base commit> TIP=<tip commit>
+```
+
+### Handling a failure
+
+**A red FIPS job is a finding, not a flake.** There are three legitimate
+responses and one forbidden one.
+
+1. **Product code on a security path uses a non-approved primitive** → fix the
+   call site to use an approved primitive. This is the common case and it is a
+   real compliance defect.
+2. **An external format or protocol mandates the primitive** (a header hash a
+   third party computes, a checksum an external system requires) → this is not
+   a compliance violation, because the frameworks govern protection of
+   regulated data rather than every hash in the process. But the call must not
+   execute inside the FIPS-gated path: isolate it behind a build tag or a
+   package the job does not exercise, and add a row to the exemption register
+   below with the citation that mandates it.
+3. **A test fixture uses a weak primitive for convenience** → change the
+   fixture.
+
+Forbidden: setting the job back to `fips140=on`, adding a build tag whose
+effect is to skip the job, narrowing the package list so the failing package is
+not covered, or any other change that produces a green gate testing less than
+it did.
+
+### Test fixtures under `fips140=only`
+
+- **Check the error from every key generation.** `ecdh.X25519().GenerateKey`
+  and `rsa.GenerateKey` at 1024 bits return an error under `fips140=only`; an
+  ignored error leaves a nil key, and the panic that follows kills the whole
+  test binary, so every later test in the package reports nothing.
+- **Build a fixture the module will not generate when only its shape is
+  judged.** `CheckPublicKeyStrength` reads only an RSA key's modulus size, so
+  `TestCheckPublicKeyStrength_RSA` (`pkg/clusterca`) builds a 1024-bit
+  `rsa.PublicKey` from a modulus and reaches the weak-key refusal in both
+  modes; `TestParseSignerPEM` builds its X25519 PKCS#8 key from fixed bytes.
+- **Guard a SHA-1 fixture on `fips140.Enforced()` up front.** `crypto/sha1`
+  panics rather than returning an error, so no error check can catch it.
+- **Use an approved KEM where the KEM is incidental.** A holder's separate
+  envelope key uses `keydelivery.KEMP256`, or P-384 where the test needs a KEM
+  other than the device's. Where the KEM is the subject, the two X25519 suites
+  cannot run under `fips140=only`: `TestRegisterOfficer_EnvelopeKEMs` asserts
+  their refusal, and `TestSuite_RoundTripEveryKEM` skips them, naming the
+  refusal in the skip reason.
+- **A test of a live join listener pins both suites' keys.** A normal runtime
+  negotiates Noise and a `fips140=only` runtime selects P-256.
+  `forceNoiseAvailable` (`pkg/clusterenroll`) simulates both values of the
+  gating decision, but it cannot make X25519 key generation work under a real
+  `fips140=only` runtime.
+- **A joiner holding both keys is tested against the runtime, not the
+  override.** `TestJoinCSR_DualKeyClientSelectsTheRuntimeSuite` and
+  `TestFetchAnchor_DualKeyBootstrapTracksTheRuntime` (`pkg/clusterenroll`)
+  configure a Noise key and a P-256 key and fold `fips140.Enabled()` into the
+  expected suite. Under `fips140=only` the CSR join selects P-256 and the
+  anchor fetch hands go-truststrap no Noise key. The first test also asserts
+  that the runtime refuses X25519 key generation, so a completed join proves
+  that X25519 was never reached. It logs the mode it observed, so a `-v` run
+  records which branch it took: under `GOFIPS140=latest GODEBUG=fips140=only`
+  it reads `Enabled=true Enforced=true` and suite `0x2`, the P-256 suite.
+- **A test of a FIPS-dependent selector folds `fips140.Enabled()` into its
+  expectation**, as `wantVersion` does for `kdf.DefaultHasher`
+  (`pkg/seal/kdf`). `GOFIPS140` selects the module at build time, so
+  `t.Setenv` cannot retract it at run time.
+- **Allow for the KDF.** Under FIPS the SO PIN verifier runs
+  PBKDF2-HMAC-SHA256 at 600,000 iterations, over a second of CPU under `-race`.
+  The SO PIN conformance suite therefore builds its clients with
+  `sotest.RequestTimeout` (60 seconds).
+
+### Exemption register
+
+There is one exemption. The other refused primitives are listed in
+[architecture.md](architecture.md#fips-140-3-mode).
+
+A row here requires: the citation of the external format or protocol that
+mandates the primitive, evidence that it protects nothing regulated, and the
+narrowest isolation that keeps it out of the FIPS-gated path.
+
+| Primitive | Call site | Mandating citation | Isolation |
+|---|---|---|---|
+| SHA-1, as the `localKeyId` certificate fingerprint | `pkg/cert/pkcs12.go` → `software.sslmate.com/src/go-pkcs12` | [RFC 7292](https://www.rfc-editor.org/rfc/rfc7292) §4.2 / PKCS#12 v1.1 attribute conventions; the SHA-1 fingerprint as `localKeyId` is what OpenSSL, Java keytool and Windows CryptoAPI use to bind a key to its certificate | `EncodePKCS12` returns `*PKCS12FIPSUnavailableError` when `fips140.Enforced()`, so the call never executes in the FIPS-gated path. The archive's own protection (PBKDF2-HMAC-SHA256 + AES-256-CBC) is approved and unchanged. |
+
+#### Skipped tests under `fips140=only`
+
+**Each skip below is unreachable code, not a masked failure.** A skip in this suite is
+normally the thing the [Handling a failure](#handling-a-failure) section
+forbids, so the distinction has to be written down rather than inferred from a
+count: read `--- SKIP` here as *unreachable code*, not *hidden red*.
+
+| Test | Skipped because | Where it IS covered |
+|---|---|---|
+| `TestWrappedRootKey_CallerNonceProvider` | Constructs a caller-nonce AEAD (`cipher.NewGCM`) to exercise the caller-nonce branch of `sealWrapped`/`openWrapped` | The full non-FIPS suite |
+| `TestWrappedRootKey_RejectsMismatchedProviderNonceWidth` | Same, via `cipher.NewGCMWithNonceSize` | The full non-FIPS suite |
+| The `caller_nonce` subtests of `TestOpenWrapped_DecryptsIntoProtectedMemory`, `TestOpenWrapped_AuthenticationFailureIsKeyMismatch`, `TestOpenWrapped_CiphertextShorterThanOverheadIsKeyMismatch` and `TestOpenWrapped_RefusesPlaintextOutsideProtectedMemory` (`pkg/seal/protected_rootkey_test.go`, `eachNonceConvention`) | Same caller-nonce `cipher.NewGCM` construction as the two rows above, through `skipIfFIPS` | Each test's `module_nonce` subtest, plus the full non-FIPS suite |
+| `TestRecipientFromPublicKey_FIPSModeRefusesX25519` (`pkg/keydelivery`) | Needs a real X25519 public key to prove `RecipientFromPublicKey` refuses it; `GenerateKey` itself refuses first | The full non-FIPS suite, via the same test with its simulated-FIPS branch (`withFIPSMode`) |
+| `TestParseCSR_RefusesWhatItCannotIssueFor`'s `1024-bit RSA` case (`pkg/cert`), `TestParseAnchors_RefusesWeakRSA` (`pkg/trustanchor`) | `rsa.GenerateKey(.., 1024)` itself refuses under `fips140=only` | The full non-FIPS suite |
+| `TestParsePrivateKeyBlock_RefusesUnknownTypesAndWeakKeys`'s weak-key case (`pkg/cert`) | Same RSA-1024 generation refusal | The full non-FIPS suite |
+| `TestParseAnchors_RefusesSHA1Signature` (`pkg/trustanchor`) | `crypto/sha1` **panics** (not an error return) when `x509.CreateCertificate` is asked to sign with `SHA1WithRSA`, so the fixture cannot be built at all | The full non-FIPS suite |
+| `TestSuite_RoundTripEveryKEM`'s X25519 and X25519 + ML-KEM-768 cases (`pkg/keydelivery`) | The KEM under test is itself refused by `keydelivery.LookupSuite`, which is exactly the behaviour `TestLookupSuite_FIPSModeRefusesX25519Suites` already covers directly | `TestLookupSuite_FIPSModeRefusesX25519Suites`, plus the full non-FIPS suite |
+
+Where the X25519 path is itself under test, the test asserts the
+refusal rather than skipping. Under `fips140=only` it passes only if the
+refusal is the documented typed error, and any other result fails it:
+
+| Test | What it asserts under `fips140=only` |
+|---|---|
+| `TestNewDecrypter_DHKEMOpensThroughTheDevice`'s X25519 case, `TestNewDecrypter_HybridOpensThroughTheDevice`, and the hybrid key-shape cases of `TestNewDecrypter_Refusals` (`pkg/keydelivery`) | `LookupSuite` and `NewDecrypter` both return `*SuiteNotApprovedError` |
+| `TestRegisterOfficer_EnvelopeKEMs`'s X25519 and X25519 + ML-KEM-768 cases (`pkg/ceremony`) | `LookupSuite` returns `*SuiteNotApprovedError`, so no holder can hold such a key |
+| `TestParseSignerPEM`'s `x25519_cannot_sign` subtest (`pkg/authfactors/mtls`) | an RFC 8410 PKCS#8 X25519 key built from fixed bytes is refused as `*authfactors.EnrollmentInvalidError`, because the module refuses to parse it; elsewhere it is refused as `*UnsupportedSignerError` |
+| The `noise-nk` subtests of `TestJoinCSR_DeviceHeldKeyJoinsThroughTheSDK` and `TestJoinCSR_RefusedTokenIsAJoinRefusedError` (`sdk/go/clusterenroll`) | `JoinCSR` pinned to a Noise key alone returns `*NoiseFIPSUnavailableError` before it dials; their `p256` subtests join (or are refused the bad token) in both modes |
+
+A test that only needs *a KEM other than the device's*, such as
+`TestShareEnvelope_OpenWithDeviceKeyOfOtherKEM` (`pkg/ceremony`) or the
+mismatched-decrypter case in `pkg/server/lifecycle`, uses P-384 rather than
+X25519. It therefore runs in full in both modes.
+
+The caller-nonce skips cover the branch of `BarrierConfig.AEADProvider` for a
+provider that takes its nonce from the caller (`NonceSize() > 0`); a
+module-nonce provider reports `NonceSize() == 0`. A caller-nonce AEAD is built
+with `cipher.NewGCM`, which `fips140=only` refuses, so no FIPS deployment can
+reach that branch. The skip is keyed on `fips140.Enabled()`, not on a build
+tag, because the job adds no tags; the reason is also on `skipIfFIPS` in
+`pkg/seal/unsealkey_test.go`.
+
+### Reading a FIPS run
+
+- **Read each `--- SKIP` against the table above.** Two more kinds are normal:
+  the helper-process entry points `TestHelperProcess_Boot1Kill`
+  (`pkg/seal/encfs`) and `TestHelperProcess_StandaloneNodeBoot1Kill`
+  (`sdk/go/node`), and
+  `TestTSEncoders_RefuseATagBlockThatOverflowsWithTheFixedFields`
+  (`pkg/protocol`), which needs a 32-bit `int`.
+- **A `[build failed]` package prints one `FAIL` line and hides its tests.**
+  Rerun it with FIPS off to tell a build error from a rejection.
+- **Check that the log is complete** before you count anything in it.
+- **The rejections to search for** are `use of GCM with arbitrary IVs`,
+  `use of X25519 is not allowed`, `use of keys shorter than 112 bits` and a
+  panic in `crypto/sha1`.
+
 ## Test strategy
 
 - **Unit**: registry defaults and lookup, `ErrNoStrategySpecified`, the alias
@@ -1779,11 +2109,13 @@ distinguishes them.
   hardware, so integration tests need no hardware coupling. That is the point of
   the seam.
 - **No `time.Sleep`** anywhere in the coordinator or its tests.
+- **Sealed surface in a host**: `sdk/go/node/sealed_window_mount_test.go`
+  mounts the REST and MCP sealed surfaces in a host-style mux and MCP server.
 - **Seal quiesce, unit**: `pkg/seal/quiesce` proves the gate's ordering with
   writers racing a seal; `pkg/seal` (`barrier_quiesce_test.go`) proves a held
   lease blocks `Seal`, a new one is refused while sealing, the bound runs out
   with a `DrainTimeoutError` and the barrier still seals, and unseal reopens
-  the gate; `pkg/service` (`database_seal_drain_timeout_test.go`) proves a
+  the gate; `pkg/service` (`database_provisioning_test.go`) proves a
   database seal whose drain runs out still marks the database sealed and
   ends its streams with the `SealedError`; `pkg/storage/pebble` proves every write, flush and compaction
   takes the lease. `pkg/seal/encfs` (`quiesce_test.go`) runs it over a real
@@ -1835,11 +2167,13 @@ distinguishes them.
   reads the record before serving.
 - **Integration**: `cluster_enable_encryption_test.go` lives in the **cluster
   stage** (`make integration-test-cluster`), which CI runs in its full tier
-  (every push to `main`, every dispatch on `main`, and every non-draft pull
-  request that is not docs-only) as the
-  `barrier-seal` leg of the `integration-features` job
-  (`make integration-test-barrier-seal`), part of the result gate, tenant-scope
-  case included.
+  (each push to `main` and dispatch on it, merge-queue and scheduled run, and
+  each non-draft pull request that carries the `ci:full` label) in the
+  `integration-features` job, part of the result gate. The job runs the
+  feature as two matrix entries: `barrier-seal-enable-encryption`, the
+  cluster-wide migrations with the tenant-scope case included, and
+  `barrier-seal-rest`, every other test of the feature. A change that touches
+  only docs, only the web code or no integration path skips it.
 - **Passphrase change**: `pkg/seal` proves the old passphrase is checked, the
   load generation kept and the swap guarded; `pkg/service` and every transport
   (REST, gRPC, Unix, QUIC with its `so_pin` carrier, MCP, embedded) prove the
@@ -1894,6 +2228,8 @@ operation's outcome stands.
 | `change_password` | a passphrase barrier's passphrase is changed |
 | `enable_encryption` | a barrier is migrated to a keyed strategy |
 | `import-sealed-blob` | a sealed blob is imported |
+| `recovery_keys_deleted` | a migration replaced the root key, so the recovery keys split from the old one are gone |
+| `volume_unlock`, `volume_lock` | a tenant volume pool is unlocked or locked with its barrier |
 | `holder-record-conflict` | a holder cached while sealed conflicts with a persisted holder |
 
 The outcome is `success` for an allowed operation, `failure` for one that
@@ -2031,7 +2367,7 @@ present, including under `StrategyNone`, whose own WARN is go-quicraft's.
 **The `hint` deliberately does not name a procedure to run in place.**
 `enable-encryption` only migrates an *existing* barrier whose current
 strategy is credential-free (`none`, or a tenant's `system-barrier`-wrapped
-root key — see [../seal/enabling-encryption.md](../seal/enabling-encryption.md)),
+root key — see [above](#enable-encryption--moving-off-none)),
 by re-encoding files that are already in qrdb's encrypted-file format
 (`pkg/seal/encfs`). A `seal.enabled: false` deployment's files were never
 written in that format, so `enable-encryption` does nothing for it, and

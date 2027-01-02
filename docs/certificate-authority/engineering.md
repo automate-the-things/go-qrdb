@@ -20,6 +20,24 @@ func WithCertProvider(p cert.CertProvider) ServerOption
 func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption
 // WithTrustAnchors replaces the built-in per-tenant trust-anchor store.
 func WithTrustAnchors(r trustanchor.Registry) ServerOption
+// WithCertKeyProviderFactory resolves every tenant's login CA key (Key B)
+// through f in place of the built-in software keys. The factory configures the
+// built-in provider, so a composer reads it through ResolveCryptoOptions into
+// lifecycle.Infra before BuildServices; given only to server.New it is too
+// late. Together with a CertProvider it is *CertProviderConflictError.
+func WithCertKeyProviderFactory(f cakey.ProviderFactory) ServerOption
+```
+
+An embedded node (`sdk/go/node`) takes the same two seams as node options:
+
+```go
+// WithCertProvider replaces the built-in login CA with p on every transport.
+// The client-trust pool reads the tenants' CAs from p, which it can do only
+// when p also implements clienttrust.CertSource; without it no client
+// certificate p issues authenticates. p is used wherever the built-in provider
+// would be built, that is with the seal enabled.
+func WithCertProvider(p cert.CertProvider) NodeOption
+func WithCertKeyProviderFactory(f cakey.ProviderFactory) NodeOption
 ```
 
 `pkg/service` — the one service every transport's issue and enrol verbs
@@ -41,6 +59,13 @@ type CertEnrollmentServicer interface {
 	// certs:delegate is tenant-only: the system tenant and a delegated
 	// caller are refused with *DelegationDeniedError.
 	IssueDelegation(ctx context.Context, req *IssueDelegationRequest) (*IssuedDelegation, error)
+	// The standing delegation policies of the caller's own tenant.
+	PutDelegationPolicy(ctx context.Context, req *DelegationPolicyRequest) (*delegation.Policy, error)
+	ListDelegationPolicies(ctx context.Context, tenantID string) ([]delegation.Policy, error)
+	DeleteDelegationPolicy(ctx context.Context, tenantID, principal string) error
+	// MintDelegation certifies the calling service principal under the
+	// tenant's standing policy, which bounds the scope and lifetime.
+	MintDelegation(ctx context.Context, req *MintDelegationRequest) (*IssuedDelegation, error)
 	AddTrustAnchors(ctx context.Context, tenantID string, bundlePEM []byte) ([]trustanchor.Anchor, error)
 	ListTrustAnchors(ctx context.Context, tenantID string) ([]trustanchor.Anchor, error)
 	RemoveTrustAnchor(ctx context.Context, tenantID, fingerprint string) error
@@ -84,6 +109,20 @@ type IssuedDelegation struct {
 	CertPEM             []byte
 	Serial              string
 	NotAfter            time.Time
+}
+
+type DelegationPolicyRequest struct {
+	TenantID  string        // empty = the caller's own; any other is refused
+	Principal string        // the embedder's service principal
+	Scope     []string      // the most a certificate minted under the policy may delegate
+	TTL       time.Duration // zero = delegation.DefaultLifetime; max delegation.MaxLifetime
+}
+
+type MintDelegationRequest struct {
+	TenantID string        // the delegating tenant
+	Scope    []string      // narrows the policy's scope; empty = the whole of it
+	CSRPEM   []byte        // proof of possession
+	TTL      time.Duration // narrows the policy's lifetime; zero = the whole of it
 }
 
 func NewCertEnrollmentService(certs cert.CertProvider, users certEnrollmentUsers,
@@ -137,7 +176,7 @@ type IssueRequest struct {
 	Username  string           // sets certificate CN
 	TenantID  string           // sets certificate OU, and selects the tenant's Key B CA
 	PublicKey crypto.PublicKey // the key certified; must pass CheckClientKey
-	TTL       time.Duration    // zero = provider default (1 year)
+	TTL       time.Duration    // zero = provider default (1 year), or delegation.DefaultLifetime with Delegation set
 	// Delegation, when set, is written as the critical delegation extension
 	// and caps the lifetime at delegation.MaxLifetime; Username must then be
 	// "qrdb-service:" plus the principal and TenantID the grant's tenant.
@@ -172,6 +211,38 @@ type CertRecord struct {
 
 func NewDefaultProvider(kv kvstore.MultiGuardedBatchKVStore, barrier seal.EncryptionBarrier, opts ...ProviderOption) *DefaultCertProvider
 func WithDefaultTTL(d time.Duration) ProviderOption
+// WithMaxTTL caps every issued lifetime; zero sets no cap of its own. The CA
+// certificate's remaining validity always caps it.
+func WithMaxTTL(d time.Duration) ProviderOption
+// WithTrustDomain names the cluster trust domain of the SPIFFE ID every
+// certificate carries. Without it IssueClientCert refuses with
+// *SPIFFEIdentityError, as it does for a tenant named like the trust domain.
+func WithTrustDomain(trustDomain string) ProviderOption
+// WithKeyProviderFactory resolves each tenant's CA key through f, which must
+// return a different key per tenant. No software CA key is generated or
+// stored. Nil keeps the built-in keys.
+func WithKeyProviderFactory(f cakey.ProviderFactory) ProviderOption
+// WithWatchService gives WatchForDeletions the watch it evicts a deleted
+// tenant's cached CA from. The option starts nothing: the caller runs
+// WatchForDeletions(ctx), which does nothing without a watch service.
+func WithWatchService(w WatchPrefixer) ProviderOption
+// WithNewCAHook runs fn the first time this provider holds a given CA
+// certificate, minted or loaded. fn must not block.
+func WithNewCAHook(fn func()) ProviderOption
+// WithHeldCAObserver hands fn the CA certificate every time the provider holds
+// it, before anything is signed under it and before WithNewCAHook's fn. fn
+// must not block.
+func WithHeldCAObserver(fn func(*x509.Certificate)) ProviderOption
+// WithAuditLogger sets the logger RevokeCert records cert.revoke with.
+// CertEnrollmentService audits issue and enrol.
+func WithAuditLogger(logger audit.AuditLogger) ProviderOption
+
+// EncodePKCS12 bundles a certificate, its private key and, when caCertPEM is
+// given, the CA certificate into a passphrase-protected PKCS#12 file. It runs
+// locally and calls no server. A key that is not the certificate's is refused,
+// and so is every call under GODEBUG=fips140=only: *CertExportError.
+// sdk/go re-exports it.
+func EncodePKCS12(certPEM, keyPEM, caCertPEM []byte, passphrase string) ([]byte, error)
 
 // FormatSerial is the SINGLE definition of the serial format the CA stores
 // and compares by (lowercase base-16, unpadded). Issuance, the revocation
@@ -190,6 +261,8 @@ func (p *DefaultCertProvider) ReapExpiredRevocations(ctx context.Context) (int, 
 // auth.RevocationChecker structurally, so pkg/auth does not import pkg/cert.
 func NewRevocationCache(provider CertProvider, ttl time.Duration) *RevocationCache
 func (c *RevocationCache) IsCertRevoked(ctx context.Context, peer *x509.Certificate) (bool, error)
+// IsCertRevokedUncached does not trust a cached not-revoked answer.
+func (c *RevocationCache) IsCertRevokedUncached(ctx context.Context, peer *x509.Certificate) (bool, error)
 func (c *RevocationCache) TTL() time.Duration
 
 const DefaultRevocationCacheTTL = 30 * time.Second
@@ -224,10 +297,10 @@ type UncachedRevocationChecker interface {
 func WithRevocationChecker(rc RevocationChecker) MTLSOption
 
 // EnforceRevocation is THE single definition of the three-way policy
-// (refuse / fail closed / admit when there is no state to read). Three call
-// sites apply it: the mTLS authenticator, the middleware's on-behalf
-// forwarding path, and the cluster key plane — the latter two bypass the
-// authenticator chain entirely.
+// (refuse / fail closed / admit when there is no state to read). Three planes
+// apply it: the mTLS authenticator, the middleware's on-behalf forwarding
+// path, and the cluster key plane (its receiver and its sender) — the latter
+// two bypass the authenticator chain entirely.
 func EnforceRevocation(ctx context.Context, rc RevocationChecker, peer *x509.Certificate) error
 func NewMTLSAuthenticator(opts ...MTLSOption) *MTLSAuthenticator
 func NewMTLSAuthenticatorWithTrustDomain(trustDomain string, opts ...MTLSOption) *MTLSAuthenticator
@@ -262,11 +335,12 @@ func (m *AuthMiddleware) RevocationChecker() auth.RevocationChecker
 func NewReceiver(kd *keydelivery.Receiver, registry *seal.BarrierRegistry,
 	placements PlacementGetter, pinnedTrustDomain, selfNodeID string,
 	caPool *x509.CertPool, revocation auth.RevocationChecker,
-	deliveryCertPEM []byte, logger *slog.Logger) (*Receiver, error)
+	admission replicaAdmission, deliveryCertPEM []byte, logger *slog.Logger) (*Receiver, error)
 
 func NewSender(resolver AdminURLResolver, client *http.Client,
 	caPool *x509.CertPool, pinnedTrustDomain string,
-	revocation auth.RevocationChecker, logger *slog.Logger) (*Sender, error)
+	revocation auth.RevocationChecker, admission replicaAdmission,
+	logger *slog.Logger) (*Sender, error)
 
 // The leader's two refusals are distinct sentinels because they mean
 // different things to an operator: withdraw the node, versus retry.
@@ -279,7 +353,7 @@ var ErrRecipientRevoked, ErrRecipientRevocationUnknown error
 type AuthMiddlewareConfig struct {
 	// ...
 	CertProvider       cert.CertProvider // nil = revocation NOT enforced
-	RevocationCacheTTL time.Duration     // the window; 0 = no caching
+	RevocationCacheTTL time.Duration     // the window; 0 = not-revoked answers are not cached
 }
 ```
 
@@ -323,15 +397,17 @@ type AuthMiddlewareConfig struct {
   Subject with `auth.TenantPrincipalURIs`, which validates the ID
   (`spiffe.ID.URI`) before signing; anything else is `*SPIFFEIdentityError`
   and no certificate or record exists.
-- **The ceremony CA sets the Subject and signs no SAN.** `SignCSROptions`
-  carries `TenantID` and `Username`; `SignCSROptions.Subject` and `RawSubject`
-  are the contract every `CeremonyCA` implements (`CN=Username`,
-  `OU=[TenantID, Profile]`, one RDN per attribute), and `LocalCA.SignCSR`
-  issues exactly that, dropping every CSR SAN. A missing tenant or username is
+- **The ceremony CA sets the Subject and the one SPIFFE URI SAN.**
+  `SignCSROptions` carries `TenantID` and `Username`; `SignCSROptions.Subject`,
+  `RawSubject` and `URIs` are the contract every `CeremonyCA` implements
+  (`CN=Username`, `OU=[TenantID, Profile]`, one RDN per attribute, and the single
+  URI SAN `spiffe://<TenantID>/user/<Username>`), and `LocalCA.SignCSR` issues
+  exactly that, dropping every CSR SAN. A missing tenant or username is
   `*ceremony.CertSubjectError`. `signHolderCSR` is the one path that calls a
-  CA, and `checkIssuedSubject` refuses a returned certificate whose Subject,
-  SANs or public key differ from what was asked (`*ceremony.CertSubjectError`
-  naming the field). `auth.HolderProfile` marks officer and custodian
+  CA's `SignCSR`, and `checkIssuedSubject` refuses a returned certificate whose
+  Subject, SANs or public key differ from what was asked
+  (`*ceremony.CertSubjectError` naming the field), or whose CA flag or key
+  usages do (`*ceremony.IssuedCertCapabilityError`). `auth.HolderProfile` marks officer and custodian
   certificates; `finalizeIdentity` never resolves one against the user store.
 - **`auth.cluster_trust_domain` is validated at load** with
   `spiffe.ValidateTrustDomain`, the same round trip. A refusal is a
@@ -343,7 +419,9 @@ type AuthMiddlewareConfig struct {
   provider default.
 - **These operations check `barrier.IsSealed()` first.** When sealed,
   `IssueClientCert`, `RevokeCert`, `IsRevoked`, `ListCerts` and `CACertPEMs`
-  all return `BarrierSealedError`.
+  all return `BarrierSealedError`. `IssueClientCert` validates the request
+  first and checks the barrier before it uses the CA key; the others check the
+  barrier first.
 - **`getCAMaterial()` resolves a `cakey.Provider` and returns its
   `crypto.Signer`**, never raw key bytes: it signs in place, inside the
   provider, so no caller holds CA key material to alias in the first place.
@@ -361,13 +439,14 @@ type AuthMiddlewareConfig struct {
   or is corrupt still revokes. Reading a
   revocation fails closed.
 - **`CertRecord.Revoked` is display-only.** It is what a listing shows; nothing
-  consults it for an access-control decision. It is updated best-effort beside
-  the marker — a record this node does not hold, or cannot decode, is simply
-  not updated.
+  consults it for an access-control decision. `RevokeCert` updates it
+  after the marker. A record this node does not hold, or cannot decode, is not
+  updated.
 - **Revocation is a one-way door.** No transport exposes an unrevoke, and the
-  only code path that deletes a marker is `ReapExpiredRevocations`, whose
-  predicate is "the certificate has already expired" and never anything about
-  the caller.
+  provider deletes a marker only when it reaps, whose predicate is "the
+  certificate has already expired" and never anything about the caller.
+  `RevokeCert` reaps the store it wrote to; `ReapExpiredRevocations` reaps the
+  system store.
 - **Deny-by-serial is retained.** `RevokeCert` writes the marker whether or not
   this node holds a record for the serial, because revoking a peer-issued
   certificate is a real CA operation. It succeeds either way, and the returned
@@ -421,7 +500,7 @@ type AuthMiddlewareConfig struct {
 
 | Key | Value | Purpose |
 |---|---|---|
-| `__sys:cert_ca/{tenantID}/material` | SEC1 DER-encoded EC private key, raw | the CA private key, written together with `certificate` below in one atomic `PutAllIfAllUnchanged` batch — no per-record encryption of its own; see "Trust boundaries" |
+| `__sys:cert_ca/{tenantID}/material` | SEC1 DER-encoded EC private key, raw | the CA private key, written together with `certificate` below in one atomic `PutAllIfAllUnchanged` batch — no per-record encryption of its own; see [Trust boundaries](architecture.md#trust-boundaries) |
 | `__sys:cert_ca/{tenantID}/certificate` | DER-encoded X.509 certificate, raw | the CA's own self-signed certificate; public data, read without ever touching `material` |
 | `__sys:cert_ca_pub/{tenantID}/certificate` | the CA certificate, DER | the published copy of an isolated tenant's CA certificate (below) |
 | `__sys:certs/{tenantID}/{serial}` | `CertRecord` JSON | issued certificate records |
@@ -458,17 +537,26 @@ enumeration.
 |---|---|---|
 | `BarrierSealedError` | the barrier is sealed | **yes** — every mutating op |
 | `CAKeyNotAvailableError` | CA private key not loaded or destroyed | **yes** |
+| `HomeStoreNotGuardedError` | an isolated tenant's home store has no guarded batch write, so its CA cannot be created | yes |
+| `SPIFFEIdentityError` | the SPIFFE SAN cannot be built, for example with no cluster trust domain — wraps the cause | yes |
 | `CertNotFoundError` | declared for a serial absent from the store. **Constructed nowhere**: `RevokeCert` is deny-by-serial by design (see Known limitations) and reports the "no local record" case through `RevokeResult`, not this error | — |
 | `CertRevokedError` | declared for an operation on a revoked certificate. **Constructed nowhere**: authentication-path enforcement returns `auth.ErrCertificateRevoked` | — |
 | `CertGenerateError` | signing failure — wraps the cause | yes |
-| `CertExportError` | `EncodePKCS12` failure, in the CLI's local `ca export-bundle` — wraps the cause | yes |
+| `CertExportError` | `EncodePKCS12` failure, in the CLI's local `ca export-bundle` — wraps the cause, which is `PKCS12FIPSUnavailableError` under `GODEBUG=fips140=only` | yes |
 | `StoreError` | KVStore failure — wraps the cause | yes |
 | `ValidationError` | request field validation | yes |
 | `InvalidCSRError` | a CSR that does not parse or verify, or a key `CheckClientKey` refuses | yes |
-| `service.CertBindingFailedError` | the certificate could not be bound to its account; a signed serial was revoked | yes |
+| `service.CertBindingFailedError` | the certificate could not be bound to its account; a signed serial was revoked, unless `RevokeErr` is set | yes |
+| `service.CertTargetRefusedError` | the account holds a role certificate issuance may not target | yes |
+| `service.CertEnrollmentFieldError` | a missing or invalid field in an issue or enrol request | yes |
+| `service.CertEnrollmentNotConfiguredError` | the node lacks a collaborator the operation needs | yes |
+| `service.DelegationRequestError` | a delegation the tenant may not issue; `Field` names what is wrong | yes |
+| `service.DelegationDeniedError` | the caller may not issue the delegation | yes |
 
-`CertGenerateError`, `CertExportError` and `StoreError` implement `Unwrap()`, so
-`errors.Is` and `errors.As` work through them.
+`CertGenerateError`, `CertExportError`, `StoreError`, `SPIFFEIdentityError`,
+`InvalidCSRError`, `service.CertBindingFailedError` and
+`service.DelegationRequestError` implement `Unwrap()`, so `errors.Is` and
+`errors.As` work through them.
 
 ## Permission model
 
@@ -508,7 +596,8 @@ revocation.
 
 ```go
 provider := cert.NewDefaultProvider(kvStore, barrier,
-	cert.WithDefaultTTL(24*time.Hour))  // override the 1-year default
+	cert.WithTrustDomain("db.example.com"), // required: without it nothing is issued
+	cert.WithDefaultTTL(24*time.Hour))      // override the 1-year default
 ```
 
 Replacing the provider entirely:
@@ -525,6 +614,10 @@ go-xkms adds CRL generation, OCSP responder integration, HSM-backed CA key
 storage (TPM2, PKCS#11, cloud KMS), extended certificate profiles with custom
 extensions, and certificate transparency logging. **The `CertProvider`
 interface is the boundary — go-qrdb never depends on go-xkms directly.**
+
+An embedded node takes the replacement through `node.WithCertProvider`. The
+replacement must also implement `sdk.ClientCertSource`, or no node accepts the
+certificates it issues.
 
 ## Persistence
 
@@ -553,8 +646,8 @@ can be checked without loading the record. **Compatibility**: the key patterns i
   responsibility, since the key lives there;
   `pkg/cert/key_provider_test.go` proves the injected-provider path signs
   through the provider and never writes software key material at all.
-- **Error tests** per function, including `Unwrap()` behaviour on the three
-  wrapping error types.
+- **Error tests** per function, including `Unwrap()` behaviour on
+  `CertGenerateError`, `CertExportError` and `StoreError`.
 - **Revocation ENFORCEMENT is tested end to end**, through the production
   wiring: issue a certificate from a real provider, authenticate a request with
   it, revoke it, and assert the next request is refused and the handler is not
@@ -599,7 +692,8 @@ can be checked without loading the record. **Compatibility**: the key patterns i
   [../identity-rbac/engineering.md](../identity-rbac/engineering.md#test-strategy).
 - **The transport tests fail the double when the effect runs.** The provider
   used for the QUIC and MCP gate tests calls `t.Fatal` from
-  `IssueClientCert`/`RevokeCert`/`ListCerts`, so a handler that authorizes
+  `IssueClientCert`/`RevokeCert`/`ListCerts`, and the enrolment service double
+  from `SignCertificate`/`EnrollCertificate`, so a handler that authorizes
   AFTER acting fails rather than passing on the returned error.
 
 ## Known limitations
@@ -610,7 +704,8 @@ can be checked without loading the record. **Compatibility**: the key patterns i
 - **Reaping is driven by revocations, not by a timer.** A deployment that stops
   revoking keeps its last set of expired markers until the next revocation.
   There is no background sweeper by design (no timers in this package);
-  `ReapExpiredRevocations` is exported for an embedder that wants one.
+  `ReapExpiredRevocations` is exported for an embedder that wants one, and
+  reaps the system store only.
 - **`qrdb ca info` and `qrdb ca bundle` are aliases for `list`** — CA-only
   metadata (DN, fingerprint, validity) and a standalone CA+chain bundle export
   are **not exposed through the SDK**. The CLI documents this in its own

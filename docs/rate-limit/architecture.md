@@ -1,6 +1,6 @@
 # Rate Limiting — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A single request-throttling engine, enforced at the one place every
@@ -88,10 +88,15 @@ admit more than a `Policy` says and never less.
   shape that duplicates policy: each
   transport's adapter would need its own declaration of the same policy,
   and nothing would stop the two from drifting.
-- **Policy keyed by route, gRPC method, or MCP tool name.** Rejected — see
-  above: several such names already resolve to one permission, so keying at
-  that finer grain reintroduces the "declare it again for the next
-  transport" problem this package exists to remove.
+- **Policy keyed by route, gRPC method, or MCP tool name as the main
+  mechanism.** Rejected — see above: several such names already resolve to
+  one permission, so keying at that finer grain reintroduces the "declare it
+  again for the next transport" problem this package exists to remove. The
+  `Registry` does carry an optional per-method rule (`RegisterMethod`),
+  charged in a bucket of its own in addition to the permission's, but only the
+  REST, gRPC and Unix-socket listeners enforce it. The node refuses to start on
+  one while the QUIC or MCP listener is enabled
+  ([engineering.md](engineering.md#known-gaps)).
 - **Default-deny for an unregistered permission.** Rejected. Authorization
   denies an ungranted permission because an ungranted permission must never
   be reachable at all; a permission with no declared `Policy` is simply
@@ -149,7 +154,7 @@ bucket keyed by **client address**, configured once per node as
   the zone is written as the interface index, so a link named `eth0` or `2`
   is one bucket and `fe80::1` on two links is two; a zone name this host has
   no interface of is kept as written. A client a trusted proxy forwards for
-  is keyed without a zone (#2669). A Unix-socket peer has no IP
+  is keyed without a zone. A Unix-socket peer has no IP
   address and is keyed by the socket, so every local caller shares one
   bucket, separate from every network address's. That is the design, not a
   missing key: a Unix socket carries no client address to tell its callers
@@ -277,8 +282,8 @@ each new connection.
   way granting a permission to a role is a decision RBAC never makes for an
   embedder.
 - **No dynamic policy reload.** A `Registry` is built once, at process
-  wiring time, and is read-only afterward; changing a `Policy` requires a
-  restart. Unlike ABAC policies, rate-limit policies have no live-reload
+  wiring time. A declared `Policy` cannot be replaced or removed, so changing
+  one requires a restart. Unlike ABAC policies, rate-limit policies have no live-reload
   path.
 - **No per-tenant or per-role policy tiers.** A `Policy` is declared per
   permission, not per tenant or per role holding that permission. A caller

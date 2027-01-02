@@ -1,6 +1,6 @@
 # QRDB etcd API vs etcd Performance Benchmarks
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-10-13
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-27
 > How to run the etcd comparison benchmark.
 
 Apples-to-apples comparison of QRDB's etcd v3 compatibility layer against a
@@ -12,7 +12,7 @@ library over gRPC with mTLS:
 | Payload Size | 128 bytes |
 | Concurrency | 8 goroutines |
 | TLS | mTLS (ECDSA P-256, TLS 1.3) |
-| Seed Pool | 10,000 keys |
+| Seed Pool | 1,000 keys (GET and DELETE) |
 | etcd Version | v3.5.17 |
 | QRDB Backend | PebbleDB (MVCC) |
 
@@ -21,10 +21,13 @@ Each benchmark is run across the following scenarios:
 - **PUT** -- Sequential / Concurrent/8
 - **GET** -- Sequential / Concurrent/8
 - **DELETE** -- Sequential / Concurrent/8
-- **TXN** -- Sequential (compare-and-swap)
+- **TXN** -- Sequential (a PUT conditional on another key existing)
 - **Watch Latency** -- put-to-event delivery
 
 ## Running
+
+Every target builds and runs the benchmark in Docker, so the `docker` CLI must
+be on `PATH`.
 
 ```bash
 # Full comparison (QRDB etcd API vs real etcd)
@@ -49,13 +52,13 @@ go run . --benchtime=5s etcd-compare
 
 ## Architecture Notes
 
-**QRDB mode** -- the benchmark binary starts QRDB internally, creates a
-database with the etcd protocol enabled, and connects to it via gRPC. No
-external process is required.
+**QRDB mode** -- the benchmark binary starts a `qrdb` server process in its own
+container, creates a database, enables the etcd protocol on it, and connects to
+it via gRPC. Nothing has to be started beforehand.
 
-**External mode** -- the benchmark binary connects to a pre-started etcd
-server (via docker-compose). The etcd container must be running before
-invoking the target.
+**External mode** -- the benchmark binary connects to an etcd server in a
+separate container. The target starts that container with Docker Compose before
+the run and removes it afterwards.
 
 Both modes use the same `go.etcd.io/etcd/client/v3` library so the client
 path is identical. Results are emitted as `perfresult` JSON and aggregated
