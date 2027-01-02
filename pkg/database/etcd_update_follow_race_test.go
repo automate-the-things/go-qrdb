@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -299,19 +300,20 @@ func TestFollowCatalogRecord_FencesADroppingRecordNotReadAgain(t *testing.T) {
 	}
 }
 
-// heldUpdateCatalog holds its first Update back until release is closed;
-// writing is closed when that Update arrives.
+// heldUpdateCatalog holds its first Update back until release is closed, and
+// no other; writing is closed when that Update arrives. updates counts the
+// Updates that have arrived.
 type heldUpdateCatalog struct {
 	Catalog
-	once             sync.Once
+	updates          atomic.Int32
 	writing, release chan struct{}
 }
 
 func (c *heldUpdateCatalog) Update(ctx context.Context, tenantID, name, incarnation string, mutate func(*DatabaseMeta) error) error {
-	c.once.Do(func() {
+	if c.updates.Add(1) == 1 {
 		close(c.writing)
 		<-c.release
-	})
+	}
 	return c.Catalog.Update(ctx, tenantID, name, incarnation, mutate)
 }
 
@@ -354,6 +356,9 @@ func TestFollowCatalogRecord_ReturnsWhileAnEtcdUpdateIsWritten(t *testing.T) {
 		t.Errorf("the second update ended (%v) before the first was written", err)
 		moved <- err
 	case <-time.After(200 * time.Millisecond):
+	}
+	if n := cat.updates.Load(); n != 1 {
+		t.Errorf("%d updates reached the catalog before the first was written, want the first alone", n)
 	}
 	close(cat.release)
 	if err := <-disabled; err != nil {
