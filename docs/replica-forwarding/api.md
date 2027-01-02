@@ -1,6 +1,6 @@
 # Replica Forwarding — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Replica forwarding adds **no new routes, RPCs or tools**, and one QUIC method,
@@ -9,7 +9,7 @@ existing **database-scoped, unary** capability does when the request reaches a
 node that does not hold the database. Instead of refusing, the node
 forwards the request to a replica and returns that node's answer. That
 applies to KV, MVCC, batch, transactions, SQL, collections, time series,
-vectors and leases, on every network transport, and to the data-plane calls of
+vectors, verifiable logs and leases, on every network transport, and to the data-plane calls of
 a database-scoped embedded client.
 
 ## Per-transport form
@@ -47,7 +47,7 @@ the payload. An assertion bound to one request verifies for no other.
 | WebTransport `CONNECT` on the REST HTTP/3 listener | no: the node that receives it serves the session |
 | MCP `qrdb_watch` (a bounded request, not a stream) | yes |
 | Call on the shared system shard | no: each transport's own write forwarding to the system leader applies |
-| A leader-only call on a follower -- a membership change (`admin member add`, `add-observer`, `promote`, `remove`), a leadership transfer, a rebalance, a database scale, barrier encryption, a lease's remaining TTL, a system-shard write, or ceremony-initialize's admin-credential step -- on every transport: REST, gRPC, Unix, QUIC, MCP, embedded | yes, in one hop (REST: at most three, should the leader move), to the leader the refusal names, not through this feature's per-database path: REST's `tryForwardWrite`, gRPC's `forwardAdminWrite`, QUIC's `ForwardToLeader`, MCP's `forwardToLeader` each recognize `*service.NotLeaderError` and `*service.AdminCredentialNotLeaderError`. A membership change first waits, up to 10s, until the node knows a leader, so an election in progress ends in a refusal naming the leader rather than one naming none. The leader's answer is relayed, a refusal by its own interceptors included. A refusal naming no resolvable leader is the answer. On gRPC, Unix, QUIC and MCP, a call that never reached the leader also answers the refusal, and a call that was sent and lost its answer answers that failure, never `NOT_LEADER`, and is not sent again: the leader may have applied it. REST answers 502 for any forward that failed. REST's hop runs with `replica_forwarding.enabled` off too, under its own 25 s timeout |
+| A leader-only call on a follower -- a membership change (`admin member add`, `add-observer`, `promote`, `remove`), a leadership transfer, a rebalance, a database scale, barrier encryption, a lease's remaining TTL, a system-shard write, or ceremony-initialize's admin-credential step -- on every network transport: REST, gRPC, Unix, QUIC, MCP. An embedded client forwards three of them: a lease's remaining TTL, barrier encryption and ceremony-initialize's admin-credential step; it returns the refusal of the others | yes, in one hop (REST: at most three, should the leader move), to the leader the refusal names, not through this feature's per-database path: REST's `tryForwardWrite`, gRPC's `forwardAdminWrite`, QUIC's `ForwardToLeader`, MCP's `forwardToLeader` each recognize `*service.NotLeaderError` and `*service.AdminCredentialNotLeaderError`. A membership change first waits, up to 10s, until the node knows a leader, so an election in progress ends in a refusal naming the leader rather than one naming none. The leader's answer is relayed, a refusal by its own interceptors included. A refusal naming no resolvable leader is the answer. On gRPC, Unix, QUIC and MCP, a call that never reached the leader also answers the refusal, and a call that was sent and lost its answer answers that failure, never `NOT_LEADER`, and is not sent again: the leader may have applied it. REST answers 502 for any forward that failed. REST's hop runs with `replica_forwarding.enabled` off too, under its own 25 s timeout |
 | Call that arrived forwarded (carries an assertion) | no: hop limit 1 |
 
 ## Status mapping
@@ -154,7 +154,8 @@ leader it names. A tenant service ceremony is never forwarded.
 
 The calls an embedded client forwards are every unary method of the
 data-plane client interfaces (KV, guarded KV, MVCC, transactions, batch,
-staged imports, leases, locks, indexes, time series, vectors, collections). A stream --
+staged imports, leases, locks, indexes, time series, vectors, collections,
+verifiable logs). A stream --
 `Watch`, `WatchPrefix`, `ImportFile` -- is refused with the replica set.
 
 | Refusal | Error |
