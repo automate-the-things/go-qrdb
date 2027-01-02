@@ -119,6 +119,17 @@ type BackupOptions struct {
 
 	Metadata map[string]string
 	ShardIDs []uint64
+
+	// Tenants and Databases back up a selection of a standalone node instead
+	// of all of it. Tenants names tenants by ID, whose units are backed up;
+	// Databases names databases of those tenants, each of which every named
+	// tenant must hold, or of the node's own unit when Tenants is empty. A
+	// name the node does not hold is refused with *BackupUnitNotFoundError,
+	// and a database in a store of its own with *BackupDedicatedStoreError. A
+	// backup of a selection holds no audit trail, and a full restore refuses
+	// it. A raft node refuses both fields, as a standalone one does ShardIDs.
+	Tenants   []string
+	Databases []string
 }
 
 // BackupInfo contains metadata about a backup.
@@ -233,8 +244,11 @@ type backupManifestUnit struct {
 	TenantID string         `json:"tenant_id,omitempty"`
 	// Databases are the unit's databases at the capture's cut.
 	Databases []string `json:"databases,omitempty"`
-	Artifact  uint64   `json:"artifact"`
-	Digest    string   `json:"digest"` // hex-encoded SHA-256 of the stored (ciphertext) bytes
+	// SharedStore is BackupUnit.SharedStore: a restore gives the tenant the
+	// same place for its databases.
+	SharedStore bool   `json:"shared_store,omitempty"`
+	Artifact    uint64 `json:"artifact"`
+	Digest      string `json:"digest"` // hex-encoded SHA-256 of the stored (ciphertext) bytes
 	// WrappedDEK is the wrapped data key a tenant's unit is sealed under.
 	// It is empty for the system and audit units, which are sealed under
 	// the backup's own key.
@@ -246,11 +260,40 @@ type backupManifestUnit struct {
 // shard-payload layers, matching envelopeFormatVersion's own doc comment.
 const manifestAlgorithm = "aes-256-gcm"
 
+// RestorePart names the part of a standalone backup a restore imports.
+type RestorePart int
+
+const (
+	// RestorePartAll is the audit trail and every unit.
+	RestorePartAll RestorePart = iota
+	// RestorePartAudit is the audit trail only.
+	RestorePartAudit
+	// RestorePartSystem is the system unit only.
+	RestorePartSystem
+	// RestorePartTenants is every tenant's unit, and nothing else.
+	RestorePartTenants
+)
+
 // RestoreOptions contains parameters for restoring a backup.
 type RestoreOptions struct {
 	BackupID      string
 	TargetShards  []uint64
 	ValidateFirst bool
+
+	// Part limits a standalone node's restore to one part of the backup, for
+	// a boot that can write each part only at its own point: the audit trail
+	// before it is opened, the system unit once the node is unsealed, the
+	// tenants once their stores exist. The zero value restores everything. A
+	// raft node refuses any other value.
+	Part RestorePart
+
+	// Tenants and Databases restore a selection of a standalone backup, by
+	// the names BackupOptions takes, and nothing beside it: not the audit
+	// trail. Only what is selected has to be empty on the node. A name the
+	// backup does not hold is refused with *BackupUnitNotFoundError. A raft
+	// node refuses both fields.
+	Tenants   []string
+	Databases []string
 
 	// DecryptionKeyRef overrides the key reference stored in the backup's
 	// own envelope (BackupEnvelope.KeyRef) -- useful when restoring on a
@@ -1093,6 +1136,18 @@ func (s *BackupService) prepareEnvelope(ctx context.Context, opts BackupOptions)
 	}, nil
 }
 
+// refuseRaftSelection refuses a selection of standalone units on a raft node,
+// which would otherwise back up or restore more than was asked for.
+func refuseRaftSelection(tenants, databases []string) error {
+	switch {
+	case len(tenants) > 0:
+		return &BackupAddressingModeError{Field: "tenants", Mode: BackupRunModeRaft}
+	case len(databases) > 0:
+		return &BackupAddressingModeError{Field: "databases", Mode: BackupRunModeRaft}
+	}
+	return nil
+}
+
 // CreateBackup creates a new backup by iterating shard snapshots.
 func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (result *BackupInfo, resultErr error) {
 	if opts.Destination == "" {
@@ -1109,6 +1164,9 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 
 	if s.units != nil {
 		return s.createStandaloneBackup(ctx, opts, compression)
+	}
+	if err := refuseRaftSelection(opts.Tenants, opts.Databases); err != nil {
+		return nil, err
 	}
 
 	// A caller that names neither an encryption choice nor a key gets
@@ -1589,8 +1647,13 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 		return nil, &BackupEmptyIDError{}
 	}
 	if s.units != nil {
-		// What follows imports shards, which a standalone node has none of.
-		return nil, &BackupUnsupportedError{Op: "restore"}
+		return s.restoreStandaloneBackup(ctx, opts)
+	}
+	if opts.Part != RestorePartAll {
+		return nil, &BackupAddressingModeError{Field: "part", Mode: BackupRunModeRaft}
+	}
+	if err := refuseRaftSelection(opts.Tenants, opts.Databases); err != nil {
+		return nil, err
 	}
 
 	entry, err := s.loadEntry(ctx, opts.BackupID)

@@ -911,6 +911,7 @@ var embeddingRules = []rule{
 // backupRules are the backup and online-restore conditions.
 var backupRules = []rule{
 	as(&service.BackupNotFoundError{}, NotFound),
+	as(&service.BackupUnitNotFoundError{}, NotFound),
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.
 	as(&service.ShardSnapshotTimeoutError{}, Unavailable),
@@ -962,6 +963,10 @@ var backupRules = []rule{
 	as(&service.BackupChecksumMismatchError{}, FailedPrecondition),
 	as(&service.OnlineRestoreSystemShardError{}, FailedPrecondition),
 	as(&service.OnlineRestoreReplicatedShardError{}, FailedPrecondition),
+	// A standalone restore onto a unit that already holds records (#1777).
+	as(&service.RestoreTargetNotEmptyError{}, FailedPrecondition),
+	as(&service.BackupNotWholeNodeError{}, FailedPrecondition),
+	as(&service.BackupDedicatedStoreError{}, FailedPrecondition),
 	as(&service.BackupUnsupportedError{}, Unimplemented),
 	as(&service.OnlineRestoreUnsupportedError{}, Unimplemented),
 	// The built-in "software" provider was resolved with no key directory

@@ -147,7 +147,8 @@ func (e *BackupRunModeMismatchError) Error() string {
 }
 
 // BackupAddressingModeError is returned when a request selects what to back
-// up in the terms of the other run mode: shard IDs on a standalone node.
+// up in the terms of the other run mode: shard IDs on a standalone node,
+// tenants or databases on a raft node.
 type BackupAddressingModeError struct {
 	Field string
 	Mode  BackupRunMode
@@ -367,4 +368,54 @@ type BackupPlaintextRestoreNotAllowedError struct {
 // Error returns a human-readable description.
 func (e *BackupPlaintextRestoreNotAllowedError) Error() string {
 	return "service: backup " + e.BackupID + " is stored as plaintext; restoring it requires an explicit opt-in (AllowPlaintext)"
+}
+
+// BackupNotWholeNodeError is returned when a restore of a standalone node
+// names a backup that does not hold every unit of the node it was taken on.
+type BackupNotWholeNodeError struct {
+	BackupID string
+}
+
+// Error returns a human-readable description.
+func (e *BackupNotWholeNodeError) Error() string {
+	return "service: backup " + e.BackupID + " does not hold every unit of its node; a full restore needs a whole-node backup"
+}
+
+// BackupUnitNotFoundError is returned when a request names a tenant or a
+// database that the node, or the backup to restore from, does not hold. Unit
+// is the unit's name, "system" or "tenant/<id>", with "/<database>" behind it
+// for a database.
+type BackupUnitNotFoundError struct {
+	Unit string
+}
+
+// Error returns a human-readable description.
+func (e *BackupUnitNotFoundError) Error() string {
+	return "service: backup unit " + e.Unit + " not found"
+}
+
+// BackupDedicatedStoreError is returned when a standalone backup or restore
+// covers a database in a dedicated local store of its own, which no standalone
+// backup carries: the backup would lack the database's records.
+type BackupDedicatedStoreError struct {
+	Unit     string
+	Database string
+}
+
+// Error returns a human-readable description.
+func (e *BackupDedicatedStoreError) Error() string {
+	return "service: unit " + e.Unit + ": database " + strconv.Quote(e.Database) +
+		" is served from a dedicated local store, which standalone backups do not carry"
+}
+
+// RestoreTargetNotEmptyError is returned when a standalone restore's target
+// unit already holds a record, or is a tenant whose databases sit in the
+// other kind of store: a restore targets a fresh unit only.
+type RestoreTargetNotEmptyError struct {
+	Unit string
+}
+
+// Error returns a human-readable description naming the unit.
+func (e *RestoreTargetNotEmptyError) Error() string {
+	return "service: restore target " + e.Unit + " is not empty"
 }
