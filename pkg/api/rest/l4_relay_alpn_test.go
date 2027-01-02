@@ -115,6 +115,12 @@ func takeL4Tunnels(t *testing.T, relay *l4relay.Server, handle func(conn net.Con
 	return relay
 }
 
+// dialL4Tunnel opens a tunnel to srv as the node peer is the configuration of.
+func dialL4Tunnel(t *testing.T, srv *Server, peer *tls.Config, h l4relay.Header) (net.Conn, error) {
+	t.Helper()
+	return l4RelayOf(t, peer.RootCAs).Dial(t.Context(), srv.Addr(), peer, h)
+}
+
 func echoL4Tunnel(conn net.Conn) { _, _ = io.Copy(conn, conn) }
 
 func l4RelayHeader() l4relay.Header {
@@ -137,7 +143,7 @@ func TestServer_L4RelayProtocolReachesTheTunnel(t *testing.T) {
 	}))
 
 	want := l4RelayHeader()
-	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, want)
+	conn, err := dialL4Tunnel(t, srv, peer, want)
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(20*time.Second)))
@@ -180,7 +186,7 @@ func TestServer_L4RelayTunnelOutlivesItsAdmission(t *testing.T) {
 
 	listener, peer, pool := l4RelayTLS(t)
 	srv := startL4RelayServer(t, listener, takeL4Tunnels(t, l4RelayOf(t, pool), echoL4Tunnel))
-	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	conn, err := dialL4Tunnel(t, srv, peer, l4RelayHeader())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	requireL4TunnelEchoes(t, conn, "before")
@@ -197,7 +203,7 @@ func TestServer_L4RelayPeerThatIsNoNodeRefused(t *testing.T) {
 	srv := startL4RelayServer(t, listener, takeL4Tunnels(t, l4RelayOf(t, pool), func(net.Conn) {
 		t.Error("a refused peer reached the listener")
 	}))
-	// Dial opens no tunnel without a node's certificate: this peer writes the
+	// This peer does not check the serving node as Dial does: it writes the
 	// header itself.
 	peer.Certificates = nil
 	peer.NextProtos = l4relay.Protocols
@@ -251,7 +257,7 @@ func TestServer_L4RelayPeerWithoutStandingRefused(t *testing.T) {
 	thumbprint := user.ComputeSPKIThumbprint(peer.Certificates[0].Leaf)
 
 	reg.SetStanding(thumbprint, &peerstanding.Refusal{Reason: peerstanding.ReasonStateRejected})
-	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	conn, err := dialL4Tunnel(t, srv, peer, l4RelayHeader())
 	if err == nil {
 		defer func() { _ = conn.Close() }()
 		_, err = conn.Write([]byte("ping"))
@@ -260,7 +266,7 @@ func TestServer_L4RelayPeerWithoutStandingRefused(t *testing.T) {
 	assert.Empty(t, handled, "a peer without standing reached the listener")
 
 	reg.SetStanding(thumbprint, nil)
-	conn, err = l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	conn, err = dialL4Tunnel(t, srv, peer, l4RelayHeader())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	requireL4TunnelEchoes(t, conn, "ping")
@@ -272,7 +278,7 @@ func TestServer_L4RelayTunnelClosedWithItsPeer(t *testing.T) {
 	listener, peer, pool := l4RelayTLS(t)
 	reg := peerstanding.NewRegistry()
 	srv := startL4RelayServer(t, listener, takeL4Tunnels(t, l4RelayOf(t, pool), echoL4Tunnel), WithPeerStanding(reg))
-	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	conn, err := dialL4Tunnel(t, srv, peer, l4RelayHeader())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	requireL4TunnelEchoes(t, conn, "ping")
@@ -287,7 +293,7 @@ func TestServer_L4RelayTunnelClosedWithItsPeer(t *testing.T) {
 func TestServer_L4RelayProtocolNotOfferedWithoutARelay(t *testing.T) {
 	listener, peer, _ := l4RelayTLS(t)
 	srv := startL4RelayServer(t, listener, nil)
-	_, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	_, err := dialL4Tunnel(t, srv, peer, l4RelayHeader())
 	require.ErrorContains(t, err, "no application protocol")
 	assert.NotContains(t, srv.clusterProtocols(), l4relay.ProtocolV1)
 }

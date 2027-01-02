@@ -276,7 +276,7 @@ func TestTunnel_HeaderRoundTrip(t *testing.T) {
 
 			cfg := ca.dialConfig(ca.node(t))
 			cfg.NextProtos = []string{"h2"}
-			conn, err := Dial(t.Context(), addr, cfg, want)
+			conn, err := srv.Dial(t.Context(), addr, cfg, want)
 			require.NoError(t, err)
 			_, err = conn.Write([]byte("client hello"))
 			require.NoError(t, err)
@@ -417,12 +417,9 @@ func TestTunnel_DialSendsNothingToAPeerThatIsNotANode(t *testing.T) {
 				assert.ErrorIs(t, err, spiffe.ErrTrustDomainMismatch)
 			},
 		},
-		"node of another trust domain, own certificate from the callback": {
+		"node of another trust domain, which the own certificate names too": {
 			serving: ca.issue(t, "spiffe://other.test/node/node-1", both...),
-			cfg: &tls.Config{
-				RootCAs: ca.pool(), MinVersion: tls.VersionTLS13,
-				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &node, nil },
-			},
+			cfg:     ca.dialConfig(ca.issue(t, "spiffe://other.test/node/node-2", both...)),
 			check: func(t *testing.T, err error) {
 				refusedPeer(t, err)
 				assert.ErrorIs(t, err, spiffe.ErrTrustDomainMismatch)
@@ -440,26 +437,26 @@ func TestTunnel_DialSendsNothingToAPeerThatIsNotANode(t *testing.T) {
 				assert.ErrorAs(t, err, &unknown)
 			},
 		},
-		"no cluster CA to check against": {
-			serving: node,
+		"node of another CA, which the configuration trusts": {
+			serving: otherCA.node(t),
+			cfg:     otherCA.dialConfig(node),
+			check: func(t *testing.T, err error) {
+				var unknown x509.UnknownAuthorityError
+				assert.ErrorAs(t, err, &unknown)
+			},
+		},
+		"certificate not for server authentication, which the handshake did not check": {
+			serving: ca.issue(t, testNodeURI, x509.ExtKeyUsageClientAuth),
 			cfg: &tls.Config{
 				Certificates: []tls.Certificate{node}, MinVersion: tls.VersionTLS13,
 				InsecureSkipVerify: true,
 			},
 			check: func(t *testing.T, err error) {
 				refusedPeer(t, err)
-				assert.ErrorIs(t, err, errNoClusterCA)
+				var invalid x509.CertificateInvalidError
+				require.ErrorAs(t, err, &invalid)
+				assert.Equal(t, x509.IncompatibleUsage, invalid.Reason)
 			},
-		},
-		"no certificate of its own": {
-			serving: node,
-			cfg:     ca.dialConfig(),
-			check:   func(t *testing.T, err error) { assert.ErrorIs(t, err, errNoOwnCert) },
-		},
-		"own certificate names no node": {
-			serving: node,
-			cfg:     ca.dialConfig(ca.issue(t, "", both...)),
-			check:   func(t *testing.T, err error) { assert.ErrorIs(t, err, spiffe.ErrNoNodeSPIFFEID) },
 		},
 	}
 	for name, tc := range tests {
@@ -467,7 +464,7 @@ func TestTunnel_DialSendsNothingToAPeerThatIsNotANode(t *testing.T) {
 			serverCfg := ca.serverConfig(t, Protocols...)
 			serverCfg.Certificates = []tls.Certificate{tc.serving}
 			addr, received := readOne(t, serverCfg)
-			conn, err := Dial(t.Context(), addr, tc.cfg, testHeader())
+			conn, err := ca.server(t).Dial(t.Context(), addr, tc.cfg, testHeader())
 			if err == nil {
 				_ = conn.Close()
 			}
@@ -484,21 +481,22 @@ func TestTunnel_DialSendsNothingToAPeerThatIsNotANode(t *testing.T) {
 }
 
 // TestTunnel_DialWithCallbackCertificateAndSessionCache pins that a
-// configuration that gives its certificate by callback and keeps TLS sessions
-// opens every tunnel, the later ones too.
+// configuration that gives its certificate by callback, keeps TLS sessions and
+// names no roots, the cluster CA being the server's to know, opens every
+// tunnel, the later ones too.
 func TestTunnel_DialWithCallbackCertificateAndSessionCache(t *testing.T) {
 	ca := newTestCA(t)
 	node := ca.node(t)
 	serverCfg := ca.serverConfig(t, Protocols...)
 	cfg := &tls.Config{
-		RootCAs: ca.pool(), MinVersion: tls.VersionTLS13,
+		MinVersion:           tls.VersionTLS13,
 		ClientSessionCache:   tls.NewLRUClientSessionCache(1),
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &node, nil },
 	}
 	srv := takeTunnels(t, ca.server(t), func(conn *relayedConn) { _, _ = conn.Write([]byte("x")) })
 	for range 2 {
 		addr, served := serveOne(t, t.Context(), serverCfg, srv)
-		conn, err := Dial(t.Context(), addr, cfg, testHeader())
+		conn, err := srv.Dial(t.Context(), addr, cfg, testHeader())
 		require.NoError(t, err)
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(testWait)))
 		// Reading the answer also takes in the session ticket sent before it.
@@ -521,7 +519,7 @@ func TestTunnel_NodeCertificateFromAnIntermediate(t *testing.T) {
 		serverCfg.Certificates = []tls.Certificate{issuing.nodeWithChain(t, issuing)}
 		srv := takeTunnels(t, root.server(t), func(conn *relayedConn) { _, _ = conn.Write([]byte("x")) })
 		addr, served := serveOne(t, t.Context(), serverCfg, srv)
-		conn, err := Dial(t.Context(), addr, root.dialConfig(issuing.nodeWithChain(t, issuing)), testHeader())
+		conn, err := root.server(t).Dial(t.Context(), addr, root.dialConfig(issuing.nodeWithChain(t, issuing)), testHeader())
 		require.NoError(t, err)
 		defer func() { _ = conn.Close() }()
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(testWait)))
@@ -532,7 +530,7 @@ func TestTunnel_NodeCertificateFromAnIntermediate(t *testing.T) {
 
 	t.Run("foreign chain refused", func(t *testing.T) {
 		addr, served := serveOne(t, t.Context(), root.serverConfig(t, Protocols...), takeNoTunnel(t, root.server(t)))
-		conn, err := Dial(t.Context(), addr,
+		conn, err := root.server(t).Dial(t.Context(), addr,
 			root.dialConfig(foreignIssuing.nodeWithChain(t, foreignIssuing, foreign)), testHeader())
 		if err == nil {
 			defer func() { _ = conn.Close() }()
@@ -574,9 +572,14 @@ func TestNewServer_EachMissingPartRefused(t *testing.T) {
 }
 
 // TestServer_NotMadeByNewServerRefusesEveryPeer pins that a Server with no
-// parts opens no tunnel for a node of the cluster, and that it reads nothing.
+// parts opens no tunnel with a node of the cluster at either end: it reads
+// nothing, and does not so much as connect.
 func TestServer_NotMadeByNewServerRefusesEveryPeer(t *testing.T) {
-	relaying, serving, sent := relayOverPipe(t, newTestCA(t))
+	ca := newTestCA(t)
+	_, err := (&Server{}).Dial(t.Context(), "127.0.0.1:1", ca.dialConfig(ca.node(t)), testHeader())
+	require.ErrorIs(t, err, errNotMade)
+
+	relaying, serving, sent := relayOverPipe(t, ca)
 	require.ErrorIs(t, takeNoTunnel(t, &Server{}).ServeConn(t.Context(), serving), errNotMade)
 	require.Error(t, waitServed(t, sent), "the peer's bytes were read")
 	assert.False(t, relaying.ConnectionState().HandshakeComplete)
@@ -596,6 +599,34 @@ func refusedServing(t *testing.T, checker checkerFunc) error {
 	return err
 }
 
+// refusedOpening opens a tunnel to a node of the cluster from one that asks
+// checker, over an in-memory connection. It fails the test unless the serving
+// node is refused and sent nothing, and returns the refusal.
+func refusedOpening(t *testing.T, checker checkerFunc) error {
+	t.Helper()
+	ca := newTestCA(t)
+	near, far := net.Pipe()
+	serverCfg := ca.serverConfig(t, Protocols...)
+	serverCfg.SessionTicketsDisabled = true
+	received := make(chan []byte, 1)
+	go func() {
+		got, _ := io.ReadAll(tls.Server(far, serverCfg))
+		received <- got
+	}()
+	clientCfg := ca.dialConfig(ca.node(t))
+	clientCfg.NextProtos = Protocols
+	clientCfg.ServerName = "localhost"
+	conn := tls.Client(near, clientCfg)
+	require.NoError(t, conn.HandshakeContext(t.Context()))
+
+	err := ca.serverAsking(t, checker).open(t.Context(), conn, []byte("header"))
+	require.NoError(t, near.Close())
+	assert.Empty(t, <-received, "the refused node was sent something")
+	var refused *peerError
+	require.ErrorAs(t, err, &refused)
+	return err
+}
+
 // TestTunnel_RevokedPeerRefusedAtBothEnds pins that no header passes between
 // two nodes when the certificate of either is revoked.
 func TestTunnel_RevokedPeerRefusedAtBothEnds(t *testing.T) {
@@ -603,6 +634,20 @@ func TestTunnel_RevokedPeerRefusedAtBothEnds(t *testing.T) {
 
 	t.Run("the serving node reads no header", func(t *testing.T) {
 		require.ErrorIs(t, refusedServing(t, revoked), auth.ErrCertificateRevoked)
+	})
+	t.Run("the relaying node sends none", func(t *testing.T) {
+		ca := newTestCA(t)
+		addr, received := readOne(t, ca.serverConfig(t, Protocols...))
+		_, err := ca.serverAsking(t, revoked).Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+		var refused *peerError
+		require.ErrorAs(t, err, &refused)
+		require.ErrorIs(t, err, auth.ErrCertificateRevoked)
+		select {
+		case got := <-received:
+			assert.Empty(t, got, "the revoked node was sent something")
+		case <-time.After(testWait):
+			t.Fatal("the refused connection was not closed")
+		}
 	})
 }
 
@@ -634,16 +679,36 @@ func TestTunnel_RevocationUnknownRefused(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Run("serving", func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					err := refusedServing(t, tc.checker)
-					require.ErrorIs(t, err, tc.want)
-					var unknown *auth.RevocationCheckError
-					require.ErrorAs(t, err, &unknown)
+			for end, refusal := range map[string]func(*testing.T, checkerFunc) error{
+				"serving": refusedServing, "relaying": refusedOpening,
+			} {
+				t.Run(end, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						err := refusal(t, tc.checker)
+						require.ErrorIs(t, err, tc.want)
+						var unknown *auth.RevocationCheckError
+						require.ErrorAs(t, err, &unknown)
+					})
 				})
-			})
+			}
 		})
 	}
+}
+
+// TestTunnel_DialEndsWithContextDuringRevocationLookup pins that a caller that
+// gives up is not held by the lookup.
+func TestTunnel_DialEndsWithContextDuringRevocationLookup(t *testing.T) {
+	ca := newTestCA(t)
+	addr, received := readOne(t, ca.serverConfig(t, Protocols...))
+	ctx, cancel := context.WithCancel(t.Context())
+	srv := ca.serverAsking(t, func(ctx context.Context, _ *x509.Certificate) (bool, error) {
+		cancel()
+		<-ctx.Done()
+		return false, nil
+	})
+	_, err := srv.Dial(ctx, addr, ca.dialConfig(ca.node(t)), testHeader())
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, <-received)
 }
 
 // TestTunnel_UnknownWireVersionRefused pins that peers without a common wire
@@ -663,14 +728,14 @@ func TestTunnel_UnknownWireVersionRefused(t *testing.T) {
 
 	t.Run("the relaying node's handshake fails at a node of a later version", func(t *testing.T) {
 		addr, served := serveOne(t, t.Context(), ca.serverConfig(t, "qrdb-l4relay/2"), srv)
-		_, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+		_, err := ca.server(t).Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
 		require.ErrorContains(t, err, "no application protocol")
 		require.Error(t, waitServed(t, served))
 	})
 
 	t.Run("no protocol negotiated at all", func(t *testing.T) {
 		addr, served := serveOne(t, t.Context(), ca.serverConfig(t), srv)
-		_, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+		_, err := ca.server(t).Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
 		var version *wireVersionError
 		require.ErrorAs(t, err, &version)
 		require.ErrorAs(t, waitServed(t, served), &version)
@@ -737,7 +802,7 @@ func TestTunnel_SplicesBothWaysAndHalfCloses(t *testing.T) {
 		_, writeErr = conn.Write(answer)
 	})
 	addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
-	tunnel, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+	tunnel, err := ca.server(t).Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
 	require.NoError(t, err)
 
 	client, accepted := tcpPair(t)
@@ -870,10 +935,10 @@ func TestTunnel_DialRefusesWhatItCannotSend(t *testing.T) {
 	} {
 		h := testHeader()
 		change(&h)
-		_, err := Dial(t.Context(), "127.0.0.1:1", ca.dialConfig(), h)
+		_, err := ca.server(t).Dial(t.Context(), "127.0.0.1:1", ca.dialConfig(), h)
 		require.ErrorContains(t, err, reason)
 	}
-	_, err := Dial(t.Context(), "127.0.0.1:1", nil, testHeader())
+	_, err := ca.server(t).Dial(t.Context(), "127.0.0.1:1", nil, testHeader())
 	require.ErrorIs(t, err, errNoTLSConfig)
 }
 
@@ -903,7 +968,7 @@ func TestTunnel_ServeConnEndsWithContext(t *testing.T) {
 		_, _ = io.Copy(io.Discard, conn)
 	})
 	addr, served := serveOne(t, ctx, ca.serverConfig(t, Protocols...), srv)
-	conn, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+	conn, err := ca.server(t).Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	select {

@@ -56,7 +56,7 @@ func TestTunnel_TargetNobodyTookRefused(t *testing.T) {
 	addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
 	other := testHeader()
 	other.Target = "pgsql"
-	conn, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), other)
+	conn, err := ca.server(t).Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), other)
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 
@@ -79,7 +79,7 @@ func TestRelayed_ConnReportsClientAddress(t *testing.T) {
 	assert.Equal(t, "grpc", relayed.Addr().String())
 
 	addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
-	tunnel, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
+	tunnel, err := ca.server(t).Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
 	require.NoError(t, err)
 	defer func() { _ = tunnel.Close() }()
 	conn := acceptOne(t, relayed)
