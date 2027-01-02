@@ -42,7 +42,7 @@ type slowGateHost struct {
 
 var _ configBoundAdmitter = (*slowGateHost)(nil)
 
-func (h *slowGateHost) AdmitReplicaAt(uint64, string) (featuregate.ConfigBinding, error) {
+func (h *slowGateHost) AdmitReplicaAt(context.Context, uint64, string) (featuregate.ConfigBinding, error) {
 	h.admitted++
 	return featuregate.ConfigBinding{ConfigChangeID: 1, Required: true}, nil
 }

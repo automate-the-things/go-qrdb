@@ -573,7 +573,7 @@ func TestRelationalWriter_Truncate_TableServiceError(t *testing.T) {
 // txContext returns a context whose session is a QRDBSession with autocommit
 // ignored, so StartTransaction opens an explicit transaction on it.
 func txContext() *sqle.Context {
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	ctx.SetIgnoreAutoCommit(true)
 	return ctx
