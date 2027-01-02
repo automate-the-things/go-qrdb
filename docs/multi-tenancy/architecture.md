@@ -1019,7 +1019,9 @@ What the **tenant registry entry** holds:
 - the tenant's own isolation policy;
 - lifecycle state;
 - serving set (home group id and members);
-- plan (quotas and entitlements);
+- plan (its id, quotas and entitlements, with the values of the layers above,
+  and a plan the tenant has asked for that waits for an answer: its limits and
+  the time, no user's name; row `tenant-plans`);
 - platform usage counters (databases, Raft groups, replicas, storage bytes,
   backups);
 - the tenant's trusted domains: each a normalized name, the tenant id and
@@ -1396,7 +1398,9 @@ client --TLS ClientHello (SNI acme.<tenant-sni-suffix>)--> node X  (not serving 
   from the entries it holds; a name no tenant holds and a suspended entry are
   refused.
 
-  The SDK and CLI set the SNI from the tenant they are configured for.
+  The SDK and CLI send the host they dial, or the full name given with
+  `transport.WithTLSServerName` or `--tls-server-name`. They do not build the
+  name from a tenant id: a client does not know the suffix.
 - **The serving node binds the SNI to the certificate.** A client whose
   certificate names a different tenant from its SNI is refused. Otherwise a client could steer a relay to
   the wrong tenant's serving set.
@@ -1837,7 +1841,8 @@ Standing rules that also apply:
   decision 231 (a)).
 - **Changes ship behind the cluster feature gate** (`pkg/cluster/featuregate`).
 
-Open question: SNI as the passthrough routing input.
+The routing input of the layer-4 passthrough is the SNI (SPEC row
+`tenant-l4-passthrough`, company ruling 2083).
 
 ## Component boundaries
 
@@ -1879,7 +1884,12 @@ Open question: SNI as the passthrough routing input.
   (`pkg/permission/tenant_provisioning_scope.go`): only a `system`-tenant
   identity can exercise them, so a tenant's Admin cannot mint tenants or raise
   its own limits. `tenants:update` stays self-scoped and covers only the
-  display name, description and metadata.
+  display name, description and metadata. Row `tenant-plans` (planned) adds
+  the catalogue: the operator defines plans, assigns them
+  (`tenants:set_plan`, cross-scope) and publishes the bounds of a custom plan.
+  A tenant's Admin asks for a plan (`tenants:request_plan`) and gets one
+  above the bounds only by the platform operator's approval, under
+  `tenants:set_plan`; a payment lifts the hold of a paid plan and no other.
 - **The tenant a request names is authorized, not only the caller's.** Every
   network transport's entry check authorizes the route's permission against
   the caller's own tenant; the handler then re-decides against the tenant the

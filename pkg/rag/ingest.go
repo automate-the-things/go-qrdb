@@ -19,7 +19,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"hash/fnv"
 	"maps"
 	"slices"
 	"strconv"
@@ -27,18 +26,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 )
-
-// chunkVectorID produces a stable uint64 vector ID from namespace, docID,
-// and chunk index using FNV-64a hashing.
-func chunkVectorID(namespace, docID string, chunkIdx int) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(namespace))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(docID))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(strconv.Itoa(chunkIdx)))
-	return h.Sum64()
-}
 
 // Ingestor implements the document ingestion pipeline: chunk → embed → store.
 type Ingestor struct {
@@ -139,7 +126,7 @@ func (ing *Ingestor) findLeftovers(ctx context.Context, namespace, docID string,
 func (ing *Ingestor) remove(ctx context.Context, namespace, docID string, old leftovers) error {
 	for _, c := range old.chunks {
 		if c.vector {
-			if err := ing.vectorStore.DeleteVector(ctx, namespace, chunkVectorID(namespace, docID, c.number)); err != nil {
+			if err := ing.vectorStore.DeleteVector(ctx, namespace, ChunkVectorID(namespace, docID, c.number)); err != nil {
 				return &StoreError{Op: "remove chunk vector", Cause: err}
 			}
 		}
@@ -251,9 +238,8 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 	}
 
 	// Store each chunk's vector and text.
-	keys := ragkey.FromContext(ctx)
 	for i, c := range chunks {
-		vecID := chunkVectorID(req.Namespace, req.Document.ID, i)
+		vecID := ChunkVectorID(req.Namespace, req.Document.ID, i)
 
 		meta := make(map[string]interface{}, len(req.Document.Metadata)+len(c.Metadata)+3)
 		for k, v := range req.Document.Metadata {
@@ -279,7 +265,7 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 		}
 
 		// Persist chunk text in the KV store.
-		if err = ing.kvStore.Put(ctx, keys.Chunk(req.Namespace, req.Document.ID, i), []byte(c.Text)); err != nil {
+		if err = ing.kvStore.Put(ctx, ChunkKey(ctx, req.Namespace, req.Document.ID, i), []byte(c.Text)); err != nil {
 			return nil, &StoreError{Op: "store chunk text", Cause: err}
 		}
 	}
@@ -302,7 +288,7 @@ func (ing *Ingestor) Ingest(ctx context.Context, req *IngestRequest) (*IngestRes
 	if err != nil {
 		return nil, &StoreError{Op: "encode document record", Cause: err}
 	}
-	if err = ing.kvStore.Put(ctx, keys.Record(req.Namespace, req.Document.ID), docJSON); err != nil {
+	if err = ing.kvStore.Put(ctx, DocumentKey(ctx, req.Namespace, req.Document.ID), docJSON); err != nil {
 		return nil, &StoreError{Op: "store document record", Cause: err}
 	}
 

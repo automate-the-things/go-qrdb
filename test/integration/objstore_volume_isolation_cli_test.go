@@ -102,9 +102,8 @@ func connFlag(t *testing.T, conn []string, flag string) string {
 // tenant's create of an objstore database is refused with
 // BACKEND_ISOLATION_CONFLICT on every transport, the refusal names why
 // (key names visible, data outside the tenant's root), and no database is
-// left behind. Owner ruling 1897 makes every tenant isolated; on main the
-// refusal applies to every isolation but prefix, so an isolated tenant
-// cannot create an objstore database at all (plan 1862 Q4 is the owner's).
+// left behind. The refusal applies to every isolation but prefix, so a
+// tenant with any other isolation cannot create an objstore database at all.
 func TestObjstoreVolumeIsolation_CreateRefused_PerProtocol(t *testing.T) {
 	node := startMultiProtocolNodeWithConfig(t, "pebble", objstoreIsolationTenantYAML(t))
 	tenant, _ := volumeTenantNode(t, node)

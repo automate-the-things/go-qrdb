@@ -20,7 +20,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 )
 
@@ -69,7 +68,7 @@ func newBenchVecStore(namespace, docID string, chunkCount int) *benchVecStore {
 	results := make([]*VecSearchResult, chunkCount)
 	for i := range results {
 		results[i] = &VecSearchResult{
-			ID:       chunkVectorID(namespace, docID, i),
+			ID:       ChunkVectorID(namespace, docID, i),
 			Distance: float32(i) * 0.01,
 			Metadata: map[string]interface{}{
 				"doc_id":      docID,
@@ -260,7 +259,7 @@ func BenchmarkRetriever_Retrieve(b *testing.B) {
 	ctx := context.Background()
 	chunkText := []byte("A benchmark chunk of text content.")
 	for i := 0; i < chunkCount; i++ {
-		key := ragkey.Members.Chunk(namespace, docID, i)
+		key := ChunkKey(ctx, namespace, docID, i)
 		if err := kvStore.Put(ctx, key, chunkText); err != nil {
 			b.Fatalf("KV Put: %v", err)
 		}
@@ -301,7 +300,7 @@ func BenchmarkRetriever_Retrieve_TopK20(b *testing.B) {
 	ctx := context.Background()
 	chunkText := []byte("A benchmark chunk of text content for top-k twenty retrieval.")
 	for i := 0; i < chunkCount; i++ {
-		key := ragkey.Members.Chunk(namespace, docID, i)
+		key := ChunkKey(ctx, namespace, docID, i)
 		if err := kvStore.Put(ctx, key, chunkText); err != nil {
 			b.Fatalf("KV Put: %v", err)
 		}
