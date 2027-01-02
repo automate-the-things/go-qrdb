@@ -19,6 +19,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/dolthub/go-mysql-server/sql/variables"
 	"github.com/dolthub/vitess/go/vt/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,7 +66,7 @@ func TestStatementReturnsRows_UnparsableFallsBackToSelectPrefix(t *testing.T) {
 // wire server's session handler builds one per connection.
 func sessionContext(t *testing.T) context.Context {
 	t.Helper()
-	ctx, err := newConnectionSessionHandler()(context.Background())
+	ctx, err := newConnectionSessionHandler(variables.NewEngineVariables())(context.Background())
 	require.NoError(t, err)
 	require.NotNil(t, connectionSessionFromContext(ctx))
 	return ctx
