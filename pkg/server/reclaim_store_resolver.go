@@ -152,11 +152,11 @@ func (r *reclaimStoreResolver) ReclaimStore(_ context.Context, entry service.Rec
 // not another writer racing it. A guarded view here would refuse the
 // sweeper's own deletes.
 func (r *restServiceRegistry) resolveSharedStore(tenantID, db string) (*DatabaseServices, error) {
-	_, info, err := r.resolveTenant(tenantID)
+	isolation, info, err := r.resolveTenant(tenantID)
 	if err != nil {
 		return nil, err
 	}
-	return r.resolveShared(tenantID, db, info, managedRecord{})
+	return r.resolveShared(tenantID, db, isolation, info, managedRecord{})
 }
 
 // isNilShardLeader reports whether s is nil or a typed-nil pointer.

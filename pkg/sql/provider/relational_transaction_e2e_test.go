@@ -53,7 +53,7 @@ func newTxConn(t *testing.T, prov *Provider, dbName string) *txConn {
 	t.Cleanup(func() { _ = eng.Close() })
 	return &txConn{
 		eng:  eng,
-		sess: NewSession(sqle.NewBaseSession(), nil),
+		sess: NewSession(sqle.NewBaseSessionWithVariables(eng.Variables()), nil),
 		db:   dbName,
 	}
 }
