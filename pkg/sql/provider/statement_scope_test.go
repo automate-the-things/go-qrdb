@@ -438,6 +438,53 @@ func TestStatementScope_ForeignKeysScannedOncePerWrite(t *testing.T) {
 		"a constraint another session declared binds the next statement")
 }
 
+// afterScanKV runs then once, after the next prefix scan made through it.
+type afterScanKV struct {
+	service.KVServicer
+	then func()
+}
+
+func (k *afterScanKV) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+	entries, err := k.KVServicer.Scan(ctx, prefix)
+	if then := k.then; then != nil {
+		k.then = nil
+		then()
+	}
+	return entries, err
+}
+
+// TestStatementScope_CascadeRefusedWhenConstraintsChange proves a write to a
+// parent is refused with the retryable 1213 when a constraint it cascades
+// through is dropped between the read of the parent's constraints and the
+// read of the children's, and that it writes nothing.
+func TestStatementScope_CascadeRefusedWhenConstraintsChange(t *testing.T) {
+	h := newDDLHarness()
+	kv := &afterScanKV{KVServicer: h.store}
+	tableSvc := service.NewTableService(kv, h.store, h.txnSvc, h.seqSvc,
+		service.WithReclaimIndex(h.txnSvc, service.StorePlacementShared, "harness"))
+	h.registry.(*fakeRelationalRegistry).tableSvcFn = func(string, string) (service.TableServicer, error) {
+		return tableSvc, nil
+	}
+	a := commandConn{newTxConn(t, h.newDDLProvider("shop"), "shop")}
+	a.run(t, "CREATE TABLE users (id BIGINT PRIMARY KEY, code BIGINT UNIQUE)")
+	a.run(t, "CREATE TABLE pets (id BIGINT PRIMARY KEY, code BIGINT UNIQUE, "+
+		"CONSTRAINT fk_pets FOREIGN KEY (code) REFERENCES users (code) ON UPDATE CASCADE)")
+	a.run(t, "INSERT INTO users (id, code) VALUES (1, 10)")
+	a.run(t, "INSERT INTO pets (id, code) VALUES (1, 10)")
+
+	kv.then = func() {
+		require.NoError(t, tableSvc.DropForeignKey(context.Background(), "shop", "pets", "fk_pets"))
+	}
+	err := a.try("UPDATE users SET code = 11 WHERE id = 1")
+	require.Error(t, err)
+	assert.EqualValues(t, 1213, sqle.CastSQLError(err).Num, "err = %v", err)
+	assert.Equal(t, []sqle.Row{{int64(10)}}, a.run(t, "SELECT code FROM users"))
+	assert.Equal(t, []sqle.Row{{int64(10)}}, a.run(t, "SELECT code FROM pets"))
+
+	a.run(t, "UPDATE users SET code = 11 WHERE id = 1")
+	assert.Equal(t, []sqle.Row{{int64(10)}}, a.run(t, "SELECT code FROM pets"), "the dropped constraint cascades nothing")
+}
+
 func TestWithStatementReads_OnlyInAStatementThatCannotRunDDL(t *testing.T) {
 	read := func(ctx context.Context, calls *int) {
 		_, err := oneread.Do(ctx, "q", func() (int, error) { *calls++; return *calls, nil })

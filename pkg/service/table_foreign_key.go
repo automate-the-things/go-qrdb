@@ -14,8 +14,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -53,8 +56,9 @@ import (
 // asks it six times. Two things keep that affordable: the scan decodes only
 // a record's name and constraints, and a caller that puts a oneread.Memo on
 // its context -- the SQL provider does, for the length of one statement --
-// has all its questions answered from one scan. No answer is kept beyond
-// that, so none can be older than the statement that asked.
+// has all its questions answered from one scan. A later question of that
+// statement is refused when the constraints changed after the scan, and no
+// answer is kept beyond the statement, so none is older than it.
 // ---------------------------------------------------------------------------
 
 // AddForeignKey appends a foreign key constraint to a table's catalog
@@ -204,20 +208,33 @@ func (s *TableService) UpdateForeignKey(ctx context.Context, req *UpdateTableFor
 // the same order -- the SQL engine builds referential-action plans from
 // this order, and a plan that reshuffled between statements would be
 // needlessly hard to reason about.
+//
+// On a context that carries a oneread.Memo, every answer comes from the
+// constraints the first question read. A TableDDLConflictError refuses a
+// later question when those constraints have changed since, because the
+// caller's earlier answers no longer describe the same catalog as the table
+// definitions it has read meanwhile.
 func (s *TableService) ReferencingForeignKeys(ctx context.Context, database, parent string) ([]TableForeignKey, error) {
 	if err := validateTableRef(database, parent); err != nil {
 		return nil, err
 	}
 
-	declared, err := oneread.Do(ctx, "foreign-keys/"+database, func() ([]TableForeignKey, error) {
+	scanned := false
+	catalog, err := oneread.Do(ctx, "foreign-keys/"+database, func() (foreignKeyCatalog, error) {
+		scanned = true
 		return s.scanForeignKeys(ctx, database)
 	})
 	if err != nil {
 		return nil, err
 	}
+	if !scanned {
+		if err := s.requireForeignKeysUnchanged(ctx, database, parent, catalog); err != nil {
+			return nil, err
+		}
+	}
 
 	var refs []TableForeignKey
-	for _, d := range declared {
+	for _, d := range catalog.declared {
 		if strings.EqualFold(d.ForeignKey.ParentTable, parent) {
 			refs = append(refs, d)
 		}
@@ -249,6 +266,44 @@ func foreignKeyCASOps(def *TableDef, metaKey, epochKey string, modRevision int64
 	return compares, ops, nil
 }
 
+// requireForeignKeysUnchanged refuses, with a TableDDLConflictError, to
+// answer from kept when the constraints it holds are no longer the ones
+// database declares.
+//
+// The catalog epoch kept was read at says so for the price of one key. It
+// moves with every catalog mutation, though, a CREATE TABLE of an unrelated
+// table included, so a moved epoch makes the constraints themselves be read
+// again and compared.
+func (s *TableService) requireForeignKeysUnchanged(ctx context.Context, database, parent string, kept foreignKeyCatalog) error {
+	epoch, err := s.kv.Get(ctx, tableCatalogEpochKey(database))
+	if err = absentAs(err, nil); err != nil {
+		return &TableMetadataError{Op: "read catalog epoch", Err: err}
+	}
+	if bytes.Equal(epoch, kept.epoch) {
+		return nil
+	}
+	current, err := s.scanForeignKeys(ctx, database)
+	if err != nil {
+		return err
+	}
+	if slices.EqualFunc(kept.declared, current.declared, sameForeignKey) {
+		return nil
+	}
+	return &TableDDLConflictError{
+		Database: database, Name: parent,
+		Err: &TransactionConflictError{Key: tableCatalogEpochKey(database)},
+	}
+}
+
+// sameForeignKey reports whether a and b are the same constraint of the same
+// table. Resolved is left out: it records that the SQL engine has validated
+// the constraint, which the engine notes while it plans the very statement
+// that is asking, and it changes nothing about the rows a write reaches.
+func sameForeignKey(a, b TableForeignKey) bool {
+	a.ForeignKey.Resolved = b.ForeignKey.Resolved
+	return reflect.DeepEqual(a, b)
+}
+
 // findForeignKeyIndex returns the position of the constraint named name
 // (matched case-insensitively, as MySQL matches constraint names) in
 // def.ForeignKeys, or -1 when none matches.
@@ -277,11 +332,11 @@ func (s *TableService) requireForeignKeyNameAvailable(ctx context.Context, datab
 		return &TableInvalidNameError{Kind: "foreign key", Name: name, Reason: "must not be empty"}
 	}
 
-	declared, err := s.scanForeignKeys(ctx, database)
+	catalog, err := s.scanForeignKeys(ctx, database)
 	if err != nil {
 		return err
 	}
-	for _, d := range declared {
+	for _, d := range catalog.declared {
 		if strings.EqualFold(d.ForeignKey.Name, name) {
 			return &TableForeignKeyAlreadyExistsError{Database: database, Table: d.Table, Name: name}
 		}
@@ -297,6 +352,14 @@ type declaredForeignKeys struct {
 	ForeignKeys []ForeignKeyDef `json:"foreign_keys"`
 }
 
+// foreignKeyCatalog is what one catalog scan says about a database's foreign
+// keys: the constraints, and the catalog epoch they were read at (empty for
+// a database whose catalog was never changed).
+type foreignKeyCatalog struct {
+	epoch    []byte
+	declared []TableForeignKey
+}
+
 // scanForeignKeys reads every foreign key declared in database with a
 // single catalog scan, sorted by metadata key (and therefore by declaring
 // table name) and then by the table's own constraint order. The catalog
@@ -310,11 +373,11 @@ type declaredForeignKeys struct {
 // the journal, see AlterTable), so its declared constraints are current
 // even though the table itself must not be served until the rewrite
 // finishes.
-func (s *TableService) scanForeignKeys(ctx context.Context, database string) ([]TableForeignKey, error) {
+func (s *TableService) scanForeignKeys(ctx context.Context, database string) (foreignKeyCatalog, error) {
 	prefix := tableCatalogScanPrefix(database)
 	entries, err := s.kv.Scan(ctx, prefix)
 	if err != nil {
-		return nil, &TableMetadataError{Op: "scan", Err: err}
+		return foreignKeyCatalog{}, &TableMetadataError{Op: "scan", Err: err}
 	}
 
 	epochKey := tableCatalogEpochKey(database)
@@ -331,13 +394,13 @@ func (s *TableService) scanForeignKeys(ctx context.Context, database string) ([]
 	for _, key := range keys {
 		var table declaredForeignKeys
 		if err := json.Unmarshal(entries[key], &table); err != nil {
-			return nil, &TableMetadataError{Op: "unmarshal", Err: err}
+			return foreignKeyCatalog{}, &TableMetadataError{Op: "unmarshal", Err: err}
 		}
 		for _, fk := range table.ForeignKeys {
 			declared = append(declared, TableForeignKey{Table: table.Name, ForeignKey: fk})
 		}
 	}
-	return declared, nil
+	return foreignKeyCatalog{epoch: entries[epochKey], declared: declared}, nil
 }
 
 // validateForeignKey validates a foreign key definition against the

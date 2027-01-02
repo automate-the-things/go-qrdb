@@ -112,7 +112,9 @@ type TableServicer interface {
 	// it. This is the reverse of GetTable's declared-constraint list, which
 	// the catalog is keyed for; answering it requires reading every table
 	// in the database (see the implementation for how that is done in a
-	// single scan).
+	// single scan). On a context carrying a oneread.Memo it returns a
+	// TableDDLConflictError when the constraints changed between two
+	// questions asked under that Memo.
 	ReferencingForeignKeys(ctx context.Context, database, parent string) ([]TableForeignKey, error)
 
 	// RewriteJournal returns the in-flight DDL rewrite journal for a table

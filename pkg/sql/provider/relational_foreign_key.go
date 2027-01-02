@@ -300,11 +300,17 @@ func (t *RelationalTable) GetReferencedForeignKeys(ctx *sqle.Context) ([]sqle.Fo
 }
 
 // referencingForeignKeyConstraints renders, in go-mysql-server's shape,
-// every constraint in database that names parent as its parent table.
+// every constraint in database that names parent as its parent table. A
+// constraint that changed while the statement was being planned is reported
+// as sql.ErrLockDeadlock, the engine's kind for a statement to retry.
 func referencingForeignKeyConstraints(ctx *sqle.Context, tableSvc service.TableServicer, database, parent string) ([]sqle.ForeignKeyConstraint, error) {
 	refs, err := referencingForeignKeys(ctx, sessionTenantIDOf(ctx), database, parent, func(reads context.Context) ([]service.TableForeignKey, error) {
 		return tableSvc.ReferencingForeignKeys(reads, database, parent)
 	})
+	var changed *service.TableDDLConflictError
+	if errors.As(err, &changed) {
+		return nil, sqle.ErrLockDeadlock.Wrap(err, err.Error())
+	}
 	if err != nil {
 		return nil, err
 	}

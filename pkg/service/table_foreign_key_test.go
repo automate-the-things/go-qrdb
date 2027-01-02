@@ -485,6 +485,114 @@ func TestTableService_ReferencingForeignKeysShareAScan(t *testing.T) {
 	assert.Equal(t, "users", taken.Table)
 }
 
+// TestTableService_ReferencingForeignKeysRefuseAChangedCatalog proves that
+// the questions asked under one oneread.Memo are all answered from the same
+// constraints: a later one is refused once they changed, and one whose
+// constraints are the same is answered however often the catalog moved.
+func TestTableService_ReferencingForeignKeysRefuseAChangedCatalog(t *testing.T) {
+	ctx := context.Background()
+	add := func(t *testing.T, svc *TableService, table, name string, resolved bool) {
+		t.Helper()
+		fk := testForeignKey(name)
+		fk.Resolved = resolved
+		require.NoError(t, svc.AddForeignKey(ctx, &CreateTableForeignKeyRequest{
+			Database: "shop", Table: table, ForeignKey: fk,
+		}))
+	}
+
+	for name, tc := range map[string]struct {
+		change  func(t *testing.T, svc *TableService)
+		refused bool
+	}{
+		"constraint added": {
+			change:  func(t *testing.T, svc *TableService) { add(t, svc, "orders", "fk_b", true) },
+			refused: true,
+		},
+		"constraint dropped": {
+			change: func(t *testing.T, svc *TableService) {
+				require.NoError(t, svc.DropForeignKey(ctx, "shop", "users", "fk_a"))
+			},
+			refused: true,
+		},
+		"referential action changed": {
+			change: func(t *testing.T, svc *TableService) {
+				fk := testForeignKey("fk_a")
+				fk.OnDelete = "RESTRICT"
+				require.NoError(t, svc.UpdateForeignKey(ctx, &UpdateTableForeignKeyRequest{
+					Database: "shop", Table: "users", Name: "fk_a", ForeignKey: fk,
+				}))
+			},
+			refused: true,
+		},
+		"constraint marked resolved": {
+			change: func(t *testing.T, svc *TableService) {
+				require.NoError(t, svc.UpdateForeignKey(ctx, &UpdateTableForeignKeyRequest{
+					Database: "shop", Table: "users", Name: "fk_a", ForeignKey: testForeignKey("fk_a"),
+				}))
+			},
+		},
+		"unrelated table created": {
+			change: func(t *testing.T, svc *TableService) {
+				_, err := svc.CreateTable(ctx, &CreateTableRequest{
+					Database: "shop", Name: "regions", Columns: fkTestColumns(),
+					PrimaryKey: []PKColumn{{Name: "id"}},
+				})
+				require.NoError(t, err)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newFKTestService(t)
+			add(t, svc, "users", "fk_a", false)
+			work := oneread.With(ctx, &oneread.Memo{})
+			refs, err := svc.ReferencingForeignKeys(work, "shop", "companies")
+			require.NoError(t, err)
+			require.Len(t, refs, 1)
+
+			tc.change(t, svc)
+
+			_, err = svc.ReferencingForeignKeys(work, "shop", "users")
+			if !tc.refused {
+				require.NoError(t, err)
+				return
+			}
+			var conflict *TableDDLConflictError
+			require.ErrorAs(t, err, &conflict)
+			assert.Equal(t, "shop", conflict.Database)
+			assert.Equal(t, "users", conflict.Name)
+
+			_, err = svc.ReferencingForeignKeys(oneread.With(ctx, &oneread.Memo{}), "shop", "users")
+			require.NoError(t, err, "the next unit of work reads the catalog as it is")
+		})
+	}
+}
+
+// epochFailingStore fails every read of a catalog epoch.
+type epochFailingStore struct {
+	*fakeCatalogStore
+}
+
+func (s *epochFailingStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == tableCatalogEpochKey("shop") {
+		return nil, errors.New("epoch unavailable")
+	}
+	return s.fakeCatalogStore.Get(ctx, key)
+}
+
+// TestTableService_ReferencingForeignKeysEpochErrorPropagates proves a kept
+// answer that cannot be checked against the catalog is not given.
+func TestTableService_ReferencingForeignKeysEpochErrorPropagates(t *testing.T) {
+	svc, store := newFKTestService(t)
+	svc.kv = &epochFailingStore{fakeCatalogStore: store}
+	work := oneread.With(context.Background(), &oneread.Memo{})
+
+	_, err := svc.ReferencingForeignKeys(work, "shop", "companies")
+	require.NoError(t, err)
+	_, err = svc.ReferencingForeignKeys(work, "shop", "users")
+	var meta *TableMetadataError
+	require.ErrorAs(t, err, &meta)
+}
+
 // TestTableService_ForeignKeyScanRefusesABrokenRecord proves a record that
 // does not decode fails the lookup instead of hiding its constraints.
 func TestTableService_ForeignKeyScanRefusesABrokenRecord(t *testing.T) {
