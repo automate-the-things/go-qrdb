@@ -93,7 +93,9 @@ func WithTenantUndoGate(required func() error) TenantServiceOption {
 
 // UndoCreateTenant undoes a tenant create: DeleteTenant's steps, with the
 // fence writing an undone tombstone instead of a retired one. While the
-// tenant-undo feature is not active it is DeleteTenant.
+// tenant-undo feature is not active it is DeleteTenant. Both refuse a tenant
+// that carries a provision fence with *ProvisionCleanupRefusedError and
+// remove nothing.
 func (s *TenantService) UndoCreateTenant(ctx context.Context, tenantID string) error {
 	if !s.undoActive() {
 		return s.DeleteTenant(ctx, tenantID)

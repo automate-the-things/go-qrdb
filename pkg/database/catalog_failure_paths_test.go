@@ -200,7 +200,7 @@ func TestPublishNumbered_LostBatch(t *testing.T) {
 
 	store := &refusingStore{faultStore: newFaultStore()}
 	store.refused = func() { store.failOn("Get", key, errInjected) }
-	_, applied, err := publishNumbered(context.Background(), store, key, meta)
+	_, applied, err := publishNumbered(context.Background(), store, key, meta, nil)
 	if applied {
 		t.Fatal("a refused batch was reported applied")
 	}
@@ -208,7 +208,7 @@ func TestPublishNumbered_LostBatch(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, applied, err = publishNumbered(ctx, &refusingStore{faultStore: newFaultStore(), refused: cancel}, key, meta)
+	_, applied, err = publishNumbered(ctx, &refusingStore{faultStore: newFaultStore(), refused: cancel}, key, meta, nil)
 	if applied {
 		t.Fatal("a refused batch was reported applied")
 	}
