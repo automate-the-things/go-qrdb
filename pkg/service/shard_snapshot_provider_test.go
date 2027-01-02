@@ -3184,11 +3184,16 @@ func TestStandaloneBackup_RestoreKeepsTheRotatedTrailFiles(t *testing.T) {
 func TestStandaloneBackup_UnreadableTrailRefusedBeforeImport(t *testing.T) {
 	ctx := context.Background()
 	sink := newMapSink()
-	svc := newStandaloneService(t, captureFunc(func(context.Context, []BackupUnit) (*StandaloneCapture, error) {
-		return &StandaloneCapture{
-			Units: []StandaloneUnitCapture{{Unit: BackupUnit{Kind: BackupUnitSystem}}},
-			Audit: []byte{5, '-'}, AuditOffset: 2,
-		}, nil
+	// The unit itself can be imported, so only the trail refuses the restore.
+	src := newStandaloneNode(t)
+	src.put(t, "default/x", "1", src.system)
+	svc := newStandaloneService(t, captureFunc(func(ctx context.Context, _ []BackupUnit) (*StandaloneCapture, error) {
+		c, err := src.provider().Capture(ctx, []BackupUnit{{Kind: BackupUnitSystem}})
+		if err != nil {
+			return nil, err
+		}
+		c.Audit, c.AuditOffset = []byte{5, '-'}, 0
+		return c, nil
 	}), WithBackupSink(sink))
 	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
 	if err != nil {
