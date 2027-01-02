@@ -91,11 +91,8 @@ func TestPebbleStateMachine_RescopeReadsTheUpdateBatch(t *testing.T) {
 		}
 	})
 
-	// A key-order rescope without KeyOrderRecord checks committed storage,
-	// as the merge base does (docs/SPEC.md: a command form keeps its rules
-	// across a rolling upgrade), so a duplicate put staged earlier in the
-	// same Update does not refuse it.
-	t.Run("legacy key-order rescope checks committed storage", func(t *testing.T) {
+	// A key-order rescope without KeyOrderRecord checks the same records.
+	t.Run("legacy key-order rescope reads the update batch", func(t *testing.T) {
 		s, _ := openIndexedSealable(t)
 		legacy := rescope
 		legacy.KeyOrderRecord = false
@@ -108,11 +105,11 @@ func TestPebbleStateMachine_RescopeReadsTheUpdateBatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Update: %v", err)
 		}
-		if res[1].Value != 1 || len(res[1].Data) != 0 {
-			t.Fatalf("legacy rescope over a duplicate put in the same update = %+v; want success, as on the merge base", res[1])
+		if want := engine.RescopeConflictResult("by_email"); !reflect.DeepEqual(res[1], want) {
+			t.Fatalf("legacy rescope over a duplicate put in the same update = %+v; want the rescope conflict %+v", res[1], want)
 		}
-		if got := string(s.indexScopes["by_email"]); got != "member/" {
-			t.Fatalf("legacy rescope scope = %q; want member/", got)
+		if got := string(s.indexScopes["by_email"]); got != "other/" {
+			t.Fatalf("refused legacy rescope scope = %q; want other/", got)
 		}
 	})
 
@@ -136,11 +133,10 @@ func TestPebbleStateMachine_RescopeReadsTheUpdateBatch(t *testing.T) {
 	})
 }
 
-// TestPebbleStateMachine_CreateSourceFollowsKeyOrder checks a fresh unique
-// create applied after a put in the same update indexes the pending record
-// only when it carries KeyOrder; without it the create reads committed
-// storage, as a replica that predates the flag does.
-func TestPebbleStateMachine_CreateSourceFollowsKeyOrder(t *testing.T) {
+// TestPebbleStateMachine_CreateIndexesPendingPut checks a fresh unique
+// create applied after a put in the same update indexes the pending record,
+// with KeyOrder and without it.
+func TestPebbleStateMachine_CreateIndexesPendingPut(t *testing.T) {
 	for _, flagged := range []bool{true, false} {
 		s, _ := openIndexedSealable(t)
 		opts := protocol.IndexCreateOptions{Unique: true, KeyOrder: flagged}
@@ -148,11 +144,8 @@ func TestPebbleStateMachine_CreateSourceFollowsKeyOrder(t *testing.T) {
 			t.Fatalf("flagged %v: Update: %v", flagged, err)
 		}
 		got := indexKeys(t, s.indexes["by_email"], "z")
-		if flagged && !reflect.DeepEqual(got, []string{"member/9"}) {
-			t.Errorf("flagged create = %q; want the pending member/9", got)
-		}
-		if !flagged && len(got) != 0 {
-			t.Errorf("unflagged create = %q; want nothing (committed storage only)", got)
+		if !reflect.DeepEqual(got, []string{"member/9"}) {
+			t.Errorf("flagged %v: create = %q; want the pending member/9", flagged, got)
 		}
 	}
 }

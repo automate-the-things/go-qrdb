@@ -168,8 +168,8 @@ func TestPebbleStateMachine_ReplayAfterFailedRecoveryKeepsRecordsFromBeforeAnInd
 	s, _ := openIndexedSealable(t)
 	replay := func(what string) {
 		t.Helper()
-		// The create reads committed storage, so the puts it indexes are
-		// applied in an Update of their own.
+		// The puts are applied in an Update of their own, ahead of the
+		// create that indexes them.
 		res, err := applyAll(t, s, 2, putCmd("member/1", `{"badge":"7"}`), putCmd("member/2", `{"badge":"7"}`))
 		if err != nil {
 			t.Fatalf("%s: puts: %v", what, err)

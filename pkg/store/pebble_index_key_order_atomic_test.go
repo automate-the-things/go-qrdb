@@ -178,7 +178,7 @@ func TestPebbleStateMachine_KeyOrderRebuildFailedCommitKeepsEarlierIndexWrites(t
 }
 
 // TestPebbleStateMachine_PrebindingCoversEveryRevisedRebuildForm proves the
-// prebinding pass (bindRevisedRebuilds) finds a revised rebuild in every form
+// prebinding pass (bindReplacements) finds a revised rebuild in every form
 // an Update carries it: top-level or inside an OpGuarded entry,
 // carrying the key-order record flag, the key-order flag alone, or neither
 // over an index the revised form recorded -- a create proposed before
@@ -238,17 +238,15 @@ func TestPebbleStateMachine_PrebindingCoversEveryRevisedRebuildForm(t *testing.T
 			wantAnswers := storeAnswers(t, s)
 			wantRecord := catalogRecord(t, s)
 
-			// The pass binds the index the rebuild names before the first
+			// The pass records the index the rebuild names before the first
 			// entry applies.
 			entries := []sm.Entry{keyOrderPut(t, 11, 0, "a1"), form.rebuild(t)}
-			batch := s.db.NewIndexedBatch()
-			s.bindRevisedRebuilds(batch, entries)
-			b, bound := s.batchBound["by_n"]
-			s.unbindIndexes(false)
-			_ = batch.Close()
-			if !bound || !b.early {
+			s.bindReplacements(entries)
+			bound := s.batchReplacements["by_n"]
+			s.unbindIndexes()
+			if !bound {
 				_ = s.Close(context.Background())
-				t.Fatalf("the prebinding pass left by_n unbound (bound=%v)", bound)
+				t.Fatal("the prebinding pass left by_n unbound")
 			}
 
 			// doc/0 moves from "a" to "a1" ahead of the rebuild, whose
