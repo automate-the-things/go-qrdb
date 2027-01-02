@@ -159,6 +159,22 @@ func TestCollectionSQL_ExplicitIDIsHonoured(t *testing.T) {
 	assert.Equal(t, []uint64{1, 42}, h.documentIDs(t, "events"))
 }
 
+// TestCollectionSQL_ScanReturnsEveryDocument proves a statement over a
+// collection of more than 10,000 documents sees all of them. A scan used to
+// stop at 10,000 without an error (go-qrdb#3355).
+func TestCollectionSQL_ScanReturnsEveryDocument(t *testing.T) {
+	const total = 10_001
+	h := newCollectionHarness(t, "shop", "events", service.IDStrategyIncrement)
+	for i := 1; i < total; i++ { // the harness seeded the first
+		h.insertViaService(t, "events", map[string]interface{}{"kind": "bulk"})
+	}
+
+	_, rows, err := execQuery(h.prov, h.db, "SELECT COUNT(*) FROM events")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.EqualValues(t, total, rows[0][0])
+}
+
 // TestCollectionSQL_ExplicitIDReservesTheCounter pins the second half of
 // go-qrdb#447's contract reaching this surface: a claim made over SQL raises
 // the collection's counter, so an allocation made afterwards over ANY

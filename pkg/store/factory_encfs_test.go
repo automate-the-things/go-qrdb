@@ -15,9 +15,6 @@ package store_test
 
 import (
 	"bytes"
-	"context"
-	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +24,7 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
-	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 )
 
@@ -46,8 +43,7 @@ func TestWithEncryptor_NilBarrierIsNoOp(t *testing.T) {
 // TestWithEncryptor_AppliesWrapper confirms the option installs a
 // non-nil wrapper FS when given a real barrier.
 func TestWithEncryptor_AppliesWrapper(t *testing.T) {
-	dir := t.TempDir()
-	barrier := newTestBarrier(t, dir)
+	barrier := sealtest.UnsealedBarrier(t)
 	var opts pebble.Options
 	store.WithEncryptor(atrest.New(barrier))(&opts)
 	if opts.FS == nil {
@@ -63,8 +59,7 @@ func TestWithEncryptor_AppliesWrapper(t *testing.T) {
 // disk and round-trips values correctly.
 func TestWithEncryptor_PebbleRoundTrip(t *testing.T) {
 	dataDir := t.TempDir()
-	sealDir := t.TempDir()
-	barrier := newTestBarrier(t, sealDir)
+	barrier := sealtest.UnsealedBarrier(t)
 
 	var opts pebble.Options
 	store.WithEncryptor(atrest.New(barrier))(&opts)
@@ -122,36 +117,4 @@ func TestWithEncryptor_PebbleRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WalkDir: %v", err)
 	}
-}
-
-// newTestBarrier constructs an unsealed *seal.StorageBarrier backed
-// by an in-memory store. The barrier is initialized with a software
-// strategy and immediately unsealed so callers can use it as a KEK.
-func newTestBarrier(t *testing.T, _ string) *seal.StorageBarrier {
-	t.Helper()
-	ctx := context.Background()
-	memBackend := seal.NewMemoryBackend()
-	const passphrase = "factory-encfs-test-passphrase"
-	strategy, err := seal.NewSoftwareStrategy(context.Background(), []byte(passphrase))
-	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
-	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	barrier, err := seal.NewStorageBarrier(logger, memBackend, seal.BarrierConfig{
-		RootKeyPath:  "test-root-key",
-		DeploymentID: 1,
-	}, strategy)
-	if err != nil {
-		t.Fatalf("NewStorageBarrier: %v", err)
-	}
-	creds := seal.MustCredentials(context.Background(), []byte(passphrase))
-	if err := barrier.Initialize(ctx, creds); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
-	if err := barrier.Unseal(ctx, creds); err != nil {
-		if !strings.Contains(err.Error(), "already unsealed") {
-			t.Fatalf("Unseal: %v", err)
-		}
-	}
-	return barrier
 }
