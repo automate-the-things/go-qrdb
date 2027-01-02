@@ -31,7 +31,8 @@ import "sync"
 // asks it for a signed quote). It also cannot be inferred reliably from the
 // action verb alone: seal:unseal and ceremony:sign_csr are cryptographic by
 // mechanism yet are the Security Officer's own FIPS-assigned module-lifecycle
-// duties, while backup:verify is an integrity check that touches no key.
+// duties, while backup:verify is an integrity check: it opens a backup's own
+// manifest and returns a verdict, never key material or plaintext.
 //
 // The classification is therefore metadata the permission's AUTHOR declares,
 // exactly as role placement is (RegisterRoleGrant) and tenancy reach is
@@ -129,9 +130,10 @@ func (d Duty) Valid() bool {
 // Deliberately EXCLUDED:
 //
 //   - "verify" — ambiguous across families. backup:verify and objstore:verify
-//     are integrity checks over stored bytes that touch no key. keys:verify IS
-//     cryptographic use and is barred, but by its explicit DutyCryptoUse
-//     declaration (see builtin_duties.go), not by its spelling.
+//     are integrity checks over what the server itself stored; neither runs a
+//     primitive on input the caller supplies. keys:verify IS cryptographic
+//     use and is barred, but by its explicit DutyCryptoUse declaration (see
+//     builtin_duties.go), not by its spelling.
 //   - "seal" / "unseal" — the barrier's seal:seal / seal:unseal are the
 //     Security Officer's FIPS-assigned module-lifecycle duty, not key use on
 //     a requester's behalf. They are declared DutyGovernance.
