@@ -99,15 +99,8 @@ var quicVersions = map[uint32]quicVersion{
 func InitialSNI(datagrams [][]byte) (name string, err error) {
 	var a initialAssembler
 	for _, d := range datagrams {
-		if err := a.datagram(d); err != nil {
-			return "", err
-		}
-		body, whole, err := helloBody(a.contiguous(), maxInitialHelloBytes)
-		if err != nil {
-			return "", err
-		}
-		if whole {
-			return serverName(body)
+		if name, whole, err := a.add(d); whole || err != nil {
+			return name, err
 		}
 	}
 	if a.keys == nil {
@@ -129,6 +122,20 @@ type initialAssembler struct {
 
 	data []byte // the CRYPTO stream, with zeros where nothing arrived
 	have []bool // which bytes of data arrived
+}
+
+// add reads one more datagram. Once the hello is whole it returns the server
+// name, or ErrNoSNI.
+func (a *initialAssembler) add(d []byte) (name string, whole bool, err error) {
+	if err := a.datagram(d); err != nil {
+		return "", false, err
+	}
+	body, whole, err := helloBody(a.contiguous(), maxInitialHelloBytes)
+	if err != nil || !whole {
+		return "", false, err
+	}
+	name, err = serverName(body)
+	return name, true, err
 }
 
 // contiguous returns the start of the CRYPTO stream, up to the first gap.
@@ -309,35 +316,49 @@ type initialKeys struct {
 	iv     []byte
 }
 
-// clientInitialSecret derives the secret of the client's Initial keys from the
-// destination connection id of its first packet (RFC 9001, section 5.2).
-func clientInitialSecret(v quicVersion, dcid []byte) ([]byte, error) {
+// The two directions of the Initial keys (RFC 9001, section 5.2).
+const (
+	clientInitial = "client in"
+	serverInitial = "server in"
+)
+
+// initialSecret derives the secret of one direction's Initial keys from the
+// destination connection id of the client's first packet (RFC 9001, section
+// 5.2).
+func initialSecret(v quicVersion, dcid []byte, direction string) ([]byte, error) {
 	// HKDF-Extract (RFC 5869, section 2.2) in its own terms: hkdf.Extract
 	// refuses so short an input in FIPS mode, where it takes it for a secret.
 	extract := hmac.New(sha256.New, v.salt)
 	extract.Write(dcid)
-	return expandLabel(extract.Sum(nil), "client in", sha256.Size)
+	return expandLabel(extract.Sum(nil), direction, sha256.Size)
 }
 
 // deriveInitialKeys derives the client's Initial keys.
 func deriveInitialKeys(v quicVersion, dcid []byte) (*initialKeys, error) {
-	secret, err := clientInitialSecret(v, dcid)
-	if err != nil {
-		return nil, err
-	}
-	key, err := expandLabel(secret, v.labels+"key", 16)
-	if err != nil {
-		return nil, err
-	}
-	iv, err := expandLabel(secret, v.labels+"iv", aeadNonceLen)
-	if err != nil {
-		return nil, err
-	}
-	hp, err := expandLabel(secret, v.labels+"hp", 16)
+	key, iv, hp, err := initialKeyBytes(v, dcid, clientInitial)
 	if err != nil {
 		return nil, err
 	}
 	return newInitialKeys(key, iv, hp)
+}
+
+// initialKeyBytes derives the packet protection key, its nonce and the header
+// protection key of one direction.
+func initialKeyBytes(v quicVersion, dcid []byte, direction string) (key, iv, hp []byte, err error) {
+	secret, err := initialSecret(v, dcid, direction)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if key, err = expandLabel(secret, v.labels+"key", 16); err != nil {
+		return nil, nil, nil, err
+	}
+	if iv, err = expandLabel(secret, v.labels+"iv", aeadNonceLen); err != nil {
+		return nil, nil, nil, err
+	}
+	if hp, err = expandLabel(secret, v.labels+"hp", 16); err != nil {
+		return nil, nil, nil, err
+	}
+	return key, iv, hp, nil
 }
 
 func newInitialKeys(key, iv, hp []byte) (*initialKeys, error) {
