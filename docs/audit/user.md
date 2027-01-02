@@ -1,6 +1,6 @@
 # Audit — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Who did what, when, and whether it worked. Auditing is on by default.
@@ -22,6 +22,9 @@ Who did what, when, and whether it worked. Auditing is on by default.
 Everything in this guide reads the **node-local** trail above unless a command
 passes `--replicated`, which reads the cluster-wide replicated audit chain
 ([architecture.md](architecture.md#cluster-wide-replicated-trail)).
+`qrdb audit verify --replicated` needs the `audit:verify_replicated`
+permission, which covers your own tenant's chain only; the Security Officer and
+Auditor built-in roles have it.
 
 The only audit-related setting is the failure posture, and it lives under
 `auth:` because that is where it is enforced:
@@ -49,8 +52,8 @@ with `--cursor`, to reach recent ones.
 qrdb audit query --outcome denied --from 2026-08-01T00:00:00Z --limit 1000
 ```
 
-`--outcome` matches `success` exactly, and matches `failure` or `denied` by
-prefix — outcomes carry a reason, so the prefix is how you select a class.
+`--outcome` matches by prefix — `failure` and `denied` outcomes carry a reason,
+so the prefix is how you select a class.
 
 **Follow one identity.**
 
@@ -185,7 +188,7 @@ ACTIVE file, not the archives. Then check the other filters, remembering that
 
 **`--outcome failure` returned nothing but there were failures.** Outcomes
 include a reason, like `failure:leader unavailable`. Prefix matching handles
-this; check you are not passing the full string.
+this; check you are not passing a reason that differs from the recorded one.
 
 **You expect more than 1000 results.** That is the server's hard cap per page.
 Follow `next`.
