@@ -632,11 +632,22 @@ func (s *Server) clusterProtocols() []string {
 
 // serveL4Tunnels hands a connection that negotiated one of the relay tunnel's
 // protocols to l4Relay. Such a connection carries no HTTP: its bytes are a
-// client's, on their way to one of this node's listeners.
+// client's, on their way to one of this node's listeners. No request of it
+// passes the authorization middleware, so the peer's standing is checked here.
 func (s *Server) serveL4Tunnels() {
 	ctx, end := context.WithCancel(context.Background())
 	s.endL4Tunnels = end
-	serve := func(_ *http.Server, conn *tls.Conn, _ http.Handler) {
+	serve := func(srv *http.Server, conn *tls.Conn, _ http.Handler) {
+		// net/http reports no state of a connection it hands to another
+		// protocol but its end. Reported active here, the tunnel is closed with
+		// the peer's other connections. That precedes the look at its standing,
+		// so a judgment made in between is followed by a close that finds it.
+		if srv.ConnState != nil {
+			srv.ConnState(conn, http.StateActive)
+		}
+		if s.refuseTunnelWithoutStanding(ctx, conn) {
+			return
+		}
 		if err := s.l4Relay.ServeConn(ctx, conn); err != nil {
 			slog.Warn("Relay tunnel refused", "peer", conn.RemoteAddr(), "error", err)
 		}
@@ -644,6 +655,30 @@ func (s *Server) serveL4Tunnels() {
 	for _, p := range l4relay.Protocols {
 		s.server.TLSNextProto[p] = serve
 	}
+}
+
+// refuseTunnelWithoutStanding closes conn and reports true when the last
+// judgment of its peer was a refusal, as the authorization middleware refuses
+// that peer's requests. A tunnel is no open verb.
+func (s *Server) refuseTunnelWithoutStanding(ctx context.Context, conn *tls.Conn) bool {
+	certs := conn.ConnectionState().PeerCertificates
+	if s.peerStanding == nil || len(certs) == 0 {
+		return false
+	}
+	thumbprint := user.ComputeSPKIThumbprint(certs[0])
+	refusal, without := s.peerStanding.WithoutStanding(thumbprint)
+	if !without {
+		return false
+	}
+	level := slog.LevelWarn
+	if refusal.SecurityRelevant {
+		level = slog.LevelError
+	}
+	slog.Log(ctx, level, "Relay tunnel refused: peer without standing",
+		"peer", conn.RemoteAddr(), "subject", thumbprint, "reason", refusal.Reason,
+		"security_relevant", refusal.SecurityRelevant, "detail", refusal.Detail)
+	_ = conn.Close()
+	return true
 }
 
 // WithCACertPool sets the CA certificate pool used by the forwarding

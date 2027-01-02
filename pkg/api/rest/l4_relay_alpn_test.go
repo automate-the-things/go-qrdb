@@ -17,6 +17,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -28,9 +30,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/internal/peerstanding"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/l4relay"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 const l4RelayTestTrustDomain = "cluster.test"
@@ -67,10 +71,10 @@ func l4RelayTLS(t *testing.T) (listener, peer *tls.Config, pool *x509.CertPool) 
 	return listener, peer, pool
 }
 
-func startL4RelayServer(t *testing.T, listener *tls.Config, relay *l4relay.Server) *Server {
+func startL4RelayServer(t *testing.T, listener *tls.Config, relay *l4relay.Server, opts ...ServerOption) *Server {
 	t.Helper()
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
-		WithTLS(listener), func(s *Server) { s.l4Relay = relay })
+		append([]ServerOption{WithTLS(listener), func(s *Server) { s.l4Relay = relay }}, opts...)...)
 	require.NoError(t, srv.Start())
 	t.Cleanup(srv.Stop)
 	return srv
@@ -139,15 +143,95 @@ func TestServer_L4RelayPeerThatIsNoNodeRefused(t *testing.T) {
 		ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain,
 		Handle: func(context.Context, l4relay.Header, net.Conn) { t.Error("a refused peer reached the handler") },
 	})
+	// Dial opens no tunnel without a node's certificate: this peer writes the
+	// header itself.
 	peer.Certificates = nil
-	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	peer.NextProtos = l4relay.Protocols
+	conn, err := tls.Dial("tcp", srv.Addr(), peer)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	var body []byte
+	for _, field := range []string{"acme", "192.0.2.7:40123", "rest", ""} {
+		body = append(binary.BigEndian.AppendUint16(body, uint16(len(field))), field...)
+	}
+	_, err = conn.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...))
+	requireL4TunnelClosed(t, conn, err)
+}
+
+// requireL4TunnelClosed fails unless the server has closed conn or closes it
+// now. err is what the last use of conn returned.
+func requireL4TunnelClosed(t *testing.T, conn net.Conn, err error) {
+	t.Helper()
 	if err == nil {
-		defer func() { _ = conn.Close() }()
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(20*time.Second)))
 		_, err = conn.Read(make([]byte, 1))
 	}
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the server closes the connection")
+}
+
+// requireL4TunnelEchoes sends payload through a tunnel whose handler returns
+// every byte, and reads it back.
+func requireL4TunnelEchoes(t *testing.T, conn net.Conn, payload string) {
+	t.Helper()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(20*time.Second)))
+	_, err := conn.Write([]byte(payload))
+	require.NoError(t, err)
+	echoed := make([]byte, len(payload))
+	_, err = io.ReadFull(conn, echoed)
+	require.NoError(t, err)
+	assert.Equal(t, payload, string(echoed))
+}
+
+// TestServer_L4RelayPeerWithoutStandingRefused pins that a node whose last
+// judgment was a refusal opens no tunnel, and that the same node opens one once
+// a later judgment passed.
+func TestServer_L4RelayPeerWithoutStandingRefused(t *testing.T) {
+	listener, peer, pool := l4RelayTLS(t)
+	reg := peerstanding.NewRegistry()
+	handled := make(chan struct{}, 2)
+	srv := startL4RelayServer(t, listener, &l4relay.Server{
+		ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain,
+		Handle: func(_ context.Context, _ l4relay.Header, conn net.Conn) {
+			handled <- struct{}{}
+			_, _ = io.Copy(conn, io.LimitReader(conn, 4))
+		},
+	}, WithPeerStanding(reg))
+	thumbprint := user.ComputeSPKIThumbprint(peer.Certificates[0].Leaf)
+
+	reg.SetStanding(thumbprint, &peerstanding.Refusal{Reason: peerstanding.ReasonStateRejected})
+	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	if err == nil {
+		defer func() { _ = conn.Close() }()
+		_, err = conn.Write([]byte("ping"))
+	}
+	requireL4TunnelClosed(t, conn, err)
+	assert.Empty(t, handled, "a peer without standing reached the handler")
+
+	reg.SetStanding(thumbprint, nil)
+	conn, err = l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	requireL4TunnelEchoes(t, conn, "ping")
+}
+
+// TestServer_L4RelayTunnelClosedWithItsPeer pins that closing a peer's
+// connections, as is done when it loses its standing, closes its open tunnels.
+func TestServer_L4RelayTunnelClosedWithItsPeer(t *testing.T) {
+	listener, peer, pool := l4RelayTLS(t)
+	reg := peerstanding.NewRegistry()
+	srv := startL4RelayServer(t, listener, &l4relay.Server{
+		ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain,
+		Handle: func(_ context.Context, _ l4relay.Header, conn net.Conn) { _, _ = io.Copy(conn, conn) },
+	}, WithPeerStanding(reg))
+	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	requireL4TunnelEchoes(t, conn, "ping")
+
+	thumbprint := user.ComputeSPKIThumbprint(peer.Certificates[0].Leaf)
+	require.NoError(t, reg.Close(thumbprint, errors.New("peer lost its standing")))
+	requireL4TunnelClosed(t, conn, nil)
 }
 
 // TestServer_L4RelayProtocolNotOfferedWithoutARelay pins that a server without
