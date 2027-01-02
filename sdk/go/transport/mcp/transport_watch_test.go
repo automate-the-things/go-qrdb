@@ -25,7 +25,9 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -45,6 +47,7 @@ type fakeChange struct {
 }
 
 type fakeHistory struct {
+	hub       *watch.Hub // the hub the history is attached to; see attach
 	mu        sync.Mutex
 	current   int64
 	compacted int64
@@ -86,13 +89,24 @@ func (f *fakeHistory) Replay(startRev, endRev int64, keyMatch func([]byte) bool,
 	return nil
 }
 
-// push commits a new change and returns its revision.
+// push commits a new change and returns its revision. It reaches no open
+// watch: only a replay delivers it.
 func (f *fakeHistory) push(key, value string) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.current++
 	f.changes = append(f.changes, fakeChange{rev: f.current, key: key, value: value})
+	if f.hub != nil {
+		f.hub.MarkNotified(f.current)
+	}
 	return f.current
+}
+
+// attach gives hub the history hr, which replays f's changes, at f's
+// revision, as an engine does when it opens its store.
+func (f *fakeHistory) attach(hub *watch.Hub, hr watch.HistoryReplayer) {
+	f.hub = hub
+	hub.AttachHistory(hr, f.CurrentRevision())
 }
 
 // compact advances the compacted floor to rev.
@@ -102,57 +116,26 @@ func (f *fakeHistory) compact(rev int64) {
 	f.compacted = rev
 }
 
-// dynamicMVCCSvc serves CurrentRevision from a live fakeHistory instead of a
-// fixed value, so the SDK client's bootstrap-cursor CurrentRevision RPC
-// reflects the same "now" the hub itself would report.
-type dynamicMVCCSvc struct {
-	*mockMVCCSvc
-	fh *fakeHistory
-}
-
-func (d *dynamicMVCCSvc) CurrentRevision(_ context.Context) (int64, error) {
-	return d.fh.CurrentRevision(), nil
-}
-
 // connectWatchHistoryInProcess wires a real *watch.Hub (backed by fh) into an
-// in-process MCP server/client pair via service.NewWatchService, plus an
-// MVCC service so the client's CurrentRevision bootstrap RPC works.
+// in-process MCP server/client pair via service.NewWatchService. The server
+// has mvcc.enabled false: a watch needs no service but the watch service, so
+// every test over this server holds without the MVCC tools.
 func connectWatchHistoryInProcess(t *testing.T, fh *fakeHistory) (*Transport, func()) {
 	t.Helper()
-
-	hub := watch.NewHub()
-	hub.SetHistory(fh)
-	watchSvc := service.NewWatchService(hub)
-	mvccSvc := &dynamicMVCCSvc{mockMVCCSvc: newMockMVCCSvc(), fh: fh}
-
-	srv := mcpapi.NewServer(
-		newMockKVService(),
-		newMockAdminService(),
-		":0",
-		mcpapi.WithWatch(watchSvc),
-		mcpapi.WithMVCC(mvccSvc),
-	)
-	tr, err := NewInProcess(srv.MCPServer())
-	if err != nil {
-		t.Fatalf("NewInProcess: %v", err)
-	}
-	if connErr := tr.Connect(context.Background()); connErr != nil {
-		t.Fatalf("Connect: %v", connErr)
-	}
-	return tr, func() { _ = tr.Close() }
+	return connectWatchHistoryWithReplayer(t, fh, fh)
 }
 
 // connectWatchHistoryWithReplayer is connectWatchHistoryInProcess generalized
 // to a caller-supplied watch.HistoryReplayer, so a test can drive Replay
-// itself (e.g. slowHistory below) while CurrentRevision still reflects fh —
-// the same *fakeHistory the replayer wraps.
+// itself (e.g. slowHistory below) over the same *fakeHistory it wraps.
 func connectWatchHistoryWithReplayer(t *testing.T, hr watch.HistoryReplayer, fh *fakeHistory) (*Transport, func()) {
 	t.Helper()
 
 	hub := watch.NewHub()
-	hub.SetHistory(hr)
+	fh.attach(hub, hr)
 	watchSvc := service.NewWatchService(hub)
-	mvccSvc := &dynamicMVCCSvc{mockMVCCSvc: newMockMVCCSvc(), fh: fh}
+	gate := capabilitygate.FromProfile(capabilities.WithTurnedOff(capabilities.Get(), "mvcc.enabled"))
+	mvccSvc := gate.MVCC(newMockMVCCSvc())
 
 	srv := mcpapi.NewServer(
 		newMockKVService(),
@@ -310,17 +293,51 @@ func drainWatchUntilClosed(ch <-chan transport.WatchResponse) {
 // Cursor bootstrap
 // ---------------------------------------------------------------------------
 
-// TestWatchPoll_BootstrapsCursorViaCurrentRevision verifies that when the
+// TestWatchPoll_DeliversAChangeBeforeTheFirstPoll: the watch starts when Watch
+// returns. A change right after it, with no watcher open on the server and
+// the MVCC service off, is delivered by the first poll; one from before it is
+// not.
+func TestWatchPoll_DeliversAChangeBeforeTheFirstPoll(t *testing.T) {
+	for name, before := range map[string][]string{"empty store": nil, "written store": {"k", "other-key"}} {
+		t.Run(name, func(t *testing.T) {
+			clk := withSteppedWatchPolling(t)
+			fh := &fakeHistory{}
+			for _, key := range before {
+				fh.push(key, "v0")
+			}
+			tr, cleanup := connectWatchHistoryInProcess(t, fh)
+			defer cleanup()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			ch, err := tr.Watch(ctx, "k", transport.WatchOptions{})
+			if err != nil {
+				t.Fatalf("Watch: %v", err)
+			}
+			rev := fh.push("k", "v1")
+			clk.awaitPause(t)
+			seen := make(map[string]map[int64]int)
+			drainWatch(ch, seen)
+			cancel()
+			drainWatchUntilClosed(ch)
+			if len(seen) != 1 || len(seen["k"]) != 1 || seen["k"][rev] != 1 {
+				t.Fatalf("delivered %v, want revision %d of k once and nothing else", seen, rev)
+			}
+		})
+	}
+}
+
+// TestWatchPoll_AnchorsItsCursorInTheWatch verifies that when the
 // caller does not supply an explicit start revision, the poll loop's cursor
-// is anchored by a CurrentRevision call rather than left at zero — the fix
+// is anchored by the watch itself rather than left at zero — the fix
 // for the permanent gap the old code left open on every poll until the
 // first event happened to be observed live. It pushes an unrelated change
 // before Watch (proving the watch does NOT replay pre-existing history —
-// live-watch semantics are preserved), waits for the bootstrap-anchored
+// live-watch semantics are preserved), waits for the
 // first poll cycle to complete, then pushes the change under test and
 // confirms it is delivered without needing a second live event to
 // "accidentally" establish the cursor first.
-func TestWatchPoll_BootstrapsCursorViaCurrentRevision(t *testing.T) {
+func TestWatchPoll_AnchorsItsCursorInTheWatch(t *testing.T) {
 	clk := withSteppedWatchPolling(t)
 
 	fh := &fakeHistory{}
@@ -337,8 +354,7 @@ func TestWatchPoll_BootstrapsCursorViaCurrentRevision(t *testing.T) {
 		t.Fatalf("Watch: %v", err)
 	}
 
-	// Reaching the first pause means the bootstrap CurrentRevision call and a
-	// full poll cycle are done, so the assertion below isolates "was the
+	// Reaching the first pause means the anchor and a full poll cycle are done, so the assertion below isolates "was the
 	// cursor anchored at all" from "did this push race the first poll"
 	// (covered by TestWatchPoll_NoLossAcrossPollGaps).
 	pause := clk.awaitPause(t)
@@ -407,10 +423,9 @@ func TestWatchPoll_NoLossAcrossPollGaps(t *testing.T) {
 		t.Fatalf("Watch: %v", err)
 	}
 
-	// The loop reaching its first pause means the bootstrap CurrentRevision
-	// call and the first poll have both completed, so every push below is at
-	// or after the cursor's anchor (the bootstrap itself is covered by
-	// TestWatchPoll_BootstrapsCursorViaCurrentRevision).
+	// The loop reaching its first pause means the anchor and the first poll
+	// have both completed, so every push below is after the cursor's anchor
+	// (covered by TestWatchPoll_AnchorsItsCursorInTheWatch).
 	pause := clk.awaitPause(t)
 
 	const numChanges = 5

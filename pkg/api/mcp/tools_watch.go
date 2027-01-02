@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -34,13 +35,13 @@ import (
 // creates a fresh watcher, collects for up to timeout_seconds, closes the
 // watcher, and returns a snapshot carrying the highest revision actually
 // DELIVERED (Revision in watchResult). The SDK client (sdk/go/transport/mcp)
-// is what makes repeated calls to this tool loss-free: it tracks that
-// revision as a cursor and always requests start_revision = cursor+1 on the
-// next call, so pkg/watch's replay-then-live-handoff redelivers anything
-// committed in the gap between one call ending and the next beginning. A
-// single call to this tool in isolation (start_revision omitted) is a plain
-// live-only snapshot with no such guarantee — the loss-free contract lives
-// in the client's polling loop, not in this handler.
+// is what makes repeated calls to this tool loss-free: it requests
+// start_revision = the last call's next_revision, so pkg/watch's
+// replay-then-live-handoff redelivers anything committed in the gap between
+// one call ending and the next beginning. A call that omits start_revision
+// starts at the store's current revision, and its next_revision continues from
+// there even when it collected nothing. Only a hub that keeps no history gives
+// a live-only snapshot, with no next_revision and no such guarantee.
 //
 // Revision is computed only from responses that carry proof of delivery: an
 // event batch's own Revision, or the post-replay Progress watermark (see
@@ -76,7 +77,7 @@ func toolWatch() mcp.Tool {
 			mcp.Description("When true, watch all keys matching the key as a prefix. Defaults to false."),
 		),
 		mcp.WithNumber("start_revision",
-			mcp.Description("Begin watching from this revision, replaying all events since. 0 for current."),
+			mcp.Description("Begin watching from this revision, replaying all events since. 0 for current. Pass the next_revision of the last result to continue without a gap."),
 		),
 		mcp.WithBoolean("prev_kv",
 			mcp.Description("Include the previous key-value state before modification in events."),
@@ -91,7 +92,10 @@ func toolWatch() mcp.Tool {
 type watchResult struct {
 	Events   []watchEventJSON `json:"events"`
 	Revision int64            `json:"revision"`
-	WatchID  int64            `json:"watch_id"`
+	// NextRevision is the start_revision of the call that continues this one
+	// without a gap. It is absent when the store replays no history.
+	NextRevision int64 `json:"next_revision,omitempty"`
+	WatchID      int64 `json:"watch_id"`
 }
 
 // watchEventJSON is the JSON representation of a single watch event.
@@ -99,6 +103,30 @@ type watchEventJSON struct {
 	Type   string          `json:"type"`
 	Kv     json.RawMessage `json:"kv,omitempty"`
 	PrevKv json.RawMessage `json:"prev_kv,omitempty"`
+}
+
+// openWatchAtCurrent opens a watch that starts now, and returns the start
+// revision it was opened at. The watch service itself says what "now" is: the
+// caller may be refused the MVCC service, which reports the store's revision.
+// The start is 0 for a live-only watch, when the watcher does not know its
+// revision or the hub keeps no history to continue from.
+func openWatchAtCurrent(open func(startRevision int64) (watch.Watcher, error)) (watch.Watcher, int64, error) {
+	live, err := open(0)
+	if err != nil {
+		return nil, 0, err
+	}
+	created, ok := watch.CreatedRevision(live)
+	if !ok {
+		return live, 0, nil
+	}
+	// The replay redelivers what the live watch received meanwhile.
+	_ = live.Close()
+	w, err := open(created + 1)
+	if errors.Is(err, watch.ErrStartRevisionUnsupported) {
+		w, err = open(0)
+		return w, 0, err
+	}
+	return w, created + 1, err
 }
 
 // handleWatch returns a tool handler that creates a bounded watcher,
@@ -124,25 +152,30 @@ func handleWatch(watchSvc service.WatchServicer) mcpserver.ToolHandlerFunc {
 			timeout = time.Duration(timeoutSec * float64(time.Second))
 		}
 
-		// Build watch options. WithProgressNotify only matters alongside a
+		// open creates the watcher. WithProgressNotify only matters alongside a
 		// start revision — it is what lets startReplay report a Revision this
 		// handler can trust even when the replay delivered zero events (see
 		// the package doc comment above and pkg/watch.Hub.startReplay).
-		var opts []watch.WatchOption
-		if startRevision > 0 {
-			opts = append(opts, watch.WithStartRevision(startRevision), watch.WithProgressNotify())
-		}
-		if prevKV {
-			opts = append(opts, watch.WithPrevKV())
+		open := func(startRevision int64) (watch.Watcher, error) {
+			var opts []watch.WatchOption
+			if startRevision > 0 {
+				opts = append(opts, watch.WithStartRevision(startRevision), watch.WithProgressNotify())
+			}
+			if prevKV {
+				opts = append(opts, watch.WithPrevKV())
+			}
+			if isPrefix {
+				return watchSvc.WatchPrefix(ctx, key, opts...)
+			}
+			return watchSvc.Watch(ctx, key, opts...)
 		}
 
-		// Create the watcher.
 		var w watch.Watcher
 		var err error
-		if isPrefix {
-			w, err = watchSvc.WatchPrefix(ctx, key, opts...)
+		if startRevision > 0 {
+			w, err = open(startRevision)
 		} else {
-			w, err = watchSvc.Watch(ctx, key, opts...)
+			w, startRevision, err = openWatchAtCurrent(open)
 		}
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_watch", Err: err}
@@ -216,6 +249,9 @@ func handleWatch(watchSvc service.WatchServicer) mcpserver.ToolHandlerFunc {
 			Events:   events,
 			Revision: lastRevision,
 			WatchID:  w.WatchID(),
+		}
+		if startRevision > 0 {
+			result.NextRevision = max(startRevision, lastRevision+1)
 		}
 
 		data, jsonErr := json.Marshal(result)

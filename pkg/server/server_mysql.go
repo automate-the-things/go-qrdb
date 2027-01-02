@@ -93,8 +93,8 @@ func startMySQL(s *Server) error {
 	// the isolation gap MySQL wire-protocol sessions would otherwise have:
 	// without it, relational tables are invisible and every registry-backed
 	// resolution (barrier/quota/isolation enforcement, IsolationRaft/
-	// IsolationVolume routing) is bypassed entirely. See buildServiceRegistry.
-	if reg := s.buildServiceRegistry(); reg != nil {
+	// IsolationVolume routing) is bypassed entirely. See nodeServiceRegistry.
+	if reg := s.nodeServiceRegistry(); reg != nil {
 		mysqlOpts = append(mysqlOpts, mysqlapi.WithServiceRegistry(reg))
 	}
 

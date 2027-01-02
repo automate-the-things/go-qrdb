@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/internal/capabilitygate"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -258,8 +259,9 @@ type ServerConfig struct {
 	// server's client holds open at once (config watch.buffer_size and
 	// watch.max_watchers); a watch past the cap is refused with
 	// *transport.WatcherLimitError. The zero value keeps the package default
-	// buffer and no cap. Enabled is not read: the server always serves
-	// watches.
+	// buffer and no cap. Enabled set to false refuses the client's watches,
+	// and the locks that wait through one, with
+	// *transport.CapabilityUnsupportedError; nil serves both.
 	Watch qrdbconfig.WatchConfig
 
 	// Index caps the secondary indexes the server holds (config
@@ -575,7 +577,12 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	// rather than having to remember to wrap again itself.
 	host := srv.localBackend
 	kvSvc := service.NewKVService(host, serverDefaultShardID)
-	adminSvc := service.NewAdminService(host)
+	// What the client gets, and what its capability report says, follow this
+	// server's own configuration and not the process-wide profile, which
+	// another node in the process may have sealed.
+	profile := (&qrdbconfig.Config{Mode: capabilities.ModeStandalone, Watch: config.Watch}).EffectiveCapabilities()
+	gate := capabilitygate.FromProfile(profile)
+	adminSvc := service.NewAdminService(host, service.WithCapabilityProfile(profile))
 	mvccSvc := service.NewMVCCKVService(host, serverDefaultShardID)
 	txSvc := service.NewTransactionService(host, serverDefaultShardID)
 	batchSvc := service.NewBatchService(host, serverDefaultShardID, service.WithImportSessionLimits(
@@ -599,13 +606,15 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	// and waits for it, before closing the backend it revokes through.
 	srv.stopExpiry = lifecycle.StartLocalLeaseExpiry(context.Background(), srv.lessor, leaseSvc, logger)
 
+	// The client gets the gated services. The lock service and the sweeper
+	// above keep the ones they were built over.
 	opts := []embedded.Option{
-		embedded.WithMVCCService(mvccSvc),
+		embedded.WithMVCCService(gate.MVCC(mvccSvc)),
 		embedded.WithTransactionService(txSvc),
 		embedded.WithBatchService(batchSvc),
-		embedded.WithLeaseService(leaseSvc),
-		embedded.WithWatchService(watchSvc),
-		embedded.WithLockService(lockSvc),
+		embedded.WithLeaseService(gate.Lease(leaseSvc)),
+		embedded.WithWatchService(gate.Watch(watchSvc)),
+		embedded.WithLockService(gate.Lock(lockSvc)),
 		embedded.WithIndexService(indexSvc),
 		embedded.WithTimeSeriesService(tsSvc),
 		// Refuses every verb on this single-node host, naming the remedy.

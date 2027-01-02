@@ -149,6 +149,59 @@ func TestNodeCapabilities_Lock(t *testing.T) {
 	}
 }
 
+// TestBuildServerConfig_CarriesTheCoordinationKeys: the server decides from its
+// own configuration which of the MVCC, watch and lease services it serves, so
+// each key set in the config file must reach it.
+func TestBuildServerConfig_CarriesTheCoordinationKeys(t *testing.T) {
+	t.Parallel()
+
+	for _, key := range []string{"mvcc", "watch", "lease"} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "qrdbd.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("mode: standalone\n"+key+":\n  enabled: false\n"), 0o600))
+			fileCfg, err := qrdbconfig.Load(path)
+			require.NoError(t, err)
+			f := &startFlags{host: testBindHost}
+			applyConfigToFlags(newStartCmd(), f, fileCfg)
+
+			cfg, err := buildServerConfig(f)
+			require.NoError(t, err)
+			profile := cfg.EffectiveCapabilities()
+			for _, other := range []string{"mvcc", "watch", "lease"} {
+				assert.Equal(t, other == key, capabilities.TurnedOff(profile, other+".enabled"), other+".enabled")
+			}
+		})
+	}
+}
+
+// TestResolveStartFlags_EtcdListenerNeedsMVCC: `qrdbd start --config` refuses
+// an etcd listener together with mvcc.enabled: false, naming both keys.
+func TestResolveStartFlags_EtcdListenerNeedsMVCC(t *testing.T) {
+	for _, mode := range []string{capabilities.ModeStandalone, capabilities.ModeRaft} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "qrdbd.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("mode: "+mode+`
+mvcc:
+  enabled: false
+databases:
+  - name: default
+    backend: raft
+    etcd:
+      enabled: true
+`), 0o600))
+			cmd, f := newStartCmdWithFlags()
+			require.NoError(t, cmd.ParseFlags([]string{"--config", path}))
+
+			err := resolveStartFlags(cmd, f)
+			var invalid *qrdbconfig.ValidationError
+			require.ErrorAs(t, err, &invalid)
+			assert.Contains(t, err.Error(), "mvcc.enabled")
+			assert.Contains(t, err.Error(), "databases[0].etcd.enabled")
+		})
+	}
+}
+
 // TestNodeCapabilities_Refusals pins that no profile is reported for flags the
 // node cannot start from.
 func TestNodeCapabilities_Refusals(t *testing.T) {

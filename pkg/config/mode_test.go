@@ -251,6 +251,71 @@ func TestEffectiveCapabilities_LockNeedsLeaseAndWatch(t *testing.T) {
 	}
 }
 
+// TestValidate_EtcdListenerNeedsMVCC: an etcd listener cannot answer without
+// the MVCC service, so the two settings are refused at load, in one error that
+// names both keys, whichever database holds the listener.
+func TestValidate_EtcdListenerNeedsMVCC(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		mvcc    *bool
+		etcd    *DatabaseEtcdConfig
+		refused bool
+	}{
+		{"mvcc off, etcd on", boolPtr(false), &DatabaseEtcdConfig{Enabled: true}, true},
+		{"mvcc off, etcd off", boolPtr(false), &DatabaseEtcdConfig{}, false},
+		{"mvcc off, no etcd section", boolPtr(false), nil, false},
+		{"mvcc on, etcd on", boolPtr(true), &DatabaseEtcdConfig{Enabled: true}, false},
+		{"mvcc unset, etcd on", nil, &DatabaseEtcdConfig{Enabled: true}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.MVCC.Enabled = tt.mvcc
+			cfg.Databases = []DatabaseConfig{{Name: "first", Backend: "raft"}, {Name: "second", Backend: "raft", Etcd: tt.etcd}}
+			err := cfg.Validate()
+			if !tt.refused {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+			var invalid *ValidationError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("Validate() = %v, want *ValidationError", err)
+			}
+			for _, key := range []string{"databases[1].etcd.enabled", "mvcc.enabled"} {
+				if !strings.Contains(err.Error(), key) {
+					t.Errorf("error %q does not name %s", err, key)
+				}
+			}
+		})
+	}
+}
+
+// TestEffectiveCapabilities_MarksTheKeysSetToFalse: the profile carries which
+// of the three keys the operator set to false, in each mode; the refusal of a
+// call reads the same profile.
+func TestEffectiveCapabilities_MarksTheKeysSetToFalse(t *testing.T) {
+	keys := []string{"mvcc.enabled", "watch.enabled", "lease.enabled"}
+	for mode, newConfig := range map[string]func() *Config{
+		capabilities.ModeStandalone: standaloneConfig, capabilities.ModeRaft: validConfig,
+	} {
+		for off := -1; off < len(keys); off++ {
+			cfg := newConfig()
+			for i, field := range []**bool{&cfg.MVCC.Enabled, &cfg.Watch.Enabled, &cfg.Lease.Enabled} {
+				if i == off {
+					*field = boolPtr(false)
+				}
+			}
+			caps := cfg.EffectiveCapabilities()
+			for i, key := range keys {
+				if got := capabilities.TurnedOff(caps, key); got != (i == off) {
+					t.Errorf("%s, key %d off: TurnedOff(%s) = %v", mode, off, key, got)
+				}
+			}
+		}
+	}
+}
+
 // TestEffectiveCapabilities_TagFeaturesTrackRegistration verifies the
 // build-tag gate flows through the profile.
 func TestEffectiveCapabilities_TagFeaturesTrackRegistration(t *testing.T) {

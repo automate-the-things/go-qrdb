@@ -41,7 +41,7 @@ engine, so the families above are served whatever the backend, and the
 capability report says `mvcc`, `watch`, `lease` and `lock` true on every one.
 
 MCP has no stream, so its SDK client watches by polling with a start revision
-to stay gap-free. On a raft `sm_type` that keeps no revision history, the first
+to stay gap-free, also with `mvcc.enabled: false`. On a raft `sm_type` that keeps no revision history, the first
 poll after an event needs replay, and the watch ends with the typed
 `WatchStartRevisionUnsupportedError` rather than silently dropping changes
 between polls.
@@ -51,7 +51,14 @@ between polls.
 A capability the node cannot serve — the etcd listener on a standalone node, or
 a family its raft `sm_type` lacks — refuses with
 `*service.CapabilityUnsupportedError`, whose message names the refused service
-and, for a mode refusal, the remedy **`requires mode: raft`**.
+and, for a mode refusal, the remedy **`requires mode: raft`**. A service that
+`mvcc.enabled`, `watch.enabled` or `lease.enabled` turns off refuses with the
+same type, and the message names the key, for example `lock: service turned off
+by lease.enabled: false`.
+
+Some transports return a watch's refusal as the first answer of the stream: a
+canceled `WatchResponse` whose `CancelReason` carries the message. `qrdb watch`
+prints it as `watch canceled: <reason>` and exits 0.
 
 A membership or snapshot call on a standalone node fails in `LocalBackend` with
 `backend.ClusterOperationError` (`backend: cluster operation not supported:

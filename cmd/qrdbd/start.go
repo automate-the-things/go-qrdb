@@ -415,8 +415,9 @@ type startFlags struct {
 	// package defaults.
 	leaseConfig qrdbconfig.LeaseConfig
 
-	// mvccConfig is the mvcc section of the YAML config; only the capability
-	// report reads it (nodeCapabilities).
+	// mvccConfig is the mvcc section of the YAML config; its enabled
+	// key reaches the capability report (nodeCapabilities) and the check that
+	// refuses it together with an etcd listener (resolveStartFlags).
 	mvccConfig qrdbconfig.MVCCConfig
 
 	// tenantConfig holds the tenant defaults (default quotas + entitlements)
@@ -556,7 +557,8 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 
 	// One validation path for both branches above (go-qrdb#548): overlay
 	// the handful of fields flags can actually move -- Auth.Enabled, Seal,
-	// Databases -- onto qrdbconfig.DefaultConfig(), the SAME starting point
+	// Databases -- and the mvcc.enabled key Databases is judged against onto
+	// qrdbconfig.DefaultConfig(), the SAME starting point
 	// qrdbconfig.Load uses before its own overlay, and run the result
 	// through config.Validate. That catches a flag-only request's
 	// auth/seal mismatch here, with the SAME typed ValidationError the
@@ -577,6 +579,8 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 	validateCfg.Auth.ClusterTrustDomain = f.clusterTrustDomain
 	validateCfg.Seal = f.sealConfig
 	validateCfg.Databases = f.databases
+	// A database's etcd listener is refused with mvcc.enabled: false.
+	validateCfg.MVCC.Enabled = f.mvccConfig.Enabled
 	if err := validateCfg.Validate(); err != nil {
 		return err
 	}
@@ -3748,6 +3752,10 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 		},
 		CORS:      f.cors,
 		Transport: f.transport,
+		// The server refuses the services these sections turn off.
+		MVCC:  f.mvccConfig,
+		Watch: f.watchConfig,
+		Lease: f.leaseConfig,
 		Protocols: qrdbconfig.ProtocolsConfig{
 			REST:       f.enableREST,
 			GRPC:       f.enableGRPC,
@@ -3826,13 +3834,8 @@ func nodeCapabilities(f *startFlags) (capabilities.Capabilities, error) {
 	// (databases[0]).
 	cfg.Seal = f.sealConfig
 	cfg.Databases = f.databases
-	// RAG is reported from the providers buildEmbeddingAndRAG builds it from,
-	// mvcc, lease and watch (and lock, which needs the last two) from their
-	// enabled keys.
+	// RAG is reported from the providers buildEmbeddingAndRAG builds it from.
 	cfg.Embedding = f.embeddingConfig
-	cfg.MVCC = f.mvccConfig
-	cfg.Watch = f.watchConfig
-	cfg.Lease = f.leaseConfig
 	profile := cfg.EffectiveCapabilities()
 	if cfg.IsStandalone() {
 		return profile, nil

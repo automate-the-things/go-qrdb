@@ -30,6 +30,10 @@ methods. Every transport checks `watch:watch` for both.
 | `prev_kv` | bool | false | include the previous value in each event (REST query parameter `prev-kv`) |
 | `progress_notify` | bool | false | emit one progress response after the replay completes, carrying a cursor safe to resume from: every matching event at or below its revision, all of a transaction's included, arrives before it; not accepted on REST |
 
+MCP's `qrdb_watch` collects events for `timeout_seconds` and answers once. Its
+result carries `next_revision`: pass it as the next call's `start_revision` to
+miss nothing in between. It is absent on a store that keeps no revision history.
+
 REST selects the key with the `key` query parameter on `GET /watch`; adding
 `prefix=true` makes `key` a prefix. It answers with Server-Sent Events.
 
