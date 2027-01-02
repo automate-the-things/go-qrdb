@@ -14,7 +14,6 @@
 package rest
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -80,6 +79,34 @@ func startL4RelayServer(t *testing.T, listener *tls.Config, relay *l4relay.Serve
 	return srv
 }
 
+// l4RelayOf returns the relay of a node of the cluster pool is the CA of.
+func l4RelayOf(t *testing.T, pool *x509.CertPool) *l4relay.Server {
+	t.Helper()
+	return &l4relay.Server{ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain}
+}
+
+// takeL4Tunnels runs handle on each connection relayed to the target of
+// l4RelayHeader, one after the other, and closes it when handle returns. It
+// returns relay.
+func takeL4Tunnels(t *testing.T, relay *l4relay.Server, handle func(conn net.Conn)) *l4relay.Server {
+	t.Helper()
+	ln := relay.Relayed(l4RelayHeader().Target)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			handle(conn)
+			_ = conn.Close()
+		}
+	}()
+	return relay
+}
+
+func echoL4Tunnel(conn net.Conn) { _, _ = io.Copy(conn, conn) }
+
 func l4RelayHeader() l4relay.Header {
 	return l4relay.Header{
 		Tenant: "acme", ClientAddr: netip.MustParseAddrPort("192.0.2.7:40123"), Target: "rest",
@@ -87,19 +114,17 @@ func l4RelayHeader() l4relay.Header {
 }
 
 // TestServer_L4RelayProtocolReachesTheTunnel pins that the REST listener hands
-// a connection that negotiated the relay tunnel's protocol to its relay, past
-// the server's request timeouts and beside the HTTP it goes on serving, and
-// that a tunnel in use ends with the server.
+// a connection that negotiated the relay tunnel's protocol to its relay, which
+// gives it to the listener that took its target, past the server's request
+// timeouts and beside the HTTP it goes on serving, and that a tunnel in use
+// ends with the server.
 func TestServer_L4RelayProtocolReachesTheTunnel(t *testing.T) {
 	listener, peer, pool := l4RelayTLS(t)
-	headers := make(chan l4relay.Header, 1)
-	srv := startL4RelayServer(t, listener, &l4relay.Server{
-		ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain,
-		Handle: func(_ context.Context, h l4relay.Header, conn net.Conn) {
-			headers <- h
-			_, _ = io.Copy(conn, conn)
-		},
-	})
+	clients := make(chan string, 1)
+	srv := startL4RelayServer(t, listener, takeL4Tunnels(t, l4RelayOf(t, pool), func(conn net.Conn) {
+		clients <- conn.RemoteAddr().String()
+		echoL4Tunnel(conn)
+	}))
 
 	want := l4RelayHeader()
 	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, want)
@@ -112,7 +137,7 @@ func TestServer_L4RelayProtocolReachesTheTunnel(t *testing.T) {
 	_, err = io.ReadFull(conn, echoed)
 	require.NoError(t, err)
 	assert.Equal(t, "client bytes", string(echoed))
-	assert.Equal(t, want, <-headers)
+	assert.Equal(t, want.ClientAddr.String(), <-clients)
 
 	transport := &http.Transport{TLSClientConfig: peer.Clone(), ForceAttemptHTTP2: true}
 	defer transport.CloseIdleConnections()
@@ -144,10 +169,7 @@ func TestServer_L4RelayTunnelOutlivesItsAdmission(t *testing.T) {
 	const admission = 10*time.Second + 500*time.Millisecond
 
 	listener, peer, pool := l4RelayTLS(t)
-	srv := startL4RelayServer(t, listener, &l4relay.Server{
-		ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain,
-		Handle: func(_ context.Context, _ l4relay.Header, conn net.Conn) { _, _ = io.Copy(conn, conn) },
-	})
+	srv := startL4RelayServer(t, listener, takeL4Tunnels(t, l4RelayOf(t, pool), echoL4Tunnel))
 	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
@@ -162,10 +184,9 @@ func TestServer_L4RelayTunnelOutlivesItsAdmission(t *testing.T) {
 // refuses a peer without a node's certificate, which its handshake accepts.
 func TestServer_L4RelayPeerThatIsNoNodeRefused(t *testing.T) {
 	listener, peer, pool := l4RelayTLS(t)
-	srv := startL4RelayServer(t, listener, &l4relay.Server{
-		ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain,
-		Handle: func(context.Context, l4relay.Header, net.Conn) { t.Error("a refused peer reached the handler") },
-	})
+	srv := startL4RelayServer(t, listener, takeL4Tunnels(t, l4RelayOf(t, pool), func(net.Conn) {
+		t.Error("a refused peer reached the listener")
+	}))
 	// Dial opens no tunnel without a node's certificate: this peer writes the
 	// header itself.
 	peer.Certificates = nil
@@ -213,13 +234,10 @@ func TestServer_L4RelayPeerWithoutStandingRefused(t *testing.T) {
 	listener, peer, pool := l4RelayTLS(t)
 	reg := peerstanding.NewRegistry()
 	handled := make(chan struct{}, 2)
-	srv := startL4RelayServer(t, listener, &l4relay.Server{
-		ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain,
-		Handle: func(_ context.Context, _ l4relay.Header, conn net.Conn) {
-			handled <- struct{}{}
-			_, _ = io.Copy(conn, io.LimitReader(conn, 4))
-		},
-	}, WithPeerStanding(reg))
+	srv := startL4RelayServer(t, listener, takeL4Tunnels(t, l4RelayOf(t, pool), func(conn net.Conn) {
+		handled <- struct{}{}
+		_, _ = io.Copy(conn, io.LimitReader(conn, 4))
+	}), WithPeerStanding(reg))
 	thumbprint := user.ComputeSPKIThumbprint(peer.Certificates[0].Leaf)
 
 	reg.SetStanding(thumbprint, &peerstanding.Refusal{Reason: peerstanding.ReasonStateRejected})
@@ -229,7 +247,7 @@ func TestServer_L4RelayPeerWithoutStandingRefused(t *testing.T) {
 		_, err = conn.Write([]byte("ping"))
 	}
 	requireL4TunnelClosed(t, conn, err)
-	assert.Empty(t, handled, "a peer without standing reached the handler")
+	assert.Empty(t, handled, "a peer without standing reached the listener")
 
 	reg.SetStanding(thumbprint, nil)
 	conn, err = l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
@@ -243,10 +261,7 @@ func TestServer_L4RelayPeerWithoutStandingRefused(t *testing.T) {
 func TestServer_L4RelayTunnelClosedWithItsPeer(t *testing.T) {
 	listener, peer, pool := l4RelayTLS(t)
 	reg := peerstanding.NewRegistry()
-	srv := startL4RelayServer(t, listener, &l4relay.Server{
-		ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain,
-		Handle: func(_ context.Context, _ l4relay.Header, conn net.Conn) { _, _ = io.Copy(conn, conn) },
-	}, WithPeerStanding(reg))
+	srv := startL4RelayServer(t, listener, takeL4Tunnels(t, l4RelayOf(t, pool), echoL4Tunnel), WithPeerStanding(reg))
 	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()

@@ -33,6 +33,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
@@ -57,7 +58,7 @@ const (
 
 var (
 	errNoTLSConfig = errors.New("l4relay: no TLS configuration to dial with")
-	errNoHandler   = errors.New("l4relay: no handler for accepted tunnels")
+	errNoListener  = errors.New("l4relay: no listener of this node takes tunnels")
 	errNoPeerCert  = errors.New("no certificate")
 	errNoClusterCA = errors.New("no cluster CA to verify it against")
 	errNoOwnCert   = errors.New("l4relay: this node presented no certificate, so the cluster's trust domain is not known")
@@ -277,8 +278,9 @@ func checkNegotiated(cs tls.ConnectionState) error {
 	return nil
 }
 
-// Server is the serving node's end of the tunnel. Its fields are set before
-// the first ServeConn and not changed after.
+// Server is the serving node's end of the tunnel. Each of the node's listeners
+// takes its tunnels with Relayed. The fields are set before the first ServeConn
+// and not changed after.
 type Server struct {
 	// ClusterCAs verifies the peer's certificate. The listener's own
 	// verification is not enough: a listener that also trusts tenants' client
@@ -293,25 +295,24 @@ type Server struct {
 	// error. Its ctx ends when the time to admit the tunnel does. Nil means
 	// revocation is not enforced.
 	CheckRevocation func(ctx context.Context, cert *x509.Certificate) error
-	// Handle takes an accepted tunnel, positioned after its header, and
-	// returns when it is done with it. ctx ends with the tunnel's server.
-	// Required.
-	Handle func(ctx context.Context, h Header, conn net.Conn)
+
+	mu      sync.Mutex
+	relayed map[string]*relayedListener // by target
 }
 
 // ServeConn serves one connection that negotiated one of Protocols: it proves
 // the peer is a node of the cluster, reads the header and hands the connection
-// to Handle. It closes conn when Handle returns or ctx ends, and in every case
-// before it returns. The handshake, the peer's checks and the header share one
-// bound of headerTimeout, which does not apply to Handle. The error says why a
-// connection was refused.
+// to the listener the header names. It closes conn when that listener's server
+// does or ctx ends, and in every case before it returns. The handshake, the
+// peer's checks and the header share one bound of headerTimeout, which does not
+// apply to the accepted tunnel. The error says why a connection was refused.
 func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
-	if s.Handle == nil {
-		return errNoHandler
+	if !s.takesTunnels() {
+		return errNoListener
 	}
 	admission, admitted := context.WithTimeout(ctx, headerTimeout)
 	defer admitted()
@@ -342,8 +343,7 @@ func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 		return fmt.Errorf("l4relay: clear tunnel header bound: %w", err)
 	}
 	admitted()
-	s.Handle(ctx, h, conn)
-	return nil
+	return s.deliver(ctx, h, conn)
 }
 
 // checkPeer proves the peer is a node of this cluster: a client certificate the

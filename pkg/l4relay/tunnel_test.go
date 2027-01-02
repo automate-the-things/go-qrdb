@@ -188,6 +188,43 @@ func serveOne(t *testing.T, ctx context.Context, cfg *tls.Config, srv *Server) (
 	return ln.Addr().String(), done
 }
 
+// server returns a server of ca's cluster that no listener takes tunnels from.
+func (ca *testCA) server(t *testing.T) *Server {
+	t.Helper()
+	return &Server{ClusterCAs: ca.pool(), TrustDomain: testTrustDomain}
+}
+
+// takeTunnels runs handle on each connection relayed to the target of
+// testHeader, one after the other, and closes it when handle returns. It
+// returns srv.
+func takeTunnels(t *testing.T, srv *Server, handle func(conn *relayedConn)) *Server {
+	t.Helper()
+	ln := srv.Relayed(testHeader().Target)
+	var serving sync.WaitGroup
+	serving.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			handle(conn.(*relayedConn))
+			_ = conn.Close()
+		}
+	})
+	t.Cleanup(func() {
+		_ = ln.Close()
+		serving.Wait()
+	})
+	return srv
+}
+
+// takeNoTunnel fails the test when a connection is relayed to the target of
+// testHeader. It returns srv.
+func takeNoTunnel(t *testing.T, srv *Server) *Server {
+	t.Helper()
+	return takeTunnels(t, srv, func(*relayedConn) { t.Error("a refused tunnel reached the listener") })
+}
+
 func waitServed(t *testing.T, served <-chan error) error {
 	t.Helper()
 	select {
@@ -215,14 +252,10 @@ func TestTunnel_HeaderRoundTrip(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var got Header
 			var payload []byte
-			srv := &Server{
-				ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
-				CheckRevocation: func(context.Context, *x509.Certificate) error { return nil },
-				Handle: func(_ context.Context, h Header, conn net.Conn) {
-					got = h
-					payload, _ = io.ReadAll(conn)
-				},
-			}
+			srv := takeTunnels(t, ca.server(t), func(conn *relayedConn) {
+				got = conn.header
+				payload, _ = io.ReadAll(conn)
+			})
 			addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
 
 			cfg := ca.dialConfig(ca.node(t))
@@ -299,10 +332,7 @@ func TestTunnel_RefusesPeerThatIsNotANode(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			srv := &Server{
-				ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
-				Handle: func(context.Context, Header, net.Conn) { t.Error("a refused peer reached the handler") },
-			}
+			srv := takeNoTunnel(t, ca.server(t))
 			if tc.change != nil {
 				tc.change(srv)
 			}
@@ -466,10 +496,7 @@ func TestTunnel_DialWithCallbackCertificateAndSessionCache(t *testing.T) {
 		ClientSessionCache:   tls.NewLRUClientSessionCache(1),
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &node, nil },
 	}
-	srv := &Server{
-		ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
-		Handle: func(_ context.Context, _ Header, conn net.Conn) { _, _ = conn.Write([]byte("x")) },
-	}
+	srv := takeTunnels(t, ca.server(t), func(conn *relayedConn) { _, _ = conn.Write([]byte("x")) })
 	for range 2 {
 		addr, served := serveOne(t, t.Context(), serverCfg, srv)
 		conn, err := Dial(t.Context(), addr, cfg, testHeader())
@@ -493,10 +520,8 @@ func TestTunnel_NodeCertificateFromAnIntermediate(t *testing.T) {
 	t.Run("accepted by both ends", func(t *testing.T) {
 		serverCfg := root.serverConfig(t, Protocols...)
 		serverCfg.Certificates = []tls.Certificate{issuing.nodeWithChain(t, issuing)}
-		addr, served := serveOne(t, t.Context(), serverCfg, &Server{
-			ClusterCAs: root.pool(), TrustDomain: testTrustDomain,
-			Handle: func(_ context.Context, _ Header, conn net.Conn) { _, _ = conn.Write([]byte("x")) },
-		})
+		srv := takeTunnels(t, root.server(t), func(conn *relayedConn) { _, _ = conn.Write([]byte("x")) })
+		addr, served := serveOne(t, t.Context(), serverCfg, srv)
 		conn, err := Dial(t.Context(), addr, root.dialConfig(issuing.nodeWithChain(t, issuing)), testHeader())
 		require.NoError(t, err)
 		defer func() { _ = conn.Close() }()
@@ -507,10 +532,7 @@ func TestTunnel_NodeCertificateFromAnIntermediate(t *testing.T) {
 	})
 
 	t.Run("foreign chain refused", func(t *testing.T) {
-		addr, served := serveOne(t, t.Context(), root.serverConfig(t, Protocols...), &Server{
-			ClusterCAs: root.pool(), TrustDomain: testTrustDomain,
-			Handle: func(context.Context, Header, net.Conn) { t.Error("Handle ran for a node of a foreign CA") },
-		})
+		addr, served := serveOne(t, t.Context(), root.serverConfig(t, Protocols...), takeNoTunnel(t, root.server(t)))
 		conn, err := Dial(t.Context(), addr,
 			root.dialConfig(foreignIssuing.nodeWithChain(t, foreignIssuing, foreign)), testHeader())
 		if err == nil {
@@ -530,11 +552,11 @@ func TestTunnel_NodeCertificateFromAnIntermediate(t *testing.T) {
 func TestTunnel_UnsetTrustDomainIsTheClusterDefault(t *testing.T) {
 	ca := newTestCA(t)
 	both := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
-	open := func(t *testing.T, trustDomain string, handle func(context.Context, Header, net.Conn)) error {
+	open := func(t *testing.T, trustDomain string, take func(*testing.T, *Server) *Server) error {
 		cert := ca.issue(t, "spiffe://"+trustDomain+"/node/node-1", both...)
 		serverCfg := ca.serverConfig(t, Protocols...)
 		serverCfg.Certificates = []tls.Certificate{cert}
-		addr, served := serveOne(t, t.Context(), serverCfg, &Server{ClusterCAs: ca.pool(), Handle: handle})
+		addr, served := serveOne(t, t.Context(), serverCfg, take(t, &Server{ClusterCAs: ca.pool()}))
 		conn, err := Dial(t.Context(), addr, ca.dialConfig(cert), testHeader())
 		if err == nil {
 			defer func() { _ = conn.Close() }()
@@ -543,12 +565,12 @@ func TestTunnel_UnsetTrustDomainIsTheClusterDefault(t *testing.T) {
 	}
 
 	t.Run("default", func(t *testing.T) {
-		require.NoError(t, open(t, config.DefaultClusterTrustDomain, func(context.Context, Header, net.Conn) {}))
+		require.NoError(t, open(t, config.DefaultClusterTrustDomain, func(t *testing.T, srv *Server) *Server {
+			return takeTunnels(t, srv, func(*relayedConn) {})
+		}))
 	})
 	t.Run("foreign", func(t *testing.T) {
-		err := open(t, "other.test", func(context.Context, Header, net.Conn) {
-			t.Error("Handle ran for a node of a foreign trust domain")
-		})
+		err := open(t, "other.test", takeNoTunnel)
 		var refused *peerError
 		require.ErrorAs(t, err, &refused)
 		assert.ErrorIs(t, err, spiffe.ErrTrustDomainMismatch)
@@ -559,10 +581,7 @@ func TestTunnel_UnsetTrustDomainIsTheClusterDefault(t *testing.T) {
 // version open no tunnel, on either side.
 func TestTunnel_UnknownWireVersionRefused(t *testing.T) {
 	ca := newTestCA(t)
-	srv := &Server{
-		ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
-		Handle: func(context.Context, Header, net.Conn) { t.Error("an unknown version reached the handler") },
-	}
+	srv := takeNoTunnel(t, ca.server(t))
 
 	t.Run("the serving node's handshake refuses a later version", func(t *testing.T) {
 		addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
@@ -643,14 +662,11 @@ func TestTunnel_SplicesBothWaysAndHalfCloses(t *testing.T) {
 
 	var got []byte
 	var readErr, writeErr error
-	srv := &Server{
-		ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
-		Handle: func(_ context.Context, _ Header, conn net.Conn) {
-			// Returns only at the client's half-close; the answer follows it.
-			got, readErr = io.ReadAll(conn)
-			_, writeErr = conn.Write(answer)
-		},
-	}
+	srv := takeTunnels(t, ca.server(t), func(conn *relayedConn) {
+		// Returns only at the client's half-close; the answer follows it.
+		got, readErr = io.ReadAll(conn)
+		_, writeErr = conn.Write(answer)
+	})
 	addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
 	tunnel, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
 	require.NoError(t, err)
@@ -725,10 +741,7 @@ func TestTunnel_OversizeHeaderRefused(t *testing.T) {
 	assert.Contains(t, err.Error(), "over the limit")
 
 	ca := newTestCA(t)
-	srv := &Server{
-		ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
-		Handle: func(context.Context, Header, net.Conn) { t.Error("an oversize header reached the handler") },
-	}
+	srv := takeNoTunnel(t, ca.server(t))
 	addr, served := serveOne(t, t.Context(), ca.serverConfig(t, Protocols...), srv)
 	cfg := ca.dialConfig(ca.node(t))
 	cfg.NextProtos = Protocols
@@ -816,13 +829,10 @@ func TestTunnel_ServeConnEndsWithContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	handling := make(chan struct{})
-	srv := &Server{
-		ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
-		Handle: func(_ context.Context, _ Header, conn net.Conn) {
-			close(handling)
-			_, _ = io.Copy(io.Discard, conn)
-		},
-	}
+	srv := takeTunnels(t, ca.server(t), func(conn *relayedConn) {
+		close(handling)
+		_, _ = io.Copy(io.Discard, conn)
+	})
 	addr, served := serveOne(t, ctx, ca.serverConfig(t, Protocols...), srv)
 	conn, err := Dial(t.Context(), addr, ca.dialConfig(ca.node(t)), testHeader())
 	require.NoError(t, err)
@@ -830,7 +840,7 @@ func TestTunnel_ServeConnEndsWithContext(t *testing.T) {
 	select {
 	case <-handling:
 	case <-time.After(testWait):
-		t.Fatal("the tunnel did not reach the handler")
+		t.Fatal("the tunnel did not reach the listener")
 	}
 	cancel()
 	require.NoError(t, waitServed(t, served))
@@ -839,22 +849,26 @@ func TestTunnel_ServeConnEndsWithContext(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF)
 }
 
-func TestTunnel_ServeConnWithoutHandlerRefuses(t *testing.T) {
+// TestTunnel_ServeConnWithoutListenerRefuses pins that a node none of whose
+// listeners takes tunnels refuses each, before its handshake.
+func TestTunnel_ServeConnWithoutListenerRefuses(t *testing.T) {
+	srv := newTestCA(t).server(t)
+	require.NoError(t, srv.Relayed("grpc").Close())
 	near, far := net.Pipe()
 	defer func() { _ = far.Close() }()
-	require.ErrorIs(t, (&Server{}).ServeConn(t.Context(), tls.Server(near, &tls.Config{MinVersion: tls.VersionTLS13})), errNoHandler)
+	err := srv.ServeConn(t.Context(), tls.Server(near, &tls.Config{MinVersion: tls.VersionTLS13}))
+	require.ErrorIs(t, err, errNoListener)
 }
 
 // TestTunnel_SilentPeerTimesOut pins that a peer that connects and sends
 // nothing does not hold the connection.
 func TestTunnel_SilentPeerTimesOut(t *testing.T) {
-	cfg := newTestCA(t).serverConfig(t, Protocols...)
+	ca := newTestCA(t)
+	cfg := ca.serverConfig(t, Protocols...)
 	synctest.Test(t, func(t *testing.T) {
 		near, far := net.Pipe()
 		defer func() { _ = near.Close() }()
-		srv := &Server{
-			Handle: func(context.Context, Header, net.Conn) { t.Error("no header, but the handler ran") },
-		}
+		srv := takeNoTunnel(t, ca.server(t))
 		started := time.Now()
 		require.ErrorIs(t, srv.ServeConn(t.Context(), tls.Server(far, cfg)), os.ErrDeadlineExceeded)
 		assert.Equal(t, headerTimeout, time.Since(started))
@@ -892,14 +906,11 @@ func TestTunnel_StalledRevocationCheckTimesOut(t *testing.T) {
 		ca := newTestCA(t)
 		_, serving, _ := relayOverPipe(t, ca)
 		started := time.Now()
-		srv := &Server{
-			ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
-			CheckRevocation: func(ctx context.Context, _ *x509.Certificate) error {
-				<-ctx.Done()
-				assert.Equal(t, headerTimeout, time.Since(started))
-				return ctx.Err()
-			},
-			Handle: func(context.Context, Header, net.Conn) { t.Error("Handle ran for a peer that was not checked") },
+		srv := takeNoTunnel(t, ca.server(t))
+		srv.CheckRevocation = func(ctx context.Context, _ *x509.Certificate) error {
+			<-ctx.Done()
+			assert.Equal(t, headerTimeout, time.Since(started))
+			return ctx.Err()
 		}
 		err := srv.ServeConn(t.Context(), serving)
 		var refused *peerError
@@ -910,26 +921,19 @@ func TestTunnel_StalledRevocationCheckTimesOut(t *testing.T) {
 
 // TestTunnel_AcceptedTunnelOutlivesItsAdmission pins that the bound on the
 // header ends with the header: after it the tunnel still carries bytes both
-// ways, and the context Handle was given is the server's.
+// ways.
 func TestTunnel_AcceptedTunnelOutlivesItsAdmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ca := newTestCA(t)
 		relaying, serving, sent := relayOverPipe(t, ca)
-		srv := &Server{
-			ClusterCAs: ca.pool(), TrustDomain: testTrustDomain,
-			CheckRevocation: func(context.Context, *x509.Certificate) error { return nil },
-			Handle: func(ctx context.Context, _ Header, conn net.Conn) {
-				_, bounded := ctx.Deadline()
-				assert.False(t, bounded, "Handle's context has a deadline")
-				<-time.After(2 * headerTimeout)
-				assert.NoError(t, ctx.Err())
-				got := make([]byte, 4)
-				if _, err := io.ReadFull(conn, got); assert.NoError(t, err) {
-					_, err = conn.Write(got)
-					assert.NoError(t, err)
-				}
-			},
-		}
+		srv := takeTunnels(t, ca.server(t), func(conn *relayedConn) {
+			<-time.After(2 * headerTimeout)
+			got := make([]byte, 4)
+			if _, err := io.ReadFull(conn, got); assert.NoError(t, err) {
+				_, err = conn.Write(got)
+				assert.NoError(t, err)
+			}
+		})
 		served := make(chan error, 1)
 		go func() { served <- srv.ServeConn(t.Context(), serving) }()
 		<-sent
