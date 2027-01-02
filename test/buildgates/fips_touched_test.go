@@ -151,11 +151,14 @@ func fipsTouchedRepo(t *testing.T, changes ...[]string) (string, []string) {
 }
 
 // fipsTouchedGit runs git in dir, without the caller's git configuration,
-// and returns its trimmed output.
+// and returns its trimmed output. Automatic maintenance is off: git commit
+// leaves it running after it returns, and the full repack git 2.54 may start
+// there deletes loose objects while the next commands write and read them, so
+// a commit made a moment before is gone ("invalid reference", #4014).
 func fipsTouchedGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=fips-touched", "-c", "user.email=fips-touched@example.invalid",
-		"-c", "commit.gpgsign=false"}, args...)...)
+		"-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
