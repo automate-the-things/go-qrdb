@@ -298,6 +298,7 @@ func (s *CertEnrollmentService) MintDelegation(ctx context.Context, req *MintDel
 	if err != nil {
 		return nil, err
 	}
+	s.settleClientTrust(ctx, own)
 	return &IssuedDelegation{
 		TenantID:  own,
 		Principal: g.Principal,
