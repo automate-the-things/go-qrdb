@@ -208,6 +208,23 @@ func (e *FactorListChangingError) Error() string {
 // Unwrap returns the sentinel error so errors.Is succeeds.
 func (e *FactorListChangingError) Unwrap() error { return ErrFactorListChanging }
 
+// FactorUsageRecorder is implemented by a factor service that can write a
+// passkey's signature counter as part of the sign-in that proved it.
+//
+// It is reached by type assertion, and it is mandatory for a sign-in with a
+// fido2 factor: the login ceremony refuses that sign-in when the factor
+// service does not implement it.
+type FactorUsageRecorder interface {
+	// RecordUsage writes signCount and usedAt on the fido2 factor seen, the
+	// record the verifier was handed. It compares and writes in one step:
+	// when the stored signature counter, last use or revocation is no longer
+	// the one in seen, nothing is written and the call returns
+	// *auth.FactorUsageConflictError. A record that has never held a counter
+	// takes its first one here. A store that can guard no write refuses the
+	// call with *auth.InvalidFactorError, as does a factor of another type.
+	RecordUsage(ctx context.Context, seen *auth.AuthFactor, signCount uint32, usedAt time.Time) error
+}
+
 // AttestationRecorder is the trusted-server path for recording what an
 // enrollment ceremony PROVED about a factor. It is the ONE way an enrollment
 // writes inside the server-owned attest_* and passkey_* metadata namespaces
@@ -327,6 +344,7 @@ type userAuthFactorService struct {
 // AND auth.FactorStore (so it can be passed to LoginResolver directly).
 var (
 	_ UserAuthFactorServicer = (*userAuthFactorService)(nil)
+	_ FactorUsageRecorder    = (*userAuthFactorService)(nil)
 	_ auth.FactorStore       = (*userAuthFactorService)(nil)
 )
 
@@ -1456,7 +1474,7 @@ func (s *userAuthFactorService) Relabel(ctx context.Context, factorID string, la
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.updateFactor(ctx, factorID, func(factor *auth.AuthFactor) error {
+	return s.updateFactor(ctx, factorID, nil, func(factor *auth.AuthFactor) error {
 		if factor.RevokedAt != nil {
 			return &auth.FactorRevokedError{FactorID: factor.ID}
 		}
@@ -1478,10 +1496,57 @@ func (s *userAuthFactorService) MarkUsed(ctx context.Context, factorID string, t
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.updateFactor(ctx, factorID, func(factor *auth.AuthFactor) error {
+	return s.updateFactor(ctx, factorID, nil, func(factor *auth.AuthFactor) error {
 		factor.LastUsedAt = &ts
 		return nil
 	})
+}
+
+// RecordUsage implements FactorUsageRecorder.
+func (s *userAuthFactorService) RecordUsage(ctx context.Context, seen *auth.AuthFactor, signCount uint32, usedAt time.Time) error {
+	if seen == nil || seen.ID == "" {
+		return &auth.InvalidFactorError{Reason: "no factor to record a usage for"}
+	}
+	if seen.Type != auth.AuthFactorFIDO2 {
+		return &auth.InvalidFactorError{Reason: "a signature counter is recorded on a fido2 factor only"}
+	}
+	swapper, swaps := s.kv.(factorSetStore)
+	if !swaps && s.batchStore() == nil {
+		return &auth.InvalidFactorError{Reason: "the store cannot guard the write of a signature counter"}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updateFactor(ctx, seen.ID, swapper, func(factor *auth.AuthFactor) error {
+		if !sameUsage(seen, factor) {
+			return &auth.FactorUsageConflictError{FactorID: seen.ID}
+		}
+		if factor.Metadata == nil {
+			factor.Metadata = make(map[string]string, 1)
+		}
+		factor.Metadata[auth.MetadataPasskeySignCount] = strconv.FormatUint(uint64(signCount), 10)
+		factor.LastUsedAt = &usedAt
+		return nil
+	})
+}
+
+// sameUsage reports whether two reads of one factor agree on what a sign-in
+// writes or depends on: its type, signature counter, last use and revocation.
+// A counter missing on both sides agrees.
+func sameUsage(a, b *auth.AuthFactor) bool {
+	countA, hasA := a.Metadata[auth.MetadataPasskeySignCount]
+	countB, hasB := b.Metadata[auth.MetadataPasskeySignCount]
+	return a.Type == b.Type && hasA == hasB && countA == countB &&
+		sameInstant(a.LastUsedAt, b.LastUsedAt) && sameInstant(a.RevokedAt, b.RevokedAt)
+}
+
+// sameInstant reports whether two optional times are both absent or name the
+// same instant.
+func sameInstant(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
 }
 
 // updateFactor rewrites a factor's primary record with mutate applied, as a
@@ -1493,8 +1558,9 @@ func (s *userAuthFactorService) MarkUsed(ctx context.Context, factorID string, t
 // so a stale read can never recreate a purged credential. A sealed set
 // refuses the update outright (*FactorSetSealedError): its user is being
 // deleted. A store without guarded batches cannot be purged, so there the
-// write is a plain Put ordered by s.mu. Caller must hold s.mu.
-func (s *userAuthFactorService) updateFactor(ctx context.Context, factorID string, mutate func(*auth.AuthFactor) error) error {
+// write is a CompareAndSwap of the primary record through swapper, or with a
+// nil swapper a plain Put ordered by s.mu. Caller must hold s.mu.
+func (s *userAuthFactorService) updateFactor(ctx context.Context, factorID string, swapper factorSetStore, mutate func(*auth.AuthFactor) error) error {
 	store := s.batchStore()
 	key := primaryKey(factorID)
 	for range factorSetCommitAttempts {
@@ -1525,8 +1591,19 @@ func (s *userAuthFactorService) updateFactor(ctx context.Context, factorID strin
 		}
 		if store == nil {
 			// Purge needs guarded batches, so no set on this store is ever
-			// sealed under the write; s.mu orders it with every other writer.
-			return s.kv.Put(ctx, key, data)
+			// sealed under the write.
+			if swapper == nil {
+				// s.mu orders the write with every other writer.
+				return s.kv.Put(ctx, key, data)
+			}
+			swapped, err := swapper.CompareAndSwap(ctx, key, raw, data)
+			if err != nil {
+				return err
+			}
+			if swapped {
+				return nil
+			}
+			continue
 		}
 		if len(setRaw) == 0 {
 			setRaw = nil

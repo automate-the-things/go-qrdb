@@ -1,0 +1,4 @@
+Changed:
+
+- **BREAKING: a factor verifier returns the usage of the proof (#2705).** `embedded.FactorVerifier.Verify` and `embedded.TenantFactorVerifier.VerifyTenant` return `(*transport.FactorUsage, error)`. A verifier of `fido2` factors must return a usage with the authenticator's signature counter; the other types may return nil.
+- **BREAKING: a passkey login records its signature counter before a session is issued (#2705).** `LoginClient.FinishLogin` and `FactorClient.Verify` of the embedded transport write the counter and the last use of a `fido2` factor in one guarded step. They refuse with `FactorVerificationError` when the verifier returned no usage, when the factor changed since it was verified, and when the factor service does not implement `service.FactorUsageRecorder`. The other factor types keep their best-effort last use.

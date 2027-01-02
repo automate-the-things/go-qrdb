@@ -32,6 +32,9 @@ type ContextBinder func(ctx context.Context) (context.Context, error)
 // reach a handler through it, gated or not. The binder's error is returned
 // unchanged. A nil binder makes New fail with *NilContextBinderError. With
 // no binder installed the context is passed through untouched.
+//
+// The login client (Transport.LoginClient) is the one exception: its caller is
+// not signed in yet, so the binder does not run for it.
 func WithContextBinder(b ContextBinder) Option {
 	return func(t *Transport) {
 		t.binder = &contextBinder{bind: b}
@@ -85,10 +88,10 @@ func (e *CeremonyAuthMiddlewareAbsentError) Error() string {
 	return "embedded: " + e.Method + ": a tenant service ceremony call needs the authorization middleware, and this transport has none"
 }
 
-// admit is the one gate every dispatch entry point passes: the sealed-window
-// and awaiting-admin-credential gate, then the context binder. The returned
-// context is the one the entry point hands to the auth middleware and the
-// handler.
+// admit is the one gate every dispatch entry point passes, except the login
+// client's (admitLogin): the sealed-window and awaiting-admin-credential gate,
+// then the context binder. The returned context is the one the entry point
+// hands to the auth middleware and the handler.
 func (t *Transport) admit(ctx context.Context, method string) (context.Context, error) {
 	if err := t.gate(method); err != nil {
 		return ctx, err
@@ -109,6 +112,24 @@ func (t *Transport) admit(ctx context.Context, method string) (context.Context, 
 		return ctx, t.ceremonyRefused(bctx, method, err)
 	}
 	return bctx, nil
+}
+
+// admitLogin is the gate the login client's methods pass instead of admit: the
+// sealed-window and awaiting-admin-credential gate, then the ceremony admission
+// of the caller's context, and not the context binder. The caller of a login is
+// by definition not signed in, so it holds no identity for a ContextBinder to
+// bind, and each login method decides on what the call itself carries: the
+// proof, the bearer or the refresh token. No login method is a tenant service
+// ceremony operation, so a context that carries that identity is refused and
+// the refusal audited, as admit does.
+func (t *Transport) admitLogin(ctx context.Context, method string) error {
+	if err := t.gate(method); err != nil {
+		return err
+	}
+	if err := t.ceremonyAdmitAuthorized(ctx, method); err != nil {
+		return t.ceremonyRefused(ctx, method, err)
+	}
+	return nil
 }
 
 // ceremonyAdmitAuthorized is ceremonyAdmit, and then, for a tenant service

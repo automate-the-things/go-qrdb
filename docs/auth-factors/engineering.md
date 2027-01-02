@@ -350,7 +350,7 @@ func MigrateFactorsToTenants(ctx, shared kvstore.KVStore, resolver, owners, logg
 |---|---|---|
 | `Add`, `AddAttested` | the tenant that **owns the user id**, via `tenant.IdentityIndex`; a caller that may not reach it is refused with `*tenant.CrossTenantDeniedError` | an enrolment must land where the user lives, or the login that follows — begun under the user's tenant — finds nothing and reports a bad credential |
 | `List`, `HasActiveFactor` | the tenant that owns the user id, via `tenant.OwningTenant`; an unreachable or unindexed id routes to the caller's own tenant and finds nothing | the shared by-id read rule; it discloses nothing about where the id lives |
-| `Get`, `Remove`, `Delete`, `Rotate`, `Relabel`, `MarkUsed` | the **context** tenant | a factor id is issued inside a tenant and only travels back to it; there is no index for it and none is wanted |
+| `Get`, `Remove`, `Delete`, `Rotate`, `Relabel`, `MarkUsed`, `RecordUsage` | the **context** tenant | a factor id is issued inside a tenant and only travels back to it; there is no index for it and none is wanted |
 | `LookupByCredentialKey` | the **context** tenant — the tenant the login was begun under | this is the isolation boundary; nothing downstream re-checks it |
 
 The write path is stricter than the read path on purpose. A write routed to
@@ -542,6 +542,33 @@ instance.
   exported as `sdk.ErrSealed`. An embedded caller recognizes both forms
   through the SDK without importing either internal package.
 
+### What a verification writes back, by factor type
+
+`embedded.FactorVerifier.Verify` and `TenantFactorVerifier.VerifyTenant`
+return a `*transport.FactorUsage` with the accepted proof.
+`LoginClient.FinishLogin` and `FactorClient.Verify` act on it by the type of
+the stored factor:
+
+| Factor type | Usage | Write | A write that fails |
+|---|---|---|---|
+| `fido2` | required | `service.FactorUsageRecorder.RecordUsage`: the signature counter and `LastUsedAt`, in one step | refuses with `*transport.FactorVerificationError` |
+| `mtls`, `piv`, `pkcs11` | not read, may be nil | `MarkUsed`: `LastUsedAt` only | is ignored; the proof stands |
+
+- **`RecordUsage` compares before it writes.** It takes the record the
+  verifier was handed. When the stored signature counter, `LastUsedAt` or
+  revocation has changed since, it writes nothing and returns
+  `*auth.FactorUsageConflictError`. Two logins that verified against the same
+  counter therefore cannot both succeed, and a factor revoked during the
+  ceremony logs nobody in.
+- **A login writes the counter after the proof and the `authMethods` policy,
+  and before the session is issued.** If the issuance then fails, the counter
+  stays written: the authenticator has already moved past it.
+- **There is no fallback to `MarkUsed`.** A verifier that returns no usage for
+  a `fido2` factor, and a factor service without `RecordUsage`, are both
+  refused. Falling back would accept a passkey whose counter nobody checks.
+- **A counter that did not advance is the verifier's refusal.** The transport
+  acts on the error `Verify` returns, not on `FactorUsage.CloneWarning`.
+
 ### `LastUsedAt` is detached with `context.WithoutCancel`
 
 `LoginResolver.Resolve` updates `LastUsedAt` in a goroutine so a returning
@@ -655,6 +682,7 @@ Typed errors carrying payload:
 
 | Type | Payload |
 |---|---|
+| `*auth.FactorUsageConflictError` | `FactorID` of the `fido2` factor that changed between its verification and `RecordUsage`. In-process only: a login or verification reports it as `*transport.FactorVerificationError` |
 | `ErrTPMLocked` | `*LockoutStatus` — hardware lockout with recovery time |
 | `ErrPINInvalidWithStatus` | `*LockoutStatus` — wrong PIN with attempt-counter info |
 | `StoragePersistFailedError` | `Key` plus the wrapped `Cause` |

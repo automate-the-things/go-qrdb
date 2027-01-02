@@ -280,11 +280,15 @@ registered.
 ```go
 type certRule struct{ embedded.FactorVerifier }
 
-func (r certRule) Verify(ctx context.Context, f *auth.AuthFactor, c transport.VerifyChallenge) error {
-	if err := r.FactorVerifier.Verify(ctx, f, c); err != nil {
-		return err // *embedded.MTLSProofError or *auth.FactorRevokedError
+func (r certRule) Verify(ctx context.Context, f *auth.AuthFactor, c transport.VerifyChallenge) (*transport.FactorUsage, error) {
+	usage, err := r.FactorVerifier.Verify(ctx, f, c)
+	if err != nil {
+		return nil, err // *embedded.MTLSProofError or *auth.FactorRevokedError
 	}
-	return hostRule(ctx, f)
+	if err := hostRule(ctx, f); err != nil {
+		return nil, err
+	}
+	return usage, nil
 }
 
 node.WithLoginFactorVerifier(certRule{embedded.NewMTLSFactorVerifier()})

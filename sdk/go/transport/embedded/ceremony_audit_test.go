@@ -109,6 +109,48 @@ func TestCeremonyRefused_EveryRefusalIsAudited(t *testing.T) {
 	}
 }
 
+// TestLoginClient_CeremonyContextRefused: the login client skips the context
+// binder, not the ceremony admission: each of its methods refuses a tenant
+// service ceremony context and audits the refusal.
+func TestLoginClient_CeremonyContextRefused(t *testing.T) {
+	ctx := ceremonyAuditCtx([]string{"users:read", "users:enable", "users:record_login"}, nil)
+	for method, call := range map[string]func(transport.LoginClient) error{
+		"LoginClient.BeginLogin": func(c transport.LoginClient) error {
+			_, err := c.BeginLogin(ctx, transport.BeginLoginRequest{})
+			return err
+		},
+		"LoginClient.FinishLogin": func(c transport.LoginClient) error {
+			_, err := c.FinishLogin(ctx, transport.FinishLoginRequest{})
+			return err
+		},
+		"LoginClient.Refresh": func(c transport.LoginClient) error {
+			_, err := c.Refresh(ctx, "refresh-token")
+			return err
+		},
+		"LoginClient.ResolveIdentity": func(c transport.LoginClient) error {
+			_, err := c.ResolveIdentity(ctx, "bearer")
+			return err
+		},
+		"LoginClient.Logout": func(c transport.LoginClient) error {
+			return c.Logout(ctx, "bearer")
+		},
+	} {
+		t.Run(method, func(t *testing.T) {
+			sink := &ceremonySink{}
+			mw := authmw.New(&recordingAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuditLogger(sink))
+			tr, _ := newBinderTransport(t, WithAuthMiddleware(mw))
+			err := call(tr.LoginClient())
+			var refused *auth.CeremonyOperationRefusedError
+			if !errors.As(err, &refused) || refused.Method != method {
+				t.Fatalf("err = %v, want *auth.CeremonyOperationRefusedError for %s", err, method)
+			}
+			if len(sink.entries) != 1 || sink.entries[0].Result != audit.ResultDenied || sink.entries[0].Resource != method {
+				t.Fatalf("audit records = %+v, want one denial of %s", sink.entries, method)
+			}
+		})
+	}
+}
+
 // TestCeremonyRefused_Unrecorded: with no auth middleware, a middleware with
 // no logger, or a write that fails, the call is still refused, and the
 // refusal is joined with the reason it went unrecorded.

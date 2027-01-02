@@ -87,6 +87,19 @@ func (e *FactorRevokedError) Error() string {
 // Unwrap returns the sentinel error so errors.Is succeeds.
 func (e *FactorRevokedError) Unwrap() error { return ErrFactorRevoked }
 
+// FactorUsageConflictError is returned when a sign-in's usage is not recorded
+// because the factor's signature counter, last use or revocation changed after
+// the verifier was handed the factor. Nothing was written.
+type FactorUsageConflictError struct {
+	// FactorID is the ID of the factor that changed.
+	FactorID string
+}
+
+// Error implements error.
+func (e *FactorUsageConflictError) Error() string {
+	return "auth: factor changed since it was verified: " + e.FactorID
+}
+
 // LastFactorError is returned by Remove when force=false and the factor is
 // the user's last remaining active factor. It unwraps to ErrLastFactor.
 type LastFactorError struct {
