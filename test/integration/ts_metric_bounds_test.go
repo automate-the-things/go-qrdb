@@ -25,12 +25,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// tsCompoundKeysFeature is the cluster feature behind which the key of a
-// point holds its metric and tags apart.
-const tsCompoundKeysFeature = "timeseries-compound-keys"
+// tsCompoundKeysFeatures are the cluster features a marked time-series command
+// needs: the one behind which the key of a point holds its metric and tags
+// apart, and the one behind which a node may write time-series data at all.
+var tsCompoundKeysFeatures = []feature.Feature{"timeseries-data", "timeseries-compound-keys"}
 
 // TestTS_Cluster_DeleteStaysInsideOneMetric deletes "<name>" beside
 // "<name>:0" on a 3-node cluster, over every transport and through a
@@ -45,7 +47,9 @@ func TestTS_Cluster_DeleteStaysInsideOneMetric(t *testing.T) {
 	for i, n := range nodes {
 		logs[i] = n.log
 	}
-	waitForFeatureActive(t, logs, tsCompoundKeysFeature, 5*time.Minute)
+	for _, f := range tsCompoundKeysFeatures {
+		waitForFeatureActive(t, logs, f, 5*time.Minute)
+	}
 
 	for i, proto := range multiProtocols {
 		t.Run(proto.name, func(t *testing.T) {
