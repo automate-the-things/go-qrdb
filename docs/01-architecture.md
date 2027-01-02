@@ -1,6 +1,6 @@
 # QRDB Architecture Overview
 
-> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Companion reference; the feature folders under `docs/` are the contract and win on any disagreement.
 
 <!--
@@ -207,7 +207,9 @@ applied atomically. See
 - **Every state machine handles every base KV op code.** A state machine that
   omits one still compiles and starts, and fails only when such an entry is
   applied. Add an op code everywhere in the same change. The conformance tests
-  `pkg/statemachine/putifabsent_test.go` and `guarded_ops_test.go` enforce it.
+  `pkg/statemachine/putifabsent_test.go` and `guarded_ops_test.go` enforce it
+  for the state machines of that package, not for `PebbleStateMachine` and
+  `MVCCStateMachine` in `pkg/store`.
 - **The extended wire protocol belongs to go-qrdb.** The base KV op codes (1-4)
   live in go-quicraft's `pkg/sm/kv`; everything above them is defined in
   `pkg/protocol`. Encoders refuse a field that its length prefix cannot
