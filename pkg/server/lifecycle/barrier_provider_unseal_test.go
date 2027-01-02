@@ -183,6 +183,11 @@ func TestProviderUnseal_WithTheNodeBarrier(t *testing.T) {
 	ctx := context.Background()
 	k := newKeyedNode(t)
 	k.keyTenant(t, "acme")
+	// The restarted node opens the barrier from the statement's first
+	// delivery. That one is spent: what opens the barrier below is the
+	// statement handled again.
+	k.restart(t)
+	k.opensUnattended(t, "acme")
 
 	require.NoError(t, k.registry.SealAll())
 	system := k.registry.SystemBarrier()
