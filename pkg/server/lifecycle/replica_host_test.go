@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
+	"github.com/stretchr/testify/require"
 )
 
 // dedicatedAdderShard is the dedicated shard these tests found on host 0.
@@ -312,9 +313,7 @@ func TestReplicaHost_RefusalReturned(t *testing.T) {
 			adder.host = host
 			// The very error, not one that only matches it: every
 			// *quicraft.NotLeaderError is the same to errors.Is.
-			if err := request(); err != tc.want { //nolint:errorlint // identity is what is pinned
-				t.Fatalf("%s, %s = %v, want %v", name, tc.name, err, tc.want)
-			}
+			require.Same(t, tc.want, request(), "%s, %s", name, tc.name)
 			if host.requests != tc.requests {
 				t.Fatalf("%s, %s made %d requests, want %d", name, tc.name, host.requests, tc.requests)
 			}
