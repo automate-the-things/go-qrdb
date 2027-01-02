@@ -42,7 +42,14 @@ const (
 // go.mod writes it (v0.58.5-alpha).
 func releasedVersion(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(releasedModuleDir, "go.mod")
+	return pinnedRelease(t, releasedModuleDir)
+}
+
+// pinnedRelease returns the go-qrdb release the go.mod of the module in dir
+// pins, as go.mod writes it.
+func pinnedRelease(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "go.mod")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the released qrdbd's pin: %v", err)

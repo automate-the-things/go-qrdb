@@ -23,6 +23,9 @@ import (
 	"sync"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -625,14 +628,21 @@ func addObserverReplica(
 	// persisted: the reconciler promotes a placed observer to a voter on
 	// its own (raftPromoter), outside any AdminService, and placement
 	// carries no attestation, so admitting the observer here would admit a
-	// voter around the gate.
-	if joinGate != nil {
-		return current, nil, false, joinGate.Admit(ctx, current.ShardID, r.ReplicaID, r.RaftAddr, "", nil)
+	// voter around the gate. A NodeAdmission answers for a tenant group
+	// instead (tenantJoinGate).
+	if gate := tenantJoinGate(ps, joinGate); gate != nil {
+		return current, nil, false, gate.Admit(ctx, current.ShardID, r.ReplicaID, r.RaftAddr, "", nil)
+	}
+	// A node the tenant's placement policy refuses is refused before
+	// anything is persisted, and again by the guarded placement write when
+	// the policy changes in between.
+	if aerr := ps.AdmitReplica(ctx, current.TenantID, r.RaftAddr); aerr != nil {
+		return current, nil, false, aerr
 	}
 	// Refuse a replica on a node that cannot apply what the group uses
 	// before anything is persisted: a refused add leaves the placement as
 	// it was, so no reconciler starts a shard there.
-	if _, aerr := admitReplica(raftHost, current.ShardID, r.RaftAddr); aerr != nil {
+	if _, aerr := admitReplica(ctx, raftHost, current.ShardID, r.RaftAddr); aerr != nil {
 		return current, nil, false, aerr
 	}
 	updated = clonePlacementWithReplica(current, r)
@@ -662,6 +672,45 @@ func addObserverReplica(
 	}
 
 	return updated, keyDeliveryErr, false, nil
+}
+
+// tenantJoinGate returns the join-attestation gate that decides a replica
+// add to a tenant's group: nil when none is set, or when ps's admission holds
+// a NodeAdmission, which appraises the same node per tenant and answers
+// instead (placement.Store.AdmissionAnswersJoins).
+func tenantJoinGate(ps *placement.Store, gate *cluster.JoinAttestationGate) *cluster.JoinAttestationGate {
+	if ps.AdmissionAnswersJoins() {
+		return nil
+	}
+	return gate
+}
+
+// admittedNodes returns how many of the cluster's nodes may hold a replica of
+// tenantID, and the refusal of one that may not (nil when all may).
+func (s *DatabaseService) admittedNodes(ctx context.Context, tenantID string) (int, error) {
+	var refusal error
+	size := s.placementScheduler.ClusterSize(func(raftAddr string) error {
+		err := s.placementStore.AdmitReplica(ctx, tenantID, raftAddr)
+		if err != nil && refusal == nil {
+			refusal = err
+		}
+		return err
+	})
+	return size, refusal
+}
+
+// placementRefusal returns err, a scheduler's failure to place tenantID's
+// replicas, joined with the refusal of a node the tenant's placement policy
+// keeps out when too few nodes were left: the scheduler counts a refused node
+// as missing and does not say why.
+func (s *DatabaseService) placementRefusal(ctx context.Context, tenantID string, err error) error {
+	if !errors.Is(err, placement.ErrInsufficientNodes) {
+		return err
+	}
+	if _, refusal := s.admittedNodes(ctx, tenantID); refusal != nil {
+		return errors.Join(err, refusal)
+	}
+	return err
 }
 
 // removeReplicaFromGroup is the "remove one replica" step shared by
@@ -763,6 +812,20 @@ const (
 	// transferLeadershipAwayFromRemoved uses between LeaderReplicaID calls
 	// while waiting for a requested transfer to complete.
 	defaultLeaderTransferWaitInterval = 100 * time.Millisecond
+
+	// defaultLeaderTransferRetryInterval is how long awaitLeaderTransfer
+	// waits for the first request before it asks once more: a quarter longer
+	// than go-quicraft's default election timeout (10 ticks of 200 ms), so
+	// 2.5 s. Two things last exactly that timeout, and a repeat that lands
+	// inside either does nothing: the vote hold-down in which a target that
+	// has just restarted ignores the leader's TimeoutNow, and the leader's own
+	// record of the first transfer, which refuses another until it lapses. The
+	// leader counts the second in ticks, which can run late, hence the margin.
+	// RequestLeaderTransfer does not report that refusal, because Raft reaches
+	// it only after the call has returned; the lease checkpoint ahead of the
+	// repeat does (see leaseCheckpointBeforeRepeat). It leaves half of
+	// defaultLeaderTransferWaitTimeout for the repeat to complete.
+	defaultLeaderTransferRetryInterval = time.Duration(quicraftconfig.DefaultElectionRTT*quicraftconfig.DefaultRTTMillisecond) * time.Millisecond * 5 / 4
 )
 
 // transferLeadershipAwayFromRemoved requests a leadership transfer away from
@@ -800,6 +863,11 @@ const (
 // is best-effort and bounded by defaultLeaseCheckpointBeforeTransferTimeout: a
 // failure is logged and the transfer goes ahead, leaving the leases where the
 // periodic checkpoints put them. A nil host skips it.
+//
+// A target that has just restarted ignores the request, so the wait sends it
+// to the same target once more, after a fresh lease checkpoint: leases go on
+// running down while the first transfer lapses (see awaitLeaderTransfer). A
+// target that ignores both ends in *LeaderTransferTimeoutError.
 func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, host Host, logger *slog.Logger, before *placement.Placement, shardID, replicaID uint64) error {
 	leaderID, ok, err := raftHost.LeaderReplicaID(ctx, shardID)
 	if err != nil || !ok || leaderID != replicaID {
@@ -826,6 +894,8 @@ func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, h
 	return awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return raftHost.LeaderReplicaID(ctx, shardID) },
 		func(id uint64) bool { return id != replicaID },
+		leaseCheckpointBeforeRepeat(host, logger, shardID),
+		func() error { return raftHost.RequestLeaderTransfer(ctx, shardID, target) },
 		&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: replicaID, Timeout: defaultLeaderTransferWaitTimeout})
 }
 
@@ -836,14 +906,47 @@ func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, h
 // reading, not an answer, so it is polled again. It returns timeoutErr once
 // timeoutErr.Timeout has passed without that, and ctx.Err() if ctx ends
 // first.
-func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, error), settled func(leaderID uint64) bool, timeoutErr *LeaderTransferTimeoutError) error {
-	deadline := time.Now().Add(timeoutErr.Timeout)
+//
+// From defaultLeaderTransferRetryInterval after it starts it asks for a
+// transfer that has not settled once more, through request: the leader sends
+// the target one TimeoutNow per request, and a target that has just restarted
+// ignores it during its vote hold-down, so a single request can lapse. Only an
+// accepted repeat counts: a refused one is tried again at the next poll, until
+// one is accepted or the wait ends. The refusals themselves are not returned,
+// since the poll decides the outcome. A nil request never asks again.
+//
+// checkpoint, when not nil, runs ahead of each repeat, for at most half of the
+// time left, so that it cannot use up the wait. Its error means the repeat
+// must not be sent yet, and both are tried again at the next poll. Neither
+// runs unless the poll names timeoutErr.FromReplicaID as the leader, which is
+// read again after checkpoint: once leadership has moved, or is being decided,
+// there is nothing left to ask for.
+func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, error), settled func(leaderID uint64) bool, checkpoint func(ctx context.Context, timeout time.Duration) error, request func() error, timeoutErr *LeaderTransferTimeoutError) error {
+	start := time.Now()
+	deadline := start.Add(timeoutErr.Timeout)
+	retryAt := start.Add(defaultLeaderTransferRetryInterval)
+	unmoved := func(id uint64, ok bool, err error) bool {
+		return err == nil && ok && id == timeoutErr.FromReplicaID
+	}
 	for {
-		if id, ok, err := leaderOf(); err == nil && ok && settled(id) {
+		id, ok, err := leaderOf()
+		if err == nil && ok && settled(id) {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		now := time.Now()
+		if now.After(deadline) {
 			return timeoutErr
+		}
+		// With less than a poll left, nobody would see what a repeat achieves.
+		left := deadline.Sub(now)
+		if request != nil && !now.Before(retryAt) && left >= defaultLeaderTransferWaitInterval && unmoved(id, ok, err) {
+			ready := true
+			if checkpoint != nil {
+				ready = checkpoint(ctx, left/2) == nil && unmoved(leaderOf())
+			}
+			if ready && ctx.Err() == nil && request() == nil {
+				request = nil
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -854,18 +957,67 @@ func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, err
 }
 
 // checkpointLeasesBeforeTransfer checkpoints every lease of shardID on this
-// node, its leader, ahead of a leadership transfer; see
-// transferLeadershipAwayFromRemoved. A replica that holds no lessor to
-// checkpoint answers *lease.NotPrimaryError, which is not a failure.
+// node, its leader, ahead of the first request for a leadership transfer; see
+// transferLeadershipAwayFromRemoved. A failure is logged.
 func checkpointLeasesBeforeTransfer(ctx context.Context, host Host, logger *slog.Logger, shardID uint64) {
 	if host == nil {
 		return
 	}
-	cctx, cancel := context.WithTimeout(ctx, defaultLeaseCheckpointBeforeTransferTimeout)
+	if err := checkpointLeases(ctx, host, shardID, defaultLeaseCheckpointBeforeTransferTimeout); err != nil {
+		warnLeaseCheckpointFailed(logger, shardID, err)
+	}
+}
+
+// leaseCheckpointBeforeRepeat returns the checkpoint awaitLeaderTransfer runs
+// ahead of a repeated request, or nil when host is nil. Leases have run down
+// since the checkpoint ahead of the first request, and a new leader would
+// count them from that older one.
+//
+// The leader refuses proposals, a checkpoint among them, for as long as the
+// first transfer is active, and would refuse the repeat for the same reason.
+// The returned function reports that refusal, so the repeat waits until the
+// first transfer has lapsed. Any other failure keeps the rule of the first
+// request, that the transfer goes ahead, and is logged once however often the
+// repeat is tried. A group without leases proposes nothing and so cannot tell.
+func leaseCheckpointBeforeRepeat(host Host, logger *slog.Logger, shardID uint64) func(ctx context.Context, timeout time.Duration) error {
+	if host == nil {
+		return nil
+	}
+	warned := false
+	return func(ctx context.Context, timeout time.Duration) error {
+		err := checkpointLeases(ctx, host, shardID, timeout)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, quicraft.ErrTransferInProgress) {
+			return err
+		}
+		if err != nil && !warned {
+			warned = true
+			warnLeaseCheckpointFailed(logger, shardID, err)
+		}
+		return nil
+	}
+}
+
+// checkpointLeases checkpoints every lease of shardID on this node within
+// timeout. A replica that holds no lessor to checkpoint answers
+// *lease.NotPrimaryError, which is not a failure.
+func checkpointLeases(ctx context.Context, host Host, shardID uint64, timeout time.Duration) error {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	err := (&LeaseService{host: host, shardID: shardID}).CheckpointAll(cctx)
 	var notPrimary *lease.NotPrimaryError
-	if err == nil || errors.As(err, &notPrimary) || logger == nil {
+	if errors.As(err, &notPrimary) {
+		return nil
+	}
+	return err
+}
+
+// warnLeaseCheckpointFailed logs a lease checkpoint that failed ahead of a
+// leadership transfer that goes ahead without it.
+func warnLeaseCheckpointFailed(logger *slog.Logger, shardID uint64, err error) {
+	if logger == nil {
 		return
 	}
 	logger.Warn("lease checkpoint before leader transfer failed; transferring anyway",
@@ -2077,7 +2229,7 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	// group of more than one replica would have its followers founded or
 	// invited around the gate. Refuse it here, before any quota reservation,
 	// placement or key distribution, so no reconciler starts a founder.
-	if s.joinAttestation != nil && cfg.Backend == database.BackendRaft && cfg.Replicas > 1 {
+	if tenantJoinGate(s.placementStore, s.joinAttestation) != nil && cfg.Backend == database.BackendRaft && cfg.Replicas > 1 {
 		return nil, &cluster.JoinAttestationError{
 			Reason: cluster.JoinAttestationMissing,
 			Err:    fmt.Errorf("database %q: a %d-replica raft group is placed without join attestations; create it with one replica", cfg.Name, cfg.Replicas),
@@ -2289,12 +2441,12 @@ func (s *DatabaseService) inviteReplicas(ctx context.Context, tenantID, name str
 		// With a join-attestation gate set, a follower joins as a voter
 		// only with an attestation, and an invite carries none: refuse
 		// each one rather than add it around the gate.
-		if s.joinAttestation != nil {
+		if gate := tenantJoinGate(s.placementStore, s.joinAttestation); gate != nil {
 			s.logger.Warn("raft: follower invite refused: join attestation required",
 				slog.String("tenant", tenantID),
 				slog.String("database", name),
 				slog.String("follower_node", replica.NodeID),
-				slog.Any("error", s.joinAttestation.Admit(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr, "", nil)))
+				slog.Any("error", gate.Admit(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr, "", nil)))
 			continue
 		}
 		if addErr := s.raftHost.AddFollowerNode(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr); addErr != nil {
@@ -2379,7 +2531,7 @@ func (s *DatabaseService) persistPlacement(ctx context.Context, tenantID string,
 		RF:       rf,
 	})
 	if err != nil {
-		return nil, err
+		return nil, s.placementRefusal(ctx, tenantID, err)
 	}
 	// Propagate the per-tenant-KEY WAL opt-in to every replica via the
 	// replicated placement table so followers materialized by the reconciler
@@ -3063,8 +3215,8 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 	// refuse with its refusal now, before the leader wait, the quota
 	// reservation and the placement plan, so a refused scale-up reserves
 	// nothing.
-	if s.joinAttestation != nil {
-		return nil, s.joinAttestation.Admit(ctx, p.ShardID, placement.MaxReplicaID(p)+1, "", "", nil)
+	if gate := tenantJoinGate(s.placementStore, s.joinAttestation); gate != nil {
+		return nil, gate.Admit(ctx, p.ShardID, placement.MaxReplicaID(p)+1, "", "", nil)
 	}
 
 	// AddObserver below is hard-rejected by go-quicraft until the shard
@@ -3094,7 +3246,7 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 		if reserved {
 			_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas, int64(delta))
 		}
-		return nil, err
+		return nil, s.placementRefusal(ctx, tenantID, err)
 	}
 
 	baseMaxID := placement.MaxReplicaID(p)

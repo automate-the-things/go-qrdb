@@ -70,21 +70,21 @@ func (h *TenantHostRegistryHolder) localHomeOpener() homestorage.Opener {
 	return h.Load().localHomeOpener()
 }
 
-// localHomeSource is what a node's standalone homes are attached to. A node
+// lockHomeSource is what a node's standalone homes are attached to. A node
 // without tenant isolation has a holder and no registry in it.
-type localHomeSource interface {
+type lockHomeSource interface {
 	tenant.HomeAdmission
 	localHomeOpener() homestorage.Opener
 }
 
 // Compile-time interface checks.
 var (
-	_ localHomeSource = (*TenantHostRegistry)(nil)
-	_ localHomeSource = (*TenantHostRegistryHolder)(nil)
+	_ lockHomeSource = (*TenantHostRegistry)(nil)
+	_ lockHomeSource = (*TenantHostRegistryHolder)(nil)
 )
 
 // homesAttachedTo returns homes, or hosts when homes is nil.
-func homesAttachedTo(homes *TenantHostRegistryHolder, hosts *TenantHostRegistry) localHomeSource {
+func homesAttachedTo(homes *TenantHostRegistryHolder, hosts *TenantHostRegistry) lockHomeSource {
 	if homes != nil {
 		return homes
 	}
@@ -93,7 +93,7 @@ func homesAttachedTo(homes *TenantHostRegistryHolder, hosts *TenantHostRegistry)
 
 // openLocalHome opens tenantID's standalone home for one operation, admitted
 // against the tenant's encryption migration, until release runs.
-func openLocalHome(ctx context.Context, homes localHomeSource, opener homestorage.Opener, tenantID string) (*homestorage.Services, func(), error) {
+func openLocalHome(ctx context.Context, homes lockHomeSource, opener homestorage.Opener, tenantID string) (*homestorage.Services, func(), error) {
 	done, err := homes.AdmitHome(tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -119,13 +119,26 @@ type databaseHome struct {
 	wrap func(*DatabaseServices) *DatabaseServices
 }
 
-// homeOf returns (tenantID, db)'s scope in the tenant's home store, or nil
+// lockHomeOpener opens tenantID's standalone home in homes.
+func lockHomeOpener(homes lockHomeSource, opener homestorage.Opener, tenantID string) homeOpener {
+	return func(ctx context.Context) (*DatabaseServices, func(), error) {
+		svcs, release, err := openLocalHome(ctx, homes, opener, tenantID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &DatabaseServices{
+			KV: svcs.KV, MVCC: svcs.MVCC, Transaction: svcs.Transaction, Lease: svcs.Lease, Watch: svcs.Watch,
+		}, release, nil
+	}
+}
+
+// lockHomeOf returns (tenantID, db)'s scope in the tenant's home store, or nil
 // when its locks and sequences stay with its data: the system tenant, and a
 // tenant that is not barrier-isolated. A home that cannot be reached, or that
 // this node does not serve, is not nil: its operations fail rather than fall
 // back to the shared store, where a second holder could take a lock already
 // held in the home.
-func (r *restServiceRegistry) homeOf(tenantID, db string, info *tenant.TenantInfo, fence databaseFence) *databaseHome {
+func (r *restServiceRegistry) lockHomeOf(tenantID, db string, info *tenant.TenantInfo, fence databaseFence) *databaseHome {
 	if info == nil || tenantID == r.systemTenant || info.EffectiveIsolationType() != tenant.IsolationBarrier {
 		return nil
 	}
@@ -138,15 +151,7 @@ func (r *restServiceRegistry) homeOf(tenantID, db string, info *tenant.TenantInf
 	homes := homesAttachedTo(r.tenantHomes, r.tenantHosts)
 	if opener := homes.localHomeOpener(); opener != nil {
 		h.lockWait = localLockWait
-		h.open = func(ctx context.Context) (*DatabaseServices, func(), error) {
-			svcs, release, err := openLocalHome(ctx, homes, opener, tenantID)
-			if err != nil {
-				return nil, nil, err
-			}
-			return &DatabaseServices{
-				KV: svcs.KV, MVCC: svcs.MVCC, Transaction: svcs.Transaction, Lease: svcs.Lease, Watch: svcs.Watch,
-			}, release, nil
-		}
+		h.open = lockHomeOpener(homes, opener, tenantID)
 		return h
 	}
 	if r.raftBackend == nil {
@@ -590,63 +595,4 @@ func (s *DatabaseServices) sequences() service.SequenceServicer {
 		return data
 	}
 	return homeSequences{home: s.home, data: data}
-}
-
-// localHomeKV is a standalone home's store as DROP DATABASE fences and
-// reclaims it: each call opens the home for that call alone.
-type localHomeKV struct {
-	homes    localHomeSource
-	opener   homestorage.Opener
-	tenantID string
-}
-
-// Compile-time interface check.
-var _ service.ReclaimKV = localHomeKV{}
-
-// homeKVCall runs op over the home's KV engine.
-func homeKVCall[T any](ctx context.Context, h localHomeKV, op func(service.KVServicer) (T, error)) (T, error) {
-	svcs, release, err := openLocalHome(ctx, h.homes, h.opener, h.tenantID)
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	defer release()
-	return op(svcs.KV)
-}
-
-// ListAll implements service.ReclaimKV.
-func (h localHomeKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
-	return homeKVCall(ctx, h, func(kv service.KVServicer) ([]string, error) { return kv.ListAll(ctx, prefix) })
-}
-
-// Delete implements service.ReclaimKV.
-func (h localHomeKV) Delete(ctx context.Context, key string) error {
-	_, err := homeKVCall(ctx, h, func(kv service.KVServicer) (struct{}, error) { return struct{}{}, kv.Delete(ctx, key) })
-	return err
-}
-
-// Put implements service.ReclaimKV.
-func (h localHomeKV) Put(ctx context.Context, key string, value []byte) error {
-	_, err := homeKVCall(ctx, h, func(kv service.KVServicer) (struct{}, error) { return struct{}{}, kv.Put(ctx, key, value) })
-	return err
-}
-
-// Get implements service.ReclaimKV.
-func (h localHomeKV) Get(ctx context.Context, key string) ([]byte, error) {
-	return homeKVCall(ctx, h, func(kv service.KVServicer) ([]byte, error) { return kv.Get(ctx, key) })
-}
-
-// PutIfAbsent implements service.ReclaimKV.
-func (h localHomeKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	return homeKVCall(ctx, h, func(kv service.KVServicer) (bool, error) { return kv.PutIfAbsent(ctx, key, value) })
-}
-
-// CompareAndSwap implements service.ReclaimKV.
-func (h localHomeKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	return homeKVCall(ctx, h, func(kv service.KVServicer) (bool, error) { return kv.CompareAndSwap(ctx, key, expected, next) })
-}
-
-// CompareAndDelete implements service.ReclaimKV.
-func (h localHomeKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	return homeKVCall(ctx, h, func(kv service.KVServicer) (bool, error) { return kv.CompareAndDelete(ctx, key, expected) })
 }
