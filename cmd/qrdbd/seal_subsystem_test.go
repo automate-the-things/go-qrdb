@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"testing"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // TestCeremonyCAFromBundle_NilBundle verifies that a nil bundle yields no
@@ -142,4 +144,117 @@ func TestCeremonyCAError(t *testing.T) {
 	err := &CeremonyCAError{Err: inner}
 	assert.Equal(t, "cli: ceremony CA construction failed: boom", err.Error())
 	assert.ErrorIs(t, err, inner)
+}
+
+// sealSubsystemFlags is the start configuration bootSealSubsystem boots with.
+func sealSubsystemFlags(dir string, strategy seal.StrategyID) *startFlags {
+	return &startFlags{Config: qrdbconfig.Config{
+		Seal: qrdbconfig.SealConfig{Strategy: string(strategy), RootKeyPath: "seal-root"},
+		Raft: qrdbconfig.RaftConfig{DataDir: dir, DeploymentID: 1},
+		Auth: qrdbconfig.AuthConfig{Enabled: qrdbconfig.BoolPtr(false)},
+	}}
+}
+
+// requireSealStoreReleased proves a refused initSealSubsystem closed the seal
+// store: a second open of the same directory takes its lock.
+func requireSealStoreReleased(t *testing.T, dir string) {
+	t.Helper()
+	sub, err := initSealSubsystem(sealSubsystemFlags(dir, seal.StrategyPassphrase), context.Background(), nil)
+	require.NoError(t, err)
+	require.NoError(t, sub.Close())
+}
+
+// TestInitSealSubsystem_RefusesInvalidDurations proves a seal duration that
+// does not parse ends the boot with the configuration field's error, and
+// leaves the seal store closed.
+func TestInitSealSubsystem_RefusesInvalidDurations(t *testing.T) {
+	t.Run("drain timeout", func(t *testing.T) {
+		dir := t.TempDir()
+		f := sealSubsystemFlags(dir, seal.StrategyPassphrase)
+		f.Seal.DrainTimeout = "soon"
+
+		_, err := initSealSubsystem(f, context.Background(), nil)
+		var barrierErr *SealBarrierError
+		require.ErrorAs(t, err, &barrierErr)
+		var invalid *qrdbconfig.ValidationError
+		require.ErrorAs(t, err, &invalid)
+		assert.Equal(t, "seal.drain_timeout", invalid.Field)
+		requireSealStoreReleased(t, dir)
+	})
+	t.Run("shamir share ttl", func(t *testing.T) {
+		dir := t.TempDir()
+		f := sealSubsystemFlags(dir, seal.StrategyShamir)
+		f.Seal.ShamirThreshold, f.Seal.ShamirTotal = 2, 3
+		f.Seal.ShareTTL = "soon"
+
+		_, err := initSealSubsystem(f, context.Background(), nil)
+		var strategyErr *SealStrategyError
+		require.ErrorAs(t, err, &strategyErr)
+		assert.Equal(t, string(seal.StrategyShamir), strategyErr.Strategy)
+		assert.ErrorContains(t, err, `"soon"`)
+		requireSealStoreReleased(t, dir)
+	})
+}
+
+// TestInitSealSubsystem_RefusesAFutureFormatVersion proves a seal store
+// written in a format this build does not know is refused with the versions
+// named, not opened.
+func TestInitSealSubsystem_RefusesAFutureFormatVersion(t *testing.T) {
+	dir := t.TempDir()
+	first := bootSealSubsystem(t, dir, string(seal.StrategyPassphrase))
+	future := binary.LittleEndian.AppendUint32(nil, seal.CurrentFormatVersion+1)
+	require.NoError(t, seal.NewStorageAdapter(first.SealStore).Put(context.Background(), seal.SentinelKey, future))
+	require.NoError(t, first.Close())
+
+	_, err := initSealSubsystem(sealSubsystemFlags(dir, seal.StrategyPassphrase), context.Background(), nil)
+	var barrierErr *SealBarrierError
+	require.ErrorAs(t, err, &barrierErr)
+	var unsupported *seal.UnsupportedFormatVersionError
+	require.ErrorAs(t, err, &unsupported)
+}
+
+// TestInitSealSubsystem_RefusesAnUnreadableNoneRootKey proves a persisted
+// root key that names the none strategy and holds no key ends the boot: the
+// node never serves over a barrier it could not open.
+func TestInitSealSubsystem_RefusesAnUnreadableNoneRootKey(t *testing.T) {
+	dir := t.TempDir()
+	first := bootSealSubsystem(t, dir, string(seal.StrategyNone))
+	require.NoError(t, first.SealBarrier.Initialize(context.Background(), seal.Credentials{}))
+	require.NoError(t, seal.NewStorageAdapter(first.SealStore).Put(context.Background(), "seal-root",
+		[]byte(`{"strategy":"none"}`)))
+	require.NoError(t, first.Close())
+
+	_, err := initSealSubsystem(sealSubsystemFlags(dir, seal.StrategyNone), context.Background(), nil)
+	var barrierErr *SealBarrierError
+	require.ErrorAs(t, err, &barrierErr)
+}
+
+// TestAwaitUnseal_RefusesAnInvalidServerConfiguration proves the sealed
+// window does not open on a configuration its server cannot take.
+func TestAwaitUnseal_RefusesAnInvalidServerConfiguration(t *testing.T) {
+	bundle, err := generateCATLS()
+	require.NoError(t, err)
+	t.Run("no bind host", func(t *testing.T) {
+		dir := t.TempDir()
+		sub := bootSealSubsystem(t, dir, string(seal.StrategyPassphrase))
+		f := sealSubsystemFlags(dir, seal.StrategyPassphrase)
+
+		node, err := awaitUnseal(context.Background(), f, bundle, sub, nil, nil, nil)
+		assert.Nil(t, node)
+		var missing *MissingBindHostError
+		require.ErrorAs(t, err, &missing)
+	})
+	t.Run("credential rotation period", func(t *testing.T) {
+		dir := t.TempDir()
+		sub := bootSealSubsystem(t, dir, string(seal.StrategyPassphrase))
+		f := sealSubsystemFlags(dir, seal.StrategyPassphrase)
+		f.Server.Host = testBindHost
+		f.Seal.CredentialRotationCheckPeriod = "soon"
+
+		node, err := awaitUnseal(context.Background(), f, bundle, sub, nil, nil, nil)
+		assert.Nil(t, node)
+		var invalid *qrdbconfig.ValidationError
+		require.ErrorAs(t, err, &invalid)
+		assert.Equal(t, "seal.credential_rotation_check_period", invalid.Field)
+	})
 }
