@@ -144,6 +144,45 @@ func TestStandaloneTrail_RotatedFilesAreBackedUpAndRestored(t *testing.T) {
 	}
 }
 
+// A whole-node backup carries the rotated files through its sealed units,
+// also when the active file is empty at the cut, and a target that holds only
+// a rotated file is refused before anything is imported.
+func TestStandaloneBackup_RestoresRotatedTrail(t *testing.T) {
+	ctx := context.Background()
+	for name, active := range map[string]string{"active file written": "new", "active file empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			src := newStandaloneNode(t)
+			src.put(t, "default/x", "1", src.system)
+			want := map[string]string{"audit-1.trail": "old", filepath.Base(src.audit): active}
+			writeTrailFiles(t, filepath.Dir(src.audit), want)
+			sink := newMapSink()
+			info, err := src.restorer(t, sink).CreateBackup(ctx, standaloneOpts(t))
+			if err != nil {
+				t.Fatalf("CreateBackup: %v", err)
+			}
+
+			dst := newStandaloneNode(t)
+			if _, err := dst.restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); err != nil {
+				t.Fatalf("RestoreBackup: %v", err)
+			}
+			if got := trailContents(t, filepath.Dir(dst.audit)); !maps.Equal(got, want) {
+				t.Errorf("restored trail files = %q, want %q", got, want)
+			}
+
+			held := newStandaloneNode(t)
+			own := map[string]string{"audit-9.trail": "own"}
+			writeTrailFiles(t, filepath.Dir(held.audit), own)
+			before := held.state(t)
+			if _, err := held.restorer(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); !hasError[*RestoreTargetNotEmptyError](err) {
+				t.Errorf("RestoreBackup beside a rotated file = %v, want the target not empty", err)
+			}
+			if got := trailContents(t, filepath.Dir(held.audit)); !maps.Equal(got, own) || !maps.Equal(held.state(t), before) {
+				t.Errorf("the refused restore left the trail files %q and %v", got, held.state(t))
+			}
+		})
+	}
+}
+
 // The trail's writer does not pass the write fence, so it may rotate the
 // trail while the capture opens it: a capture then holds one state of the
 // trail, or is refused.
