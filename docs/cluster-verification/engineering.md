@@ -33,7 +33,7 @@ module that requires porcupine.
 | `test/clusterproof/ledger` | `Checker`, the acknowledged-write ledger as a `history.Checker` |
 | `test/clusterproof/linearizability` | `Checker`, the porcupine linearizability check (E2) as a `history.Checker`, with its per-key `Timeout` (`DefaultTimeout` when zero) and per-key `MaxIndeterminate` (`DefaultMaxIndeterminate`, 16, when zero: a key with more indeterminate writes is refused before any search starts, since each one overlaps every later op and the search's memory grows as 2^n); `Name`; the anomaly kinds `KindNonLinearizable` and `KindVacuous`; and the errors for a history it cannot judge, `TimeoutError`, `UndecidableError` and `AmbiguousCASError` |
 | `test/clusterproof/history` | `Op`, `History`, `Recorder`, `Encode` / `Decode`, and the `Checker` interface every check implements |
-| `test/clusterproof/nemesis` | `Nemesis`, `Target`, `Restarter` and `Unsealer` (`RemoteTarget`, `LocalProcess`), the faults (`Kill`, and `KillSealed` for a sealed type; `Pause`; `NewPartition` over the splits `IsolateLeader`, `MajorityMinority` and `Bridge`; `NewClockRate`; `NewDiskFull`; `NewSlowDisk`), the `DiskExecer` the disk faults run through, `Template` and `Runner` / `CommandRunner` for the commands, `Schedule` (`FixedSchedule`, `RandomSchedule`) and the `Player` that plays a schedule and records an `Event` per step |
+| `test/clusterproof/nemesis` | `Nemesis`, `Target`, `Restarter` and `Unsealer` (`RemoteTarget`, `LocalProcess`), the faults (`Kill`, and `KillSealed` for a sealed type; `KillLeader` over either; `Pause`; `NewPartition` over the splits `IsolateLeader`, `MajorityMinority` and `Bridge`; `NewClockRate`; `NewDiskFull`; `NewSlowDisk`), the `DiskExecer` the disk faults run through, `Template` and `Runner` / `CommandRunner` for the commands, `Schedule` (`FixedSchedule`, `RandomSchedule`) and the `Player` that plays a schedule and records an `Event` per step |
 | `test/clusterproof/soak` | `LoadOptions`, `Run`, `Check`, the entry points `Main` and `CheckMain`, `CheckOptions`, and the seams `Cluster` (`SDKCluster`), `Inspector` (`ExecInspector`) and `ReplicaStates` |
 | `test/clusterproof/soak/cmd/clusterproof` | the `run` / `check` / `clock-rate` binary the make targets build |
 | `test/clusterproof/clockrate` | the `clock-rate` subcommand: `Main`, `Rate` (`ForPPM`, `Check`), `Set`, the `Kernel` seam and its Linux implementation `System`, the limits `NominalTick` and `MaxPPM`, and the exit codes `ExitOK`, `ExitFailed`, `ExitUsage`, `ExitNoSysTime` and `ExitHarnessKernel` (0 to 4) |
@@ -227,7 +227,7 @@ Heal is idempotent, heals every target the last Inject touched or tried to
 touch, and runs even after a failed Inject. A fault reaches a node only
 through its **target**, which offers two primitives: run a command on the
 node (`exec`) and signal its server process (`signal`), plus `restart` for
-the kill fault and, under a sealed type, `unseal`. On a real cluster the
+the kill and disk-full faults and, under a sealed type, `unseal`. On a real cluster the
 target is a `RemoteTarget`: command templates in the targets file. The proof's nodes run the `qrdbd`
 container, so the templates address the node's container; which runtime and
 how it is reached is configuration, not code.
@@ -235,6 +235,7 @@ how it is reached is configuration, not code.
 | Fault | Targets | Effect | Heal |
 |---|---|---|---|
 | `kill` | a minority | SIGKILL the server process | `restart`; under `passphrase` or `shamir`, then `unseal` |
+| `kill-leader` | all (≥ 3 nodes) | ask which node leads at inject time and SIGKILL that one alone; when no single leader is known the inject fails and nothing is killed | as `kill` |
 | `pause` | a minority | SIGSTOP, so it holds its connections and stops answering | SIGCONT; the process kept its keys, so no unseal |
 | `partition-isolate-leader` | all (≥ 2 nodes) | drop traffic between the node leading at inject time and every other node | remove the filter |
 | `partition-majority-minority` | all (≥ 3 nodes) | split the nodes into a minority and a majority | remove the filter |
@@ -243,12 +244,15 @@ how it is reached is configuration, not code.
 | `disk-full` | one node | fill the filesystem holding the data directory, through `disk_exec` when the targets file sets it, else `exec` | remove the fill files the same way, then `restart` the node (a no-op if it is running) and unseal it when `unseal` is set: a server that exits on `ENOSPC` is a legitimate fail-stop, so the heal brings it back and the recovery, E3 and E4 checks run against it as after `kill` |
 | `slow-disk` | one node | cap the server's block I/O through cgroup v2 `io.max` | lift the cap |
 
+An unset `PROOF_NEMESIS` draws from every fault but `kill-leader`, which runs
+only when it is named.
+
 Under `PROOF_SEAL=passphrase` or `shamir` a restarted node comes back
-sealed, so `kill` heals with `restart` and then `unseal`, and refuses to load
-when the targets file has no `unseal` template. A heal whose unseal fails
+sealed, so `kill`, `kill-leader` and `disk-full` heal with `restart` and then
+`unseal`, and refuse to load when the targets file has no `unseal` template. A heal whose unseal fails
 stays pending and is retried as a whole: `restart` is a no-op on a running
 process and `unseal` is one on an unsealed node. Under `none` the node
-unseals itself and `kill` needs no `unseal`.
+unseals itself and they need no `unseal`.
 
 The schedule is drawn from `PROOF_SEED`: fault windows with a random gap
 before each (10–30 s by default) and a random length (10–30 s), each window
@@ -271,7 +275,7 @@ Unknown fields are refused.
 
 | Field | Meaning |
 |---|---|
-| `exec`, `signal`, `restart`, `unseal` | the `RemoteTarget` templates (`unseal` optional, required for `kill` and `disk-full` under a sealed type), one argv element per word, rendered with `{{.Node}}`, `{{.Vars.<name>}}`, `{{shquote .Argv}}` (the fault's command, for `exec`) and `{{.Signal}}` (`KILL`, `STOP`, `CONT`, for `signal`) |
+| `exec`, `signal`, `restart`, `unseal` | the `RemoteTarget` templates (`unseal` optional, required for `kill`, `kill-leader` and `disk-full` under a sealed type), one argv element per word, rendered with `{{.Node}}`, `{{.Vars.<name>}}`, `{{shquote .Argv}}` (the fault's command, for `exec`) and `{{.Signal}}` (`KILL`, `STOP`, `CONT`, for `signal`) |
 | `disk_exec` | optional `RemoteTarget` template the `disk-full` fill and free steps use instead of `exec`, rendered like `exec`; it reaches the node's data directory without joining the node's network namespace, so the free step still runs when the server has exited on a full disk |
 | `nodes.<name>.vars` | the node's template variables: its host, container name and so on; every `PROOF_NODES` name needs an entry and no other name may have one |
 | `nodes.<name>.addresses` | the IPs or prefixes its peers reach it on; required by the partitions |
@@ -555,13 +559,13 @@ identity is refused before any container command runs.
 The example shows one node; a real inventory lists every founder.
 
 [examples/](examples/) holds a complete set for the three-node lease_read
-gate run: `inventory.json`, `targets.json` (every fault in
-[The nemesis](#the-nemesis), with `unseal` and `declared.read_mode`) and
+gate run: `inventory.json`, `targets.json` (the parameters of every
+fault in [The nemesis](#the-nemesis), with `unseal` and `declared.read_mode`) and
 `workload.json` (`protocol: quic`). `test/clusterproof/soak/examples_test.go`
 checks them: `TestExampleInventoryParses` loads the first through
 `container.ParseInventory`, `TestExampleTargetsBuildEveryFault` loads the
 targets and the workload through `soak.LoadOptions` under `PROOF_SEAL=passphrase` with no
-`PROOF_NEMESIS`, so every fault is built, and
+`PROOF_NEMESIS`, so every fault but `kill-leader` is built, and
 `TestExampleTargetsMissingTemplateRefused` proves a targets file missing one
 fault's template is refused.
 
@@ -660,7 +664,7 @@ The make targets take their parameters from make or environment variables;
 |---|---|
 | `PROOF_NODES` | none — required for `cluster-proof` |
 | `PROOF_DURATION` | `5m`; a gating run gives `24h`, and the soak before the release-candidate tag `72h` |
-| `PROOF_NEMESIS` | every fault |
+| `PROOF_NEMESIS` | every fault but `kill-leader` |
 | `PROOF_BUNDLE` | `./clusterproof-out/<UTC start>` for a run; the newest such directory for a check |
 | `PROOF_TARGETS` | none — required when a fault is configured |
 | `PROOF_WORKLOAD` | the workload defaults |
@@ -712,8 +716,8 @@ The exported errors, by package:
 | Unit | workload generation, ledger rules, the linearizability model and its evidence (a stale read, including one the ledger passes, a lost write, a failed write that shows, a wrong CAS result, every indeterminate case, and the same anomaly on every rerun), history format, every fault through a fake target, the schedule, configuration parsing, and the soak end to end on a fake cluster: a clean run exits `0`, a lost write `1`, an unhealed or failed fault, an interrupted run and a fault-free run `2`, an unset or unknown seal type is refused, `kill` under a sealed type restarts then unseals and retries a failed unseal, and every bundle tampering — a changed seal type included — fails the check; plus one fault-free run against an in-process standalone node, whose history passes E1 and E2 | each `test/clusterproof/...` package, tag `clusterproof`, `make test-clusterproof` |
 | In CI | a SIGKILL of the leader, then of a follower, under a running write load, once per seal type as the subtests `none` and `passphrase` (`TestClusterFault_SIGKILLUnderLoad`; under `passphrase` each restarted node must report sealed and refuse a data operation before it is unsealed), and a partition of the leader (`TestClusterFault_PartitionIsolatesLeader`), each followed by the ledger and replica checks on a self-spawned three-node cluster; and linearizable reads through a leader that is isolated, paused and isolated, or paused while a successor overwrites the key, with `lease_read` on (`TestClusterFault_LeaseReadAfterLeaderChange`) | `test/integration/cluster_crash_test.go`, `cluster_partition_test.go` and `cluster_lease_test.go`, selected by `make integration-test-cluster-verification` |
 | In CI, ports | the pinned port set ([user.md](user.md#pinned-port-set)): a self-spawned three-node cluster on operator-supplied TLS, with every port flag set and every optional protocol on, must listen on exactly the pinned sockets. The test reads each process's sockets from the kernel — the socket inodes in `/proc/<pid>/fd` matched against `/proc/<pid>/net/{tcp,tcp6,udp,udp6}`, TCP in `LISTEN` and unconnected UDP outside the ephemeral range — and fails on an extra socket, a missing one, or one on another address than `--host`. It checks twice: sealed (a subset of the set) and serving (the set exactly). The trust-anchor and CSR-join ports are set and must stay unbound, because operator TLS holds no cluster CA. The nodes run with `QRDB_SECURE_ALLOW_PROCESS_INSPECTION=true`, since a non-dumpable process's `/proc/<pid>/fd` is unreadable. Not exercised: the per-database etcd listener (its `listen_addr` is replicated, so three nodes on one host cannot each bind it), multicast discovery, and the anchor and join listeners of a qrdb-managed CA (`cluster_ca_anchor_spof_test.go` covers those functionally) (`TestClusterPorts_PinnedSetIsExactlyWhatQrdbdBinds`) | `test/integration/cluster_ports_test.go`, selected by `make integration-test-cluster-verification` |
-| In CI, upgrade refusal | a node restarted on a binary one feature level behind its activated data directory refuses to start with `featuregate.UnsupportedFeatureError`, while the other two members keep serving (`TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI`) | `test/integration/upgrade_refuse_test.go`, selected by `make integration-test-cluster-verification` |
-| In CI, test helpers | the step-down bound and the election wait the lease test relies on, with no cluster (`TestLeadsPastStepDownBound`, `TestAwaitElection`) | `test/integration/cluster_lease_bound_test.go`, selected by `make integration-test-cluster-verification` |
+| In CI, upgrade refusal | a node restarted on a binary one feature level behind its activated data directory refuses to start with `featuregate.UnsupportedFeatureError`, while the other two members keep serving (`TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI`); and the released `v0.58.5-alpha` binary refuses the same way a data directory this tree activated, which this tree's binary then opens again (`TestUpgrade_PendingUserTTLActivatedRefusesV0585_CLI`) | `test/integration/upgrade_refuse_test.go` and `upgrade_released_cli_test.go`, selected by `make integration-test-cluster-verification` |
+| In CI, test helpers | the step-down bound, the log evidence of a lost leadership and the election wait the lease test relies on, with no cluster (`TestLeadsPastStepDownBound`, `TestLeadershipLostIn`, `TestAwaitElection`, `TestAwaitElectionHistory`) | `test/integration/cluster_lease_bound_test.go`, selected by `make integration-test-cluster-verification` |
 | Unit, container mode | inventory parsing and every refusal, the exact container commands (host and user-defined network, through a remote wrapper), identity parsing, first boot (every node, a booted node skipped, a ceremony error after the barrier came up, retry to the bound, unreachable barrier, missing secrets) and every BOOT-01 check failing on its own — all through a fake runner and fake transports | `test/clusterproof/container`, tag `clusterproof`, `make test-clusterproof` |
 | Bring-up | BOOT-01 on real containers: static bootstrap from the release image, first boot, and the admin checks on every node over every transport | `test/clusterproof/container`, tags `clusterproof,clusterproof_container`, `make cluster-proof-boot` |
 | Soak | the gating run: real nodes, real faults, the full duration | `make cluster-proof`, then `make cluster-proof-check` |

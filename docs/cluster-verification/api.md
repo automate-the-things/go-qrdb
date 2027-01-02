@@ -28,7 +28,7 @@ existing surface as an ordinary client.
 |---|---|---|
 | KV put, get, delete | [../key-value/api.md](../key-value/api.md) | the workload's `put`, `get` and `delete`, the final read, and E4's probe write |
 | KV compare-and-swap (`GuardedKVClient.CompareAndSwap`) | [../key-value/api.md](../key-value/api.md) | the workload's `cas` |
-| Cluster status and peers | [../clustering/api.md](../clustering/api.md) | the leader `partition-isolate-leader` cuts off, and E4's check that every shard has a leader |
+| Cluster status and peers | [../clustering/api.md](../clustering/api.md) | the leader `partition-isolate-leader` cuts off and `kill-leader` kills, and E4's check that every shard has a leader |
 | Replica states | [../clustering/api.md](../clustering/api.md#replica-states) | E3's per-replica applied index and state-machine hash, read from every node |
 | Barrier status and the first-boot ceremony | [../barrier-seal/api.md](../barrier-seal/api.md), [../firstboot/api.md](../firstboot/api.md) | BOOT-01's first boot, and its check that a node is already through it |
 | Admin health, status, peers and topology | [../clustering/api.md](../clustering/api.md) | BOOT-01's checks on every node |
@@ -51,7 +51,8 @@ The soak runs as a client holding exactly these permissions:
 | Permission | Used by |
 |---|---|
 | `kv:put`, `kv:get`, `kv:delete` | the workload's `put`, `get` and `delete`; `cas` is `CompareAndSwap`, which `kv:put` gates |
-| `admin:status`, `admin:peers` | E4's recovery check: every shard has a leader and every node lists the members |
+| `admin:status` | finding the leader for `partition-isolate-leader` and `kill-leader` |
+| `admin:peers` | E4's recovery check: every shard a node hosts has a leader |
 | `admin:replica_state` | E3's replica state read |
 
 Every dial's health check needs no permission: Health is public on every
