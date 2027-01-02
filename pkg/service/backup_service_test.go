@@ -17,16 +17,20 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -2047,5 +2051,253 @@ func TestOpenManifest_LegacyManifestWithoutRunModeIsRaft(t *testing.T) {
 	}
 	if err := requireRaftManifest(opened); err != nil {
 		t.Fatalf("a raft node refuses it: %v", err)
+	}
+}
+
+// homeView is a tenant's home store as its unit lists it: the records its
+// barrier keeps for itself, under barrier/, are read by key but not listed.
+type homeView struct{ storage.Storage }
+
+func (v homeView) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	listed := *opts
+	listed.LowerBound = []byte("default/")
+	return v.Storage.NewIterator(&listed)
+}
+
+// TestLoadUnit_FailedRestoreIntoAnExistingTenantTakesItsRecordsBack: a restore
+// that fails once the store part is committed leaves the tenant as it was:
+// what it wrote is gone, and what it overwrote is back.
+func TestLoadUnit_FailedRestoreIntoAnExistingTenantTakesItsRecordsBack(t *testing.T) {
+	acme := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	before := map[string]string{"barrier/key": "mine", "barrier/empty": "", "barrier/other": "keep"}
+	written := map[string]string{"barrier/key": "theirs", "barrier/empty": "theirs", "barrier/other": "keep", "default/k": "v", "default/none": ""}
+	undoErr := errors.New("undo fault")
+	for name, tc := range map[string]struct {
+		store batchStore
+		shard targetShard
+		// keeps is a shard that does not take an import back itself.
+		keeps bool
+		// cancel ends the request while the shard is imported.
+		cancel bool
+		// undoSet and undoGet fail the writes and the reads of the undoing.
+		undoSet, undoGet bool
+		want             []error
+		text             string
+		wantStore        map[string]string
+		wantShard        string
+	}{
+		"shard import":   {shard: targetShard{importErr: errCaptureFault}, want: []error{errCaptureFault}, text: "import its shard"},
+		"no shard undo":  {shard: targetShard{importErr: errCaptureFault}, keeps: true, want: []error{errCaptureFault}, text: "import its shard", wantShard: "s"},
+		"cancelled":      {cancel: true, want: []error{context.Canceled}, text: "import its shard"},
+		"batch close":    {store: batchStore{closeErr: errCaptureFault}, want: []error{errCaptureFault}, text: "close its batch"},
+		"late commit":    {store: batchStore{commitErr: errCaptureFault, lateCommit: true}, want: []error{errCaptureFault}, text: "commit its records"},
+		"shard undo":     {shard: targetShard{importErr: errCaptureFault, revertErr: undoErr}, want: []error{errCaptureFault, undoErr}, text: "take its shard's import back", wantShard: "s"},
+		"store undo set": {shard: targetShard{importErr: errCaptureFault}, undoSet: true, want: []error{errCaptureFault, undoErr}, text: "take its restored records back", wantStore: written},
+		"store undo get": {shard: targetShard{importErr: errCaptureFault}, undoGet: true, want: []error{errCaptureFault, undoErr}, text: "take its restored records back", wantStore: written},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st := memory.NewStorage()
+			for k, v := range before {
+				if err := st.Set([]byte(k), []byte(v)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.store.Storage = st
+			held := 0
+			tc.store.onGet = func() error {
+				if held != 1 {
+					t.Error("the store's records are taken back outside the write fence")
+				}
+				if tc.undoGet {
+					return undoErr
+				}
+				return nil
+			}
+			tc.shard.onImport = func() {
+				if got := dumpStore(t, st); held != 1 || !maps.Equal(got, written) {
+					t.Errorf("the shard is imported with the fence held %d times and the store %v, want it held and %v", held, got, written)
+				}
+				if tc.cancel {
+					cancel()
+				}
+				if tc.undoSet {
+					tc.store.setErr = undoErr
+				}
+			}
+			tc.shard.onRevert = func() {
+				if held != 1 {
+					t.Error("the shard's import is taken back outside the write fence")
+				}
+			}
+			src := tenantSource("acme", homeView{&tc.store})
+			src.Shard = &tc.shard
+			if tc.keeps {
+				src.Shard = struct {
+					StandaloneShardUnit
+					StandaloneShardEmpty
+				}{&tc.shard, &tc.shard}
+			}
+			fence := BackupFenceFunc(func(context.Context) (func(), error) {
+				held++
+				return func() { held-- }, nil
+			})
+			part := storeRecords("barrier/empty", "theirs", "barrier/key", "theirs", "default/k", "v", "default/none", "")
+			err := NewLocalUnitProvider(fence, fixedSources(src), "").RestoreUnit(ctx, acme, encodeUnitParts(part, []byte(wholeShardPart("snap")), nil, nil))
+			if !hasError[*BackupRestoreError](err) || !strings.Contains(err.Error(), tc.text) {
+				t.Errorf("RestoreUnit = %v, want an error with %q", err, tc.text)
+			}
+			for _, want := range tc.want {
+				if !errors.Is(err, want) {
+					t.Errorf("RestoreUnit error %v does not wrap %v", err, want)
+				}
+			}
+			wantStore := before
+			if tc.wantStore != nil {
+				wantStore = tc.wantStore
+			}
+			if got := dumpStore(t, st); !maps.Equal(got, wantStore) {
+				t.Errorf("the store holds %v, want %v", got, wantStore)
+			}
+			if tc.shard.snapshot != tc.wantShard {
+				t.Errorf("the shard holds %q, want %q", tc.shard.snapshot, tc.wantShard)
+			}
+			if held != 0 || tc.store.open != 0 {
+				t.Errorf("the failed restore left the fence held %d times and %d batches open", held, tc.store.open)
+			}
+		})
+	}
+}
+
+// TestUndoBatch_PutsBackWhatItChanged: the undoing covers every kind of write
+// of the batch, and leaves alone a key written again since.
+func TestUndoBatch_PutsBackWhatItChanged(t *testing.T) {
+	st := memory.NewStorage()
+	before := map[string]string{"a": "1", "b": "2", "r/1": "x", "r/2": "", "s": "9"}
+	for k, v := range before {
+		if err := st.Set([]byte(k), []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := newUndoBatch(st.Batch())
+	err := errors.Join(
+		u.Set([]byte("a"), []byte("first")), u.Set([]byte("a"), []byte("second")),
+		u.Delete([]byte("b")), u.Set([]byte("r/3"), nil), u.DeleteRange([]byte("r/"), []byte("r0")),
+		u.Set([]byte("n"), nil), u.Set([]byte("s"), []byte("restored")),
+		u.Commit(), u.Close())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := dumpStore(t, st), (map[string]string{"a": "second", "n": "", "s": "restored"}); !maps.Equal(got, want) {
+		t.Fatalf("the batch left %v, want %v", got, want)
+	}
+	if err := st.Set([]byte("s"), []byte("newer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.revert(st); err != nil {
+		t.Fatalf("revert: %v", err)
+	}
+	want := maps.Clone(before)
+	want["s"] = "newer"
+	if got := dumpStore(t, st); !maps.Equal(got, want) {
+		t.Errorf("revert left %v, want %v", got, want)
+	}
+
+	for name, write := range map[string]func(*undoBatch) error{
+		"set":            func(u *undoBatch) error { return u.Set([]byte("a"), nil) },
+		"set, noted":     func(u *undoBatch) error { return u.Set([]byte("b"), nil) },
+		"delete":         func(u *undoBatch) error { return u.Delete([]byte("a")) },
+		"delete, noted":  func(u *undoBatch) error { return u.Delete([]byte("b")) },
+		"delete range":   func(u *undoBatch) error { return u.DeleteRange([]byte("a"), nil) },
+		"range of a key": func(u *undoBatch) error { u.Batch = listsOnly{u.Batch, st}; return u.DeleteRange([]byte("a"), nil) },
+	} {
+		closed := newUndoBatch(st.Batch())
+		if err := errors.Join(closed.note([]byte("b")), closed.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if err := write(closed); err == nil {
+			t.Errorf("%s: a closed batch took the write", name)
+		}
+		if len(closed.left) != 0 {
+			t.Errorf("%s: a write that failed is to be undone: %v", name, closed.left)
+		}
+	}
+}
+
+// listsOnly is a batch that lists the keys of r and does nothing else.
+type listsOnly struct {
+	storage.Batch
+	r storage.Reader
+}
+
+func (l listsOnly) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return l.r.NewIterator(opts)
+}
+
+type fakeRaftKeyrings struct {
+	out []RaftTenantKeyring
+	err error
+}
+
+func (f fakeRaftKeyrings) RaftTenantKeyrings(context.Context) ([]RaftTenantKeyring, error) {
+	return f.out, f.err
+}
+
+// An encrypted raft backup carries its source's tenant keyrings inside the
+// sealed manifest and gives them back to the restore; with no source it
+// carries none. A source that fails, and a keyring a plaintext backup has no
+// place for, fail the backup.
+func TestBackupService_RaftBackupCarriesTenantKeyrings(t *testing.T) {
+	ctx := context.Background()
+	want := raftKeyring("auto")
+	keyRef := writeTestKeyFile(t, 0x51)
+
+	svc := mustNewBackupService(t, newMockSnapshotProvider(), WithRaftTenantKeyrings(fakeRaftKeyrings{out: []RaftTenantKeyring{want}})).(*BackupService)
+	created, err := svc.CreateBackup(ctx, BackupOptions{Destination: "/backups/raft-keyrings", KeyRef: keyRef})
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	got, err := svc.CarriedTenantKeyrings(ctx, created.ID, "")
+	if err != nil || len(got) != 1 || got[0].TenantID != want.TenantID || !bytes.Equal(got[0].Keyring, want.Keyring) {
+		t.Fatalf("CarriedTenantKeyrings = %+v, %v; want %+v", got, err, want)
+	}
+	for _, shard := range storedShardBytes(t, svc, created.ID) {
+		if bytes.Contains(shard, want.Keyring) {
+			t.Fatal("the keyring travelled in a shard's bytes")
+		}
+	}
+
+	plain := BackupOptions{Destination: "/backups/raft-keyrings-plain", Encryption: EncryptionNone}
+	if info, err := svc.CreateBackup(ctx, plain); !errors.Is(err, errKeyringUnencrypted) || info == nil || info.Status != BackupStatusFailed {
+		t.Fatalf("CreateBackup plaintext with a keyring = %+v, %v; want failed", info, err)
+	}
+	none := mustNewBackupService(t, newMockSnapshotProvider(), WithRaftTenantKeyrings(fakeRaftKeyrings{})).(*BackupService)
+	bareplain, err := none.CreateBackup(ctx, plain)
+	if err != nil {
+		t.Fatalf("CreateBackup plaintext without keyrings: %v", err)
+	}
+	if got, err := none.CarriedTenantKeyrings(ctx, bareplain.ID, ""); err != nil || len(got) != 0 {
+		t.Fatalf("plaintext backup carries %+v, %v; want none", got, err)
+	}
+
+	unwired := mustNewBackupService(t, newMockSnapshotProvider()).(*BackupService)
+	bare, err := unwired.CreateBackup(ctx, BackupOptions{Destination: "/backups/raft-keyrings-unwired", KeyRef: keyRef})
+	if err != nil {
+		t.Fatalf("CreateBackup unwired: %v", err)
+	}
+	if got, err := unwired.CarriedTenantKeyrings(ctx, bare.ID, ""); err != nil || len(got) != 0 {
+		t.Fatalf("unwired backup carries %+v, %v; want none", got, err)
+	}
+
+	if _, err := unwired.CarriedTenantKeyrings(ctx, "no-such-backup", ""); err == nil {
+		t.Fatal("CarriedTenantKeyrings of an unknown backup succeeded")
+	}
+
+	boom := errors.New("barrier gone")
+	failing := mustNewBackupService(t, newMockSnapshotProvider(), WithRaftTenantKeyrings(fakeRaftKeyrings{err: boom})).(*BackupService)
+	info, err := failing.CreateBackup(ctx, BackupOptions{Destination: "/backups/raft-keyrings-fail", KeyRef: keyRef})
+	if !errors.Is(err, boom) || info == nil || info.Status != BackupStatusFailed {
+		t.Fatalf("CreateBackup with a failing keyring source = %+v, %v; want failed with %v", info, err, boom)
 	}
 }

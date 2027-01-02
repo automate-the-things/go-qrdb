@@ -320,3 +320,28 @@ func TestRestoreTrail_Refusals(t *testing.T) {
 		t.Errorf("restoreTrail = %v; want the missing directory reported", err)
 	}
 }
+
+// A backup through the service puts the rotated files back too, also when the
+// active file was empty at the cut.
+func TestStandaloneBackup_RestoresTheRotatedTrail(t *testing.T) {
+	for name, want := range map[string]map[string]string{
+		"written active file": {"audit-1.trail": "old\n", "audit.trail": "new\n"},
+		"empty active file":   {"audit-1.trail": "old\n", "audit.trail": ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src, dst := newStandaloneNode(t), newStandaloneNode(t)
+			writeTrailFiles(t, filepath.Dir(src.audit), want)
+			sink := newMapSink()
+			info, err := src.restorer(t, sink).CreateBackup(context.Background(), standaloneOpts(t))
+			if err != nil {
+				t.Fatalf("CreateBackup: %v", err)
+			}
+			if _, err := dst.restorer(t, sink).RestoreBackup(context.Background(), RestoreOptions{BackupID: info.ID, Part: RestorePartAudit}); err != nil {
+				t.Fatalf("RestoreBackup: %v", err)
+			}
+			if got := trailContents(t, filepath.Dir(dst.audit)); !maps.Equal(got, want) {
+				t.Errorf("the restored trail = %q, want %q", got, want)
+			}
+		})
+	}
+}
