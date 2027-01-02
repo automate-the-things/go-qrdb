@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dolthub/go-mysql-server/sql/variables"
 	vitessmysql "github.com/dolthub/vitess/go/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -148,7 +149,7 @@ func newPlainConn() *vitessmysql.Conn {
 // ---------------------------------------------------------------------------
 
 func TestSessionBuilder_NilAuth_ReturnsSystemSession(t *testing.T) {
-	sb := newSessionBuilder(nil, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), nil, nil)
 
 	conn := newPlainConn()
 	defer func() { _ = conn.Conn.Close() }()
@@ -176,7 +177,7 @@ func TestSessionBuilder_AuthSuccess(t *testing.T) {
 	authz := &mockAuthorizer{}
 	mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authn))
 
-	sb := newSessionBuilder(mw, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), mw, nil)
 
 	// Need a TLS conn for the auth path.
 	conn := newTLSConn(t)
@@ -199,7 +200,7 @@ func TestSessionBuilder_AuthFailure_ReturnsError(t *testing.T) {
 	authz := &mockAuthorizer{}
 	mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authn))
 
-	sb := newSessionBuilder(mw, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), mw, nil)
 
 	conn := newTLSConn(t)
 	defer func() { _ = conn.Conn.Close() }()
@@ -218,7 +219,7 @@ func TestSessionBuilder_NoTLS_WithAuth_ReturnsAuthenticationError(t *testing.T) 
 	authz := &mockAuthorizer{}
 	mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authn))
 
-	sb := newSessionBuilder(mw, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), mw, nil)
 
 	// Plain (non-TLS) connection with auth middleware configured.
 	conn := newPlainConn()
@@ -240,7 +241,7 @@ func TestSessionBuilder_MTLSAuth_WithVerifiedChains(t *testing.T) {
 	authz := &mockAuthorizer{}
 	mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(authn))
 
-	sb := newSessionBuilder(mw, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), mw, nil)
 
 	// Create a TLS conn. The mTLS authenticator requires verified chains
 	// in the TLS state, which we cannot easily inject into a real
@@ -259,7 +260,7 @@ func TestSessionBuilder_MTLSAuth_WithVerifiedChains(t *testing.T) {
 }
 
 func TestSessionBuilder_SetsConnectionIDAndUser(t *testing.T) {
-	sb := newSessionBuilder(nil, nil)
+	sb := newSessionBuilder(variables.NewEngineVariables(), nil, nil)
 
 	conn := newPlainConn()
 	conn.ConnectionID = 99

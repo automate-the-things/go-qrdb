@@ -8,8 +8,10 @@ stock SQLite application on qrdb's MVCC store: package
 `pkg/sqlitevfs/moderncvfs` registers VFS `qrdb` on the pure-Go
 `modernc.org/sqlite` driver (no CGo), and package `pkg/sqlitevfs` keeps each
 database file as pages under `sqlite/<db>/` in an MVCC keyspace. This page
-covers using it from Go. A runnable example is `ExampleRegister` in
-`pkg/sqlitevfs/moderncvfs/example_test.go`.
+covers using it from Go, against a remote server through the Go SDK or
+in process; [cli.md](cli.md) covers `qrdb sqlite`, [api.md](api.md) the Go
+API in full and [engineering.md](engineering.md) the contracts. A runnable
+example is `ExampleRegister` in `pkg/sqlitevfs/moderncvfs/example_test.go`.
 
 ## Quick start
 
@@ -40,7 +42,29 @@ For a first Go program, read `ExampleRegister`: it builds a backend with
 it with `moderncvfs.Register`, and opens
 `sql.Open(moderncvfs.DriverName, "file:app.db?vfs=qrdb")`.
 
-## Setup
+## Setup over the Go SDK
+
+An application that talks to a qrdb server keeps the Store on its side and
+reaches the server through a Go SDK client, on the gRPC, QUIC, Unix or
+embedded transport. Package `sdk/go/sqlitevfs` is all it imports:
+
+1. `sqlitevfs.NewBackend(client.MVCC(), client.Transaction())`: the
+   Backend over the client's MVCC and transaction services.
+2. `sqlitevfs.NewWriterLock(client.Lock(), holderID, ttl)`: the writer lock
+   over the client's lock service, held by `holderID` with a lease of `ttl`.
+3. `sqlitevfs.NewStore(backend, "app.db", sqlitevfs.WithWriterLock(w))`, or
+   `sqlitevfs.WithOptimistic()` instead of the lock, then
+   `sqlitevfs.Register(open)` and
+   `sql.Open(sqlitevfs.DriverName, "file:app.db?vfs=qrdb")`, as in steps 2
+   to 4 below.
+
+The caller needs the permissions of `qrdb sqlite exec`, listed in
+[cli.md](cli.md#permissions); creating a new database also needs the tenant's
+`sqlite-vfs` entitlement (see
+[Entitlement and count cap](#entitlement-and-count-cap)). The refusals and the
+names the package mirrors are in [From an SDK client](#from-an-sdk-client).
+
+## Setup in process
 
 1. Build a `sqlitevfs.Backend`:
    - `sqlitevfs.NewMVCCBackend(store)` over a local `pkg/mvcc` store, or
@@ -85,7 +109,9 @@ concurrency mode, for example `qrdb_concurrency=optimistic` for
 ## Journal mode
 
 The VFS keeps SQLite's rollback journal in memory and never stores it. Each
-commit is one atomic batch of pages plus the meta record. WAL mode is not supported: the VFS refuses WAL files
+commit is one atomic batch of pages plus the meta record. WAL mode is not
+supported (decision [Q1](../decisions/sqlite-vfs-build.md#q1-wal-mode-support)):
+the VFS refuses WAL files
 (`pkg/sqlitevfs/moderncvfs/vfs.go`, `classify`), so leave `journal_mode` at
 its default and do not set `PRAGMA journal_mode=WAL`.
 

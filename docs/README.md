@@ -77,7 +77,7 @@ gets fixed.
 | [databases](databases/) | multi-database lifecycle, per-database protocol, raft and barrier config, verifiable logs (`qrdb vlog`, build tag `qrdb_vlog`) |
 | [storage-engines](storage-engines/) | the `Engine` interface, file/memory/pebble/namespace, objstore; the object-storage LSM design *(partly built, see [the decision record](decisions/object-storage-lsm.md))* |
 | [volume-pools](volume-pools/) | named volume pools: per-node mounts, tenant placement, entitlements and capacity, management, the `VolumeProvider` seam |
-| [sqlite-vfs](sqlite-vfs/) | *(partly built)* qrdb as a drop-in SQLite storage backend through a custom VFS: tier 1 (Go library on `modernc.org/sqlite`), the SDK package `sdk/go/sqlitevfs` over a remote server, the `qrdb sqlite` verbs and the restore hook are built, see [user.md](sqlite-vfs/user.md); tiers 2 and 3 of the [design](sqlite-vfs/architecture.md) are not |
+| [sqlite-vfs](sqlite-vfs/) | qrdb as a drop-in SQLite storage backend through a custom VFS: tier 1 (`modernc.org/sqlite`, no CGo) as a Go library in process or over the Go SDK (`sdk/go/sqlitevfs`), `qrdb sqlite`, serialized or optimistic writers, restore, quota and the `sqlite-vfs` entitlement are built, see [user.md](sqlite-vfs/user.md); tiers 2 and 3 of the [design](sqlite-vfs/architecture.md) are not |
 | [backup-restore](backup-restore/) | shard snapshots, verification, selective restore |
 | [clustering](clustering/) | peer discovery, cluster formation, membership, node admin, rebalance |
 | [serving-set-placement](serving-set-placement/) | *(in progress)* a tenant's signed placement policy: which nodes may hold its Raft groups |
@@ -134,7 +134,6 @@ These folders hold only some of the files above. The others hold all five:
 | [plugin-lock](plugin-lock/) | `README.md` |
 | [rolling-upgrades](rolling-upgrades/) | `engineering.md` |
 | [serving-set-placement](serving-set-placement/) | `user.md`, `api.md` |
-| [sqlite-vfs](sqlite-vfs/) | `user.md`, `cli.md`, `architecture.md` |
 
 Some documents are **companions**, not duplicates: they carry
 deeper reference material that the feature files point at rather than restate.

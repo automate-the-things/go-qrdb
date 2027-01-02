@@ -3,8 +3,10 @@
 > **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-`qrdb sqlite` runs SQL against SQLite databases stored on a server. The SQLite
-engine runs inside the CLI. Every verb needs a running server.
+`qrdb sqlite` runs SQL against SQLite databases whose pages live in the
+server's MVCC store under `sqlite/<db>/`. The CLI imports only the Go SDK
+(`sdk/go/sqlitevfs`); the SQLite engine runs inside the CLI, and every page
+read and commit goes to the server. Every verb needs a running server.
 
 | Verb | Purpose |
 |---|---|
@@ -19,7 +21,7 @@ characters, and not `.`, `..` or `:memory:`.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--transport` | `unix` | `unix`, `grpc` or `quic`. `rest` and `mcp` are refused |
+| `--transport` | `unix` | `unix`, `grpc` or `quic`. `rest` and `mcp` are refused before anything is read or written: their wires carry keys as JSON text, and page keys are raw bytes |
 | `--server` | transport default | Server address. The defaults are `/var/run/qrdbd/qrdbd.sock` for `unix`, `localhost:63003` for `grpc` and `localhost:63004` for `quic`. A bare `host:port` is read as a socket path while `--transport` is `unix`: pass `--transport grpc` or `--transport quic` with it |
 | `--database` | server default | The qrdb database that holds the SQLite database |
 | `--ca-file`, `--cert-file`, `--key-file` | none | TLS files |
@@ -28,7 +30,9 @@ characters, and not `.`, `..` or `:memory:`.
 
 ## exec
 
-Creates the database when it does not exist.
+Creates the database when it does not exist. That needs the tenant's
+`sqlite-vfs` entitlement and a free slot under its SQLite-database count cap
+([Tenant settings](#tenant-settings)).
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -59,6 +63,11 @@ qrdb --output json sqlite query app.db "SELECT id, name FROM t"
 
 ## restore
 
+Returns every key of the database to the value it held at the revision by
+writing it again; committed history is never discarded. The server does this
+in one revision, so a connection open across the restore gets
+`SQLITE_BUSY_SNAPSHOT` and the next one reads the restored pages.
+
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--revision` | int64 | required | Revision to return to |
@@ -79,9 +88,15 @@ it is and the command exits 1. `qrdb kv revision` prints the current revision.
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Any other failure, including a restore with conflicts |
-| 5 | The database is busy. Run the command again |
+| 1 | Any other failure: a refused transport, an invalid name or flag, a restore with conflicts, or a permission, entitlement or count-cap refusal |
+| 5 | The database is busy: another writer holds it, its lease was lost, or (with `--concurrency optimistic`, or after a restore) the database moved under the transaction. Run the command again |
 | 13 | A tenant quota is full. Nothing was written |
+
+## Writer lock holder
+
+With `--concurrency lock` the CLI holds the writer lock as
+`qrdb-cli/<hostname>/<pid>` with the default 30 s lease, and keeps one
+connection open per invocation.
 
 ## Permissions
 

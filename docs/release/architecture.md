@@ -268,6 +268,27 @@ full tier, unless `preflight` finds that a merge-queue run already passed the
 same commit, or that the push changes documentation only. A pull request runs
 the full tier only with the `ci:full` label. A draft pull request runs no CI.
 
+A pull request under the merge queue
+leaves most of these jobs to the queue's own run (#3044):
+
+| Event | Suite | Jobs that run |
+|---|---|---|
+| `pull_request`, merge queue on, no `ci:full` | short | `preflight`, `toolchain`, `lint` (with `make fmt-check`), `coverage` (the unit tests of the touched packages and their importers), `image` (the build), `gitleaks`, `signatures`, `row`, `code-review-tests`; `test-typescript` when the SDK changed and `clusterproof-soak` when the cluster proof's own files changed |
+| `pull_request` with `ci:full` | full | every job but `soak`, `clusterproof-soak` (unless the cluster proof's own files changed) and `publish`; the integration jobs only when a changed file matches `INTEGRATION_PATTERN` |
+| `pull_request`, merge queue off, no `ci:full` | PR, web and code tiers | every job but the full, nightly and publish ones |
+| `merge_group` | full | every job but `row`, `soak`, `clusterproof-soak` and `publish`, on every package |
+| push to `main` | full | as `merge_group`, plus `publish`; the test jobs skip when a green `merge_group` run proved the same commit |
+| schedule, `workflow_dispatch` on `main` | nightly | the full tier, `soak` and `clusterproof-soak` |
+
+The jobs a short run leaves to the queue are `lint-gates`, `lint-sweeps`,
+`integration-image`, `coverage-merge`, `test-clusterproof`, `coverage-fts`,
+`test-tags`, `integration-cluster` and `template-harness`. `ci-gate` names
+them in `queue_runs` and accepts their skip on a short run alone;
+`test/buildgates/ci_pr_gate_test.go` holds that list and the jobs' `if:`
+equal. A short run is never the proof that lets a `merge_group` run skip its
+fast jobs; a `ci:full` run of the same tree may be. The tiers below say which
+jobs a run selects before that rule:
+
 | Tier | When | Jobs |
 |---|---|---|
 | Every run | every event | `preflight`, `lint`, `gitleaks`, `signatures`, `ci-gate`; `row` on a pull request; `toolchain` (the toolchain image), `lint-gates` and `code-review-tests`, except on a docs-only push to `main` |
