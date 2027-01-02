@@ -22,9 +22,12 @@ import (
 )
 
 // This file builds the names under which the pipeline stores a document. Each
-// key function takes the context of the call and answers the form the ingestor
-// writes under that context: the layout ragkey.WithLayout put in it, or
-// ragkey.Members. The forms themselves are declared in internal/ragkey.
+// key function takes the context of the call and answers the form of the layout
+// ragkey.WithLayout put in it, or of ragkey.Members when it holds none. The RAG
+// service puts the layout in force there, so the pipeline's calls agree with
+// each other. A caller outside this module cannot, and always gets the Members
+// form, also in a cluster that still stores the previous one because not every
+// member supports Members. The forms are declared in internal/ragkey.
 
 // NamespaceKeyPrefix returns the prefix of every key stored for the documents
 // of the namespace.
