@@ -264,7 +264,8 @@ type sealedStore struct {
 	// always. Until it reports true, values are written in plaintext.
 	active func() bool
 	// writable reports, once active does, whether the form with the
-	// algorithm header may be written; nil means always.
+	// algorithm header may be written; nil means always. Until it does, a
+	// write of a credential value is refused.
 	writable func() bool
 
 	mu sync.Mutex
@@ -308,8 +309,9 @@ type sealedFormatChecks struct {
 //
 // writable are further checks, asked once active reports true, that say
 // whether every member reads the sealed form this package writes, the one with
-// an algorithm header. They hold for stored values alone, never for the
-// lifecycle. The server sets active to the activation of
+// an algorithm header. Until they all do, a write of a credential value
+// returns *LifecycleInactiveError and stores nothing. They hold for stored
+// values alone, never for the lifecycle. The server sets active to the activation of
 // featuregate.CredentialSealedValues on a clustered node and writable to that
 // of featuregate.CredentialAlgorithmHeader.
 func (s *CredentialService) SetSealedFormatGate(active func() bool, writable ...func() bool) {
@@ -512,11 +514,16 @@ func sameBacking(a, b []byte) bool {
 }
 
 // seal returns value sealed for key, or value itself when key holds no
-// credential value.
+// credential value or values are not sealed yet. A value that has to be sealed
+// while a member may not read the form with an algorithm header is refused with
+// *LifecycleInactiveError before a data key is read or created, so nothing is
+// stored; the same write succeeds once every member reads the form.
 func (ss *sealedStore) seal(ctx context.Context, key string, value []byte) ([]byte, error) {
-	if !sealedKey(key) || value == nil || (ss.active != nil && !ss.active()) ||
-		(ss.writable != nil && !ss.writable()) {
+	if !sealedKey(key) || value == nil || (ss.active != nil && !ss.active()) {
 		return value, nil
+	}
+	if ss.writable != nil && !ss.writable() {
+		return nil, &LifecycleInactiveError{Op: "seal credential value"}
 	}
 	dk, err := ss.dataKey(ctx, true)
 	if err != nil {

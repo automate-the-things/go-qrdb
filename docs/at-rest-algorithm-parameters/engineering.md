@@ -99,9 +99,11 @@ The record's header is the algorithm values are sealed under with that data
 key. A `KeyWrapper` takes no associated data, so the header is wrapped in front
 of the key, and a record whose header is not the wrapped one is refused with
 `*MalformedHeaderError`. A clustered node writes these forms once
-`credential-sealed-values` and `credential-algorithm-header` are both active,
-and plaintext values until then; a standalone node writes them from the first
-write.
+`credential-sealed-values` and `credential-algorithm-header` are both active. It
+writes plaintext values until `credential-sealed-values` is active, and while
+that one alone is, it refuses the write of a value with
+`*credentials.LifecycleInactiveError`. A standalone node writes these forms from
+the first write.
 
 A value with the magic `QCK1` and a data key record or wrapped data key without
 a header are refused with `*MissingHeaderError`. A missing or malformed header

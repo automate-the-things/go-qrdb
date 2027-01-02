@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,5 +104,72 @@ func TestHeaderGate_LifecycleAsksForSealedValuesAlone(t *testing.T) {
 			_, err = readVersion(svc, "db", 1)
 			require.ErrorIs(t, err, ErrVersionDestroyed)
 		})
+	}
+}
+
+// A value is stored in plaintext until every member reads sealed values. Once
+// they do, it is sealed or, while the form with an algorithm header may not be
+// written, refused with nothing stored: by a store, a rotation and a store of a
+// tenant service, with the default key wrap and with a KeyWrapper.
+func TestHeaderGate_WriteIsSealedOrRefusedOnceSealingIsActive(t *testing.T) {
+	ctx := context.Background()
+	wrapper, err := NewSoftwareKeyWrapper(make([]byte, dataKeySize))
+	require.NoError(t, err)
+	for name, opts := range map[string][]Option{"default": nil, "key wrapper": {WithKeyWrapper(wrapper)}} {
+		for _, state := range headerGateStates {
+			t.Run(fmt.Sprintf("%s,active=%t,writable=%t", name, state.active, state.writable), func(t *testing.T) {
+				mem, home := seal.NewMemoryBackend(), seal.NewMemoryBackend()
+				svc, active, writable := seededUngatedStore(t, mem, opts...)
+				tenant, err := svc.ForTenant(ctx, "tenant-a", home, newLegacyBarrier(t))
+				require.NoError(t, err)
+				active.Store(state.active)
+				writable.Store(state.writable)
+				before, homeBefore := storeContents(t, mem), storeContents(t, home)
+
+				writes := map[string]func() error{
+					"store": func() error { return svc.StoreCredential(ctx, "new", []byte("value")) },
+					"rotate": func() error {
+						_, err := svc.RotateCredential(ctx, "db", RotateOptions{NewValue: []byte("v4"), GracePeriod: time.Hour})
+						return err
+					},
+					"tenant store": func() error { return tenant.StoreCredential(ctx, "new", []byte("value")) },
+				}
+				refused := state.active && !state.writable
+				for op, write := range writes {
+					err := write()
+					if !refused {
+						require.NoError(t, err, op)
+						continue
+					}
+					var inactive *LifecycleInactiveError
+					require.ErrorAs(t, err, &inactive, op)
+				}
+
+				if refused {
+					assert.Equal(t, before, storeContents(t, mem), "a refused write stores nothing")
+					assert.Equal(t, homeBefore, storeContents(t, home), "a refused tenant write stores nothing")
+					assert.Equal(t, "v3", retrieveString(t, svc, "db"), "the stored value still reads")
+					writable.Store(true)
+					for op, write := range writes {
+						require.NoError(t, write(), "%s: the same write is accepted once the form may be written", op)
+					}
+				}
+				for _, key := range []string{credentialPrefix + "new", credentialPrefix + "db", versionKey("db", 3)} {
+					raw, err := mem.Get(ctx, key)
+					require.NoError(t, err, key)
+					assert.Equal(t, state.active, isSealed(raw), "%s sealed", key)
+				}
+				raw, err := home.Get(ctx, credentialPrefix+"new")
+				require.NoError(t, err)
+				assert.Equal(t, state.active, isSealed(raw), "the tenant value sealed")
+				if !state.active {
+					requireNothingSealed(t, mem)
+					requireNothingSealed(t, home)
+				}
+				assert.Equal(t, "value", retrieveString(t, svc, "new"))
+				assert.Equal(t, "value", retrieveString(t, tenant, "new"))
+				assert.Equal(t, "v4", retrieveString(t, svc, "db"))
+			})
+		}
 	}
 }
