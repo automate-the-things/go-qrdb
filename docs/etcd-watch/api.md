@@ -1,6 +1,6 @@
 # etcd watch API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Endpoint
@@ -68,6 +68,6 @@ A `progress_notify` watch is also sent progress without asking: every 10 minutes
 |---|---|
 | `UNAVAILABLE`, `etcdserver: no leader` | The stream was opened with etcd's require-leader metadata and the database's Raft group has no leader. Checked at open and every second after. |
 | `UNAVAILABLE`, `etcd watch: no revision source` | A response needs the current revision and the listener has no MVCC service |
-| The read's error | The current revision could not be read |
+| `UNKNOWN`, with the read's error | The current revision could not be read |
 
 Authorization, sealed databases and dropped databases end the stream as described in [etcd-compatibility](../etcd-compatibility/api.md#errors).
