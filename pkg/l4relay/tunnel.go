@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 // ProtocolV1 is the ALPN identifier of the tunnel's first wire version.
@@ -285,7 +286,8 @@ type Server struct {
 	// refuses every peer.
 	ClusterCAs *x509.CertPool
 	// TrustDomain is the cluster's SPIFFE trust domain, which the peer's node
-	// identity must be in. Empty accepts any trust domain ClusterCAs signed.
+	// identity must be in. Empty means config.DefaultClusterTrustDomain, as it
+	// does in the cluster's configuration.
 	TrustDomain string
 	// CheckRevocation refuses a revoked peer certificate by returning an
 	// error. Nil means revocation is not enforced.
@@ -337,7 +339,8 @@ func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 // and not revoked. A user's certificate from the same CA names no node, and a
 // tenant's CA can sign a node identity but not under the cluster CA.
 func (s *Server) checkPeer(ctx context.Context, cs tls.ConnectionState) error {
-	leaf, err := verifyNode(cs, s.ClusterCAs, s.TrustDomain, x509.ExtKeyUsageClientAuth)
+	trustDomain := config.AuthConfig{ClusterTrustDomain: s.TrustDomain}.EffectiveClusterTrustDomain()
+	leaf, err := verifyNode(cs, s.ClusterCAs, trustDomain, x509.ExtKeyUsageClientAuth)
 	if err != nil {
 		return err
 	}
@@ -350,7 +353,8 @@ func (s *Server) checkPeer(ctx context.Context, cs tls.ConnectionState) error {
 // verifyNode proves the peer of cs is a node of trustDomain: it presented a
 // certificate that chains to roots, directly or through the intermediates sent
 // with it, is valid for usage and carries a node identity of that domain. It
-// returns that certificate.
+// returns that certificate. trustDomain must not be empty, which
+// spiffe.NodeFromCert would take for any domain.
 func verifyNode(cs tls.ConnectionState, roots *x509.CertPool, trustDomain string, usage x509.ExtKeyUsage) (*x509.Certificate, error) {
 	if len(cs.PeerCertificates) == 0 {
 		return nil, errNoPeerCert

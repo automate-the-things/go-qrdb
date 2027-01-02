@@ -39,6 +39,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	"github.com/jeremyhahn/go-qrdb/pkg/config"
 )
 
 const (
@@ -519,6 +520,37 @@ func TestTunnel_NodeCertificateFromAnIntermediate(t *testing.T) {
 		require.ErrorAs(t, err, &refused)
 		var unknown x509.UnknownAuthorityError
 		assert.ErrorAs(t, err, &unknown)
+	})
+}
+
+// TestTunnel_UnsetTrustDomainIsTheClusterDefault pins that a server given no
+// trust domain serves the nodes of the default one and of no other, whatever
+// else the cluster CA signed.
+func TestTunnel_UnsetTrustDomainIsTheClusterDefault(t *testing.T) {
+	ca := newTestCA(t)
+	both := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+	open := func(t *testing.T, trustDomain string, handle func(context.Context, Header, net.Conn)) error {
+		cert := ca.issue(t, "spiffe://"+trustDomain+"/node/node-1", both...)
+		serverCfg := ca.serverConfig(t, Protocols...)
+		serverCfg.Certificates = []tls.Certificate{cert}
+		addr, served := serveOne(t, t.Context(), serverCfg, &Server{ClusterCAs: ca.pool(), Handle: handle})
+		conn, err := Dial(t.Context(), addr, ca.dialConfig(cert), testHeader())
+		if err == nil {
+			defer func() { _ = conn.Close() }()
+		}
+		return waitServed(t, served)
+	}
+
+	t.Run("default", func(t *testing.T) {
+		require.NoError(t, open(t, config.DefaultClusterTrustDomain, func(context.Context, Header, net.Conn) {}))
+	})
+	t.Run("foreign", func(t *testing.T) {
+		err := open(t, "other.test", func(context.Context, Header, net.Conn) {
+			t.Error("Handle ran for a node of a foreign trust domain")
+		})
+		var refused *peerError
+		require.ErrorAs(t, err, &refused)
+		assert.ErrorIs(t, err, spiffe.ErrTrustDomainMismatch)
 	})
 }
 
