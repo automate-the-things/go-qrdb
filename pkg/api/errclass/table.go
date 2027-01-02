@@ -1529,6 +1529,13 @@ var userAuthFactorRules = []rule{
 	// the optimistic-concurrency answer -- nothing changed, retry.
 	is(auth.ErrFactorConditionFailed, AlreadyExists),
 	is(service.ErrFactorSetContended, Aborted),
+	// A strict list that saw the set change on its last read is contention
+	// too, and so is one that met an enrollment between its reservation and its
+	// commit. A user whose owning tenant is not resolved for the caller stays
+	// unresolved however often it asks.
+	is(service.ErrFactorListChanging, Aborted),
+	is(service.ErrFactorMembershipUndecided, Aborted),
+	is(service.ErrFactorOwnerUnresolved, FailedPrecondition),
 	is(auth.ErrFactorTypeUnsupported, InvalidArgument),
 	is(auth.ErrInvalidFactor, InvalidArgument),
 	// No caller may write the server-owned metadata namespace over any

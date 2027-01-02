@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // RoutingUserAuthFactorServiceConfig holds the dependencies for the routed
@@ -314,6 +316,92 @@ func (r *routingUserAuthFactorService) serviceForOwnerWrite(ctx context.Context,
 	return r.serviceForTenant(ctx, target)
 }
 
+// serviceForStrictList returns the per-tenant service holding the factors of
+// userID for ListStrict, whose empty answer has to mean that the user has no
+// factor.
+//
+// The read rule above routes a user it cannot place to the caller's own tenant,
+// which answers with an empty list, so this is a rule of its own. A user the
+// index claims for a tenant the caller may not act in, and one it does not
+// claim, are both *FactorOwnerUnresolvedError with the same text. The caller's
+// own tenant answers for an unclaimed user only when it holds that user's
+// account record, as in a composition that records no claims.
+func (r *routingUserAuthFactorService) serviceForStrictList(ctx context.Context, userID uint64) (*userAuthFactorService, error) {
+	if err := r.ensureMigrated(ctx); err != nil {
+		return nil, err
+	}
+	if userID == 0 {
+		return r.serviceFor(ctx)
+	}
+	claim, claimed, err := r.identity.Lookup(ctx, tenant.IdentityUser, tenant.IdentityID(userID))
+	if err != nil {
+		return nil, err
+	}
+	if claimed {
+		target, err := tenant.EffectiveTenant(ctx, claim.Tenant, "strictly list auth factors")
+		if err != nil {
+			return nil, &FactorOwnerUnresolvedError{UserID: userID}
+		}
+		return r.serviceForTenant(ctx, target)
+	}
+	kv, err := r.resolver.Resolve(ctx, tenant.FromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	held, err := kv.Exists(ctx, user.PrimaryRecordKey(userID))
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, &FactorOwnerUnresolvedError{UserID: userID}
+	}
+	return r.serviceForKV(kv)
+}
+
+// refuseLeftBehind returns *FactorMigrationRefusedError when the shared
+// keyspace still holds a factor record that names userID or that cannot be
+// read, and so may be the user's: the owning tenant's store would answer
+// without it. A record that names another user, or none, does not concern this
+// one. The keyspace is empty once every record is placed, so the scan is over
+// what the migration left.
+func (r *routingUserAuthFactorService) refuseLeftBehind(ctx context.Context, userID uint64) error {
+	if r.legacy == nil || userID == 0 {
+		return nil
+	}
+	keys, err := r.legacy.List(ctx, userFactorPrimaryPrefix)
+	if err != nil {
+		return err
+	}
+	var refusals []FactorMigrationRefusal
+	for _, key := range keys {
+		raw, err := r.legacy.Get(ctx, key)
+		if err == nil && raw == nil {
+			// Moved to its owning tenant since the listing.
+			continue
+		}
+		if ctx.Err() != nil {
+			// The caller gave up; that says nothing about the record.
+			return ctx.Err()
+		}
+		var factor auth.AuthFactor
+		if err != nil || json.Unmarshal(raw, &factor) != nil {
+			refusals = append(refusals, *newRefusal(key, "", 0, ErrFactorRecordUnreadable))
+			continue
+		}
+		if factor.UserID != userID {
+			continue
+		}
+		// The user's tenant store resolved, so the tenant was not out of
+		// reach: the migration left the record because the index did not
+		// claim the user when it ran.
+		refusals = append(refusals, *newRefusal(key, factor.ID, userID, ErrFactorOwnerUnindexed))
+	}
+	if len(refusals) == 0 {
+		return nil
+	}
+	return &FactorMigrationRefusedError{Refusals: refusals}
+}
+
 // serviceFor resolves the caller's tenant store and returns the per-tenant
 // service bound to it.
 func (r *routingUserAuthFactorService) serviceFor(ctx context.Context) (*userAuthFactorService, error) {
@@ -402,13 +490,21 @@ func (r *routingUserAuthFactorService) List(ctx context.Context, userID uint64) 
 	return svc.List(ctx, userID)
 }
 
-// ListStrict resolves the user's owning tenant and lists the user's factors
-// strictly there; see StrictUserAuthFactorLister. A tenant whose store cannot
-// be resolved, a sealed one included (tenant.ErrTenantSealed), fails the call:
-// it is never answered with an empty list or from another store.
+// ListStrict resolves the tenant that holds the user's factors and lists them
+// strictly there; see StrictUserAuthFactorLister and serviceForStrictList. A
+// tenant whose store cannot be resolved, a sealed one included
+// (tenant.ErrTenantSealed), fails the call: it is never answered with an empty
+// list or from another store. So does a record of the user, or one that cannot
+// be read, that the routing migration left in the shared keyspace.
 func (r *routingUserAuthFactorService) ListStrict(ctx context.Context, userID uint64) ([]*auth.AuthFactor, error) {
-	svc, err := r.serviceForOwnerRead(ctx, userID, "list auth factors")
+	svc, err := r.serviceForStrictList(ctx, userID)
 	if err != nil {
+		return nil, err
+	}
+	// Before the owning tenant's store is read: a record another node moves
+	// there in between is written to it before it leaves the shared keyspace,
+	// so one of the two reads sees it.
+	if err := r.refuseLeftBehind(ctx, userID); err != nil {
 		return nil, err
 	}
 	return svc.ListStrict(ctx, userID)
