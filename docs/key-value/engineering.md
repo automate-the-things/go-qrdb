@@ -270,7 +270,7 @@ otherwise                              →  ReadIndex heartbeat quorum round, th
 When the lease is out, the read is not refused and is not served stale: it falls
 back to the heartbeat quorum round, the same as a ReadIndex read without a lease.
 
-**Latency:** <1ms while the lease holds (local lookup); one heartbeat round trip
+**Latency:** a local lookup while the lease holds; one heartbeat round trip
 when it does not.
 
 **Guarantee:** Linearizable, with no stale-read window, while the clock **rate**
@@ -286,12 +286,12 @@ a clock that stops or runs backward, which Go's monotonic clock does not do.
 1. **Lease reads on:** `raft.lease_read: true` (the default), which sets go-quicraft's `LeaseRead` on the shards that take the setting (table above).
 2. **Leader commitment:** `raft.check_quorum: true` (the default; the leader steps down if it can't reach a quorum). go-quicraft refuses `LeaseRead` without `CheckQuorum`.
 3. **Timing:** go-quicraft `ElectionRTT >= 5` (lease duration must be meaningful).
-   go-quicraft's own message on that check recommends 10, and the lease is
-   `ElectionRTT - 2` ticks — a **fixed** 2-tick margin, so lowering
-   `ElectionRTT` shrinks the lease disproportionately. Those 2 ticks absorb
-   goroutine scheduling jitter between the leader's lease check and followers'
-   election timeout, which is what prevents split-brain reads: a correctness
-   property, not a latency one. **Do not lower `ElectionRTT` on a multi-node
+   go-quicraft refuses a lower value with `LeaseRead` and documents 10 as the
+   recommended minimum. The lease is `ElectionRTT - 2` ticks — a **fixed**
+   2-tick margin, so lowering `ElectionRTT` shrinks the lease disproportionately.
+   Those 2 ticks cover a follower's ticker, which can deliver one tick early and
+   one more just after its election timer was reset. The margin prevents stale
+   reads: a correctness property, not a latency one. **Do not lower `ElectionRTT` on a multi-node
    shard.** A single-node shard is exempt as a matter of fact rather than
    prudence — its quorum is itself, so the lease cannot be lost. That
    exemption is what `cluster.SingleNodeElectionRTT` applies
@@ -334,10 +334,10 @@ Client read
 Local state machine lookup (no Raft, no lease check)
   |
   v
-Result returned immediately (<1ms, no network)
+Result returned (no network)
 ```
 
-**Latency:** <1ms (purely local, no synchronization)
+**Latency:** a local lookup, no synchronization
 
 **Guarantee:** None. Reads reflect the local state at the time of the read. Followers can lag arbitrarily far behind the leader.
 
@@ -496,8 +496,10 @@ sweep becoming an enumeration of the internal keyspace.
   scope matching more is refused whole, never silently truncated.
 - **Restore scope is exactly one of `--prefix` or `--keys`.** Neither (unscoped)
   and both (ambiguous) are refused.
-- **`kv restore` and as-of reads require `raft.sm_type: mvcc`.** The default
-  `pebble` state machine keeps no revision history and refuses them.
+- **`kv restore` and as-of reads need a store that keeps revisions.** On the
+  shared shard of a `qrdbd` in raft mode that is `raft.sm_type: mvcc`: the default
+  `pebble` state machine keeps no revision history and refuses them. A standalone
+  node and a database's own shard always run the MVCC engine.
 - **`qrdb kv range <start>` with no end key returns only the keys that begin
   with `<start>`.** The CLI computes the end as `prefixEnd(start)`, so the
   range is half-open: `[start, prefixEnd(start))`. With an end key,
@@ -905,18 +907,13 @@ middle decided nowhere.
   honest and an advisory guarantee is not. `Batch` keeps its own all-or-nothing
   property, and it cannot commit inside a guarded operation's window.
 
-  **One write mutex, not per-key lock striping.** Striping is no faster on
-  `pebble` and slower on `memory`, which serializes internally and gains
-  nothing from the extra lock. It is the construction `seal.StorageAdapter` and
+  **One write mutex, not per-key lock striping.** It is the construction `seal.StorageAdapter` and
   `database.BackendStorageAdapter` use. A lock-free form is not
   available at all: `storage.Storage` exposes no compare-and-set, so a
   check-then-write over an arbitrary engine has nothing to CAS on.
 
-  What the shipped path costs is reproducible — `make bench-database`, run with
-  `-cpu` at or above the host's core count, since a write mutex is invisible
-  single-threaded. Parallel `Put` through the backend against an unlocked `Set`
-  on the same engine measures within a few per cent on `memory` and under ten
-  per cent on `pebble`.
+  To measure what the mutex costs, run `make bench-database` with `-cpu` at or
+  above the host's core count, since a write mutex is invisible single-threaded.
 
   **The remote proxy refuses**, with
   `kvstore.ErrAtomicWriteUnsupported`, because its wire protocol carries no
@@ -1035,8 +1032,15 @@ if err := kv.Put(ctx, key, value); err != nil {
 
 | Key | Values | Default | Effect |
 |---|---|---|---|
-| `raft.sm_type` | `pebble`, `memory`, `mvcc`, `standard`, `concurrent`, `fast`, `disk`, `highperf`, `regular` | `pebble` | State-machine wrapper. Every value supports the single-key guarded verbs, batches and transactions. Only `mvcc` keeps revisions, so only `mvcc` supports as-of reads, watch replay, selective restore and create/mod-revision compares. |
-| `storage.backend` | `pebble`, `file`, `memory`, `objstore` | `pebble` | Underlying storage engine. |
+| `raft.sm_type` (`--sm`) | `pebble`, `memory`, `mvcc`, `standard`, `concurrent`, `fast`, `disk`, `highperf`, `regular` | `pebble` | State machine of the system shard, and of shards started through the admin service, in raft mode. Every value supports the single-key guarded verbs, batches and transactions. Only `mvcc` keeps revisions, so only `mvcc` supports as-of reads, watch replay, selective restore and create/mod-revision compares. |
+| `raft.sm_backend` (`--sm-backend`) | `standard`, `concurrent`, `fast`, `disk` | empty | Variant of the state machine. Empty uses `raft.sm_type` alone. |
+| `raft.sm_storage` (`--sm-storage`) | `pebble`, `file`, `memory` | `pebble` | Storage engine under the `disk` and `fast` state machines. `file` and `memory` are refused with any other type. |
+| `storage.backend` | `pebble`, `file`, `memory`, `objstore` | `pebble` | Storage engine of a standalone node's store. In raft mode it does not choose the state machine's store. |
+
+A standalone node does not read `raft.sm_type`: it runs the MVCC engine over
+`storage.backend` and keeps revisions on every engine. A database's own shard
+always runs the MVCC state machine. A clustered embedded node (`sdk/go/node`)
+runs the MVCC state machine for `pebble`, `mvcc` and an unset type.
 
 ```yaml
 raft:
