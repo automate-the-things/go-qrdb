@@ -200,7 +200,7 @@ rebuild completes, and the new index then holds the vectors you wrote and not
 the ones you deleted meanwhile. If the rebuild fails, `rebuild-progress` shows
 the error and the old index stays in use.
 
-**Check index health.**
+**Check index size and vector count.**
 
 ```bash
 qrdb vector index-stats --namespace docs --output json

@@ -62,7 +62,8 @@ never read as cosine. `index_type`: `hnsw` · `flat` ·
 and refuses any other name with 400. Both are immutable after
 creation. A `manhattan` namespace of any index type needs the
 `vector-manhattan` cluster feature; until it is active the create is refused
-with 409 (`FAILED_PRECONDITION` over gRPC).
+with 409 (`FAILED_PRECONDITION` over gRPC). The MCP tool has no defaults: it
+requires both `distance_metric` and `index_type`.
 
 Upsert:
 
@@ -121,7 +122,9 @@ progress state.
 - **`ListVectors`** — cursor-based: `limit` plus an opaque `cursor`; follow the
   returned cursor until it is empty. A `limit` of 0 or less means 100; the
   largest page is 1000.
-- **`SearchByMetadata`** — offset-based: `limit` and `offset`.
+- **`SearchByMetadata`** — offset-based: `limit` and `offset`. A `limit` of 0 or
+  less means 100; the largest page is 1000. `total_count` counts the results in
+  the page, not all matches.
 - **Searches with `k`** are bounded by `k` and are not paginated.
 - **`ListNamespaces`** returns at most 100 namespaces of the caller over a
   network transport, which takes no limit or offset. The embedded transport
@@ -157,8 +160,10 @@ embedded transport returns the typed error itself.
 | Barrier sealed | 503 | `UNAVAILABLE` | `service.BarrierSealedError` |
 | Storage or index fault | 500 | `INTERNAL` | `service.VectorOperationError` |
 | Built without `qrdb_vector` | 404 (route not registered) | `UNIMPLEMENTED` | — |
+| Tenant storage quota exceeded (upsert, batch upsert, metadata update) | 429 | `RESOURCE_EXHAUSTED` | `quota.ExceededError` |
+| Write to a named database that is being dropped | 409 | `ABORTED` | `database.DroppingError` |
 | Target: namespace index still loading after a restart | 503 | `UNAVAILABLE` | `service.VectorIndexWarmingError`, retryable |
-| Target: write after the database's drop fence | as the drop-fence contract defines | as the drop-fence contract defines | the guard refusal |
+| Target: write proposed before the database's drop fence and applied after it | as the drop-fence contract defines | as the drop-fence contract defines | the guard refusal |
 
 ## Versioning
 
