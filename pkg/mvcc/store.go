@@ -582,12 +582,12 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 
 		// A keys-only read answers no value, so it reads none: a key's
 		// liveness and metadata at the revision come from the revision
-		// index (findEntryAtRevisionFrom). So does a limited count-only
+		// index (entryAtRevisionFrom). So does a limited count-only
 		// read (a page): it counts from the keys' metadata. An unlimited
 		// count-only read still fetches each counted entry's value once,
 		// so a value fetch fault fails the count rather than answering a
 		// count that omits the key.
-		kv, err := s.findEntryAtRevisionFrom(r, userKey, targetRev, !ro.KeysOnly && ro.Page == nil)
+		kv, _, err := s.entryAtRevisionFrom(r, userKey, targetRev, entryReadFor(ro))
 		if err != nil {
 			if absentAtRevision(err) {
 				return true // The key does not exist at this revision.
@@ -835,7 +835,11 @@ func (s *Store) pageEntryFrom(r storage.Reader, key []byte, targetRev int64, his
 			}, 0, nil
 		}
 	}
-	return s.entryAtRevisionFrom(r, key, targetRev, byValue)
+	read := entryPage
+	if byValue {
+		read = entryValue
+	}
+	return s.entryAtRevisionFrom(r, key, targetRev, read)
 }
 
 // resultBytesCrossed adds kv's key and value bytes to *total and reports a
@@ -1091,14 +1095,18 @@ func (s *Store) findAtRevisionFrom(r storage.Reader, key []byte, revision int64)
 }
 
 // findEntryAtRevisionFrom is findAtRevisionFrom; withValue false answers the
-// entry's metadata alone and never reads its value, so a caller that selects
-// keys by their metadata reads no value it does not answer with. Either way
+// entry's metadata alone and reads its value only when nothing else tells
+// whether the entry is live (undecidedEntry). Either way
 // the metadata is the entry's own, as it stood at the entry's revision. An
 // entry whose lease an older compaction lost (entryMetaFrom) is answered
 // with no lease: the callers that answer a page refuse it instead
 // (lostMetadataError).
 func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision int64, withValue bool) (*service.KeyValue, error) {
-	kv, _, err := s.entryAtRevisionFrom(r, key, revision, withValue)
+	read := entryMetadata
+	if withValue {
+		read = entryValue
+	}
+	kv, _, err := s.entryAtRevisionFrom(r, key, revision, read)
 	return kv, err
 }
 
@@ -1109,9 +1117,36 @@ func lostMetadataError(revision, lostUntil int64) error {
 	return &RevisionCompactedError{Requested: revision, Compacted: lostUntil - 1}
 }
 
-// entryAtRevisionFrom is findEntryAtRevisionFrom; lostUntil is not 0 when an
-// older compaction lost part of the entry's metadata (entryMetaFrom).
-func (s *Store) entryAtRevisionFrom(r storage.Reader, key []byte, revision int64, withValue bool) (kv *service.KeyValue, lostUntil int64, err error) {
+// entryRead is what a read of a key's entry asks for.
+type entryRead int
+
+const (
+	// entryValue reads the entry's value with its metadata.
+	entryValue entryRead = iota
+	// entryMetadata answers the metadata, and reads the value only when
+	// nothing else tells whether the entry is live.
+	entryMetadata
+	// entryPage answers the metadata for a page's selection and reads no
+	// value: an entry only its value tells live is refused.
+	entryPage
+)
+
+// entryReadFor is the read that selects a key's entry for a range under ro.
+func entryReadFor(ro service.RangeOptions) entryRead {
+	switch {
+	case ro.Page != nil:
+		return entryPage
+	case ro.KeysOnly:
+		return entryMetadata
+	default:
+		return entryValue
+	}
+}
+
+// entryAtRevisionFrom is findEntryAtRevisionFrom for read; lostUntil is not 0
+// when an older compaction lost part of the entry's metadata (entryMetaFrom).
+func (s *Store) entryAtRevisionFrom(r storage.Reader, key []byte, revision int64, read entryRead) (kv *service.KeyValue, lostUntil int64, err error) {
+	withValue := read == entryValue
 	prefix := DataKeyPrefix(key)
 	upper := DataKeyUpperBound(key)
 	seekKey := EncodeDataKey(key, revision)
@@ -1158,7 +1193,7 @@ func (s *Store) entryAtRevisionFrom(r storage.Reader, key []byte, revision int64
 		copy(value, decoded)
 	}
 
-	kv, lostUntil, err = s.entryMetaFrom(r, iter, key, entryRev, withValue)
+	kv, lostUntil, err = s.entryMetaFrom(r, iter, key, entryRev, revision, read)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1177,12 +1212,11 @@ func (s *Store) entryAtRevisionFrom(r storage.Reader, key []byte, revision int64
 //
 // An entry with no record was kept by a compaction from before records were
 // retained. One such compaction, v0.10.0-alpha's, also kept a key's newest
-// entry when it was a tombstone: so the entry's value is read, the one value
-// read here, and a tombstone is a deleted key. A live entry's metadata
-// follows from the key's next change, a rewrite in the same life, to which
-// iter, positioned at the entry, steps; or, when no change followed, from
-// the key's metadata. live says the caller read the entry's value and found
-// it live, so the value is not read again.
+// entry when it was a tombstone. Whether the entry is live, and its
+// metadata, follow from the key's next change, to which iter, positioned at
+// the entry, steps: a rewrite continues the entry's life, and a put that
+// begins a life follows a tombstone. When no change followed, they follow
+// from the key's metadata. Only a delete leaves it open (undecidedEntry).
 //
 // The compaction lost a survivor's lease once a change followed it: the
 // change's record names the lease the change gave the key. It lost the create
@@ -1190,7 +1224,7 @@ func (s *Store) entryAtRevisionFrom(r storage.Reader, key []byte, revision int64
 // survivor answers no lease, and for a lost create revision and version its
 // own revision and version 1; lostUntil is then the revision of that change,
 // from which on the key's metadata is whole, and 0 for every other entry.
-func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byte, entryRev int64, live bool) (kv *service.KeyValue, lostUntil int64, err error) {
+func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byte, entryRev, revision int64, read entryRead) (kv *service.KeyValue, lostUntil int64, err error) {
 	rec, found, err := s.changeRecordFrom(r, key, entryRev)
 	if err != nil {
 		return nil, 0, err
@@ -1207,11 +1241,6 @@ func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byt
 			LeaseID:        rec.LeaseID,
 		}, 0, nil
 	}
-	if !live {
-		if _, err := s.valueAtFrom(r, key, entryRev); err != nil {
-			return nil, 0, err
-		}
-	}
 	lost := &service.KeyValue{Key: key, CreateRevision: entryRev, ModRevision: entryRev, Version: 1}
 
 	if iter.Prev() {
@@ -1223,28 +1252,44 @@ func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byt
 		if err != nil {
 			return nil, 0, err
 		}
-		if found && next.EventType != changeDelete && next.CreateRevision <= entryRev && next.Version > 1 {
-			lost.CreateRevision = next.CreateRevision
-			lost.Version = next.Version - 1
+		if found && next.EventType != changeDelete {
+			if next.CreateRevision <= entryRev && next.Version > 1 {
+				// A rewrite in the entry's life: the entry is live.
+				lost.CreateRevision = next.CreateRevision
+				lost.Version = next.Version - 1
+				return lost, nextRev, nil
+			}
+			if read != entryValue {
+				// The put that follows began a life: none was open.
+				return nil, 0, &KeyNotFoundError{Key: string(key)}
+			}
 		}
-		return lost, nextRev, nil
+		return s.undecidedEntry(r, lost, revision, nextRev, read)
 	}
 	if err := iter.Error(); err != nil {
 		return nil, 0, &StoreError{Op: "find at revision next change", Err: err}
 	}
 
-	// No later change: the key's metadata is the entry's.
+	// No later change: the key's metadata is the entry's, and a key with
+	// none is deleted.
 	meta, err := s.getMetadataFrom(r, key)
 	var notFound *KeyNotFoundError
 	if errors.As(err, &notFound) {
-		return lost, entryRev + 1, nil
+		newest, err := s.newestEntryRevision(r, key)
+		if err != nil {
+			return nil, 0, err
+		}
+		if newest == entryRev && read != entryValue {
+			return nil, 0, &KeyNotFoundError{Key: string(key)}
+		}
+		return s.undecidedEntry(r, lost, revision, newest, read)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
 	if meta.ModRevision != entryRev {
 		// A change committed since iter was opened through live storage.
-		return lost, max(meta.ModRevision, entryRev+1), nil
+		return s.undecidedEntry(r, lost, revision, meta.ModRevision, read)
 	}
 	return &service.KeyValue{
 		Key:            key,
@@ -1253,6 +1298,39 @@ func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byt
 		Version:        meta.Version,
 		LeaseID:        meta.LeaseID,
 	}, 0, nil
+}
+
+// undecidedEntry answers for lost, an entry with no record whose next
+// change, at nextRev, does not say whether the entry is live: a delete
+// writes the same record whether or not the key existed. Its value says it,
+// which a page does not read: the page is refused.
+func (s *Store) undecidedEntry(r storage.Reader, lost *service.KeyValue, revision, nextRev int64, read entryRead) (kv *service.KeyValue, lostUntil int64, err error) {
+	lostUntil = max(nextRev, revision+1)
+	switch read {
+	case entryPage:
+		return nil, 0, lostMetadataError(revision, lostUntil)
+	case entryMetadata:
+		if _, err := s.valueAtFrom(r, lost.Key, lost.ModRevision); err != nil {
+			return nil, 0, err
+		}
+	}
+	return lost, lostUntil, nil
+}
+
+// newestEntryRevision is the revision of key's newest data entry as r shows
+// it now, 0 when it has none.
+func (s *Store) newestEntryRevision(r storage.Reader, key []byte) (int64, error) {
+	prefix := DataKeyPrefix(key)
+	iter := r.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: DataKeyUpperBound(key), OnlyKeys: true})
+	defer func() { _ = iter.Close() }()
+	if !iter.Seek(prefix) {
+		if err := iter.Error(); err != nil {
+			return 0, &StoreError{Op: "find newest entry", Err: err}
+		}
+		return 0, nil
+	}
+	_, rev, err := DecodeDataKey(iter.Key())
+	return rev, err
 }
 
 // changeRecordFrom reads, through r, the revision index's record of the
@@ -1302,8 +1380,7 @@ func (s *Store) valueAtFrom(r storage.Reader, key []byte, modRev int64) ([]byte,
 // page), so a value fetch fault fails an unlimited count of either form.
 func (s *Store) rangeGetSingle(r storage.Reader, key []byte, targetRev int64, ro service.RangeOptions) (kv *service.KeyValue, held bool, err error) {
 	paged := ro.Page != nil && !ro.CountOnly
-	withValue := ro.Page == nil && !ro.KeysOnly
-	kv, lostUntil, err := s.entryAtRevisionFrom(r, key, targetRev, withValue)
+	kv, lostUntil, err := s.entryAtRevisionFrom(r, key, targetRev, entryReadFor(ro))
 	if err != nil {
 		return nil, false, err
 	}

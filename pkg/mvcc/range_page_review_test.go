@@ -754,6 +754,86 @@ func TestRange_LegacyKeptEntryLostLease(t *testing.T) {
 	}
 }
 
+// TestRangePage_LegacyKeptEntriesReadNoOtherValue: over the entries an older
+// compaction kept without their records, live ones and tombstones, a limited
+// page at a past revision reads the values it answers and no others. An
+// entry a delete followed, which only its value tells live, refuses the page
+// as compacted up to that delete, unread (#3865).
+func TestRangePage_LegacyKeptEntriesReadNoOtherValue(t *testing.T) {
+	s := newTestStore(t)
+	write := func(key, value string) {
+		t.Helper()
+		var err error
+		if value == "" {
+			_, err = s.Delete([]byte(key))
+		} else {
+			_, err = s.Put([]byte(key), []byte(value), 0)
+		}
+		if err != nil {
+			t.Fatalf("write %s: %v", key, err)
+		}
+	}
+	// To revision 8, the floor: ka, kb, kc and kg live; kd and ke deleted.
+	for _, k := range []string{"ka", "kb", "kc", "kd", "ke", "kg"} {
+		write(k, "v-"+k)
+	}
+	write("kd", "")
+	write("ke", "")
+	// After it: kx at 9, a rewrite of kb at 10, a new life of ke at 11.
+	write("kx", "x")
+	write("kb", "again")
+	write("ke", "again")
+	for _, e := range []struct {
+		key  string
+		drop []int64
+		revs []int64
+	}{
+		{"ka", nil, []int64{1}},
+		{"kb", nil, []int64{2}},
+		{"kc", nil, []int64{3}},
+		{"kd", []int64{4}, []int64{4, 7}},
+		{"ke", []int64{5}, []int64{5, 8}},
+		{"kg", nil, []int64{6}},
+	} {
+		s = legacyCompact(t, s, 8, e.key, e.drop, e.revs)
+	}
+	opts := []service.RangeOption{service.WithRevision(9), service.WithPage(service.RangePage{Limit: 1})}
+	for _, tc := range []struct {
+		name   string
+		start  string
+		end    []byte
+		opts   []service.RangeOption
+		count  int64
+		values int
+	}{
+		{"page", "k", []byte("l"), opts, 5, 1},
+		{"count-only page", "k", []byte("l"), append(opts[:2:2], service.WithCountOnly()), 5, 0},
+		{"single-key page of a deleted key", "kd", nil, opts, 0, 0},
+		{"single-key page of a key written again", "ke", nil, opts, 0, 0},
+	} {
+		r := &valueReader{Reader: s.Storage()}
+		_, count, _, err := s.RangeFrom(r, s.CurrentRevision(), []byte(tc.start), tc.end, tc.opts...)
+		if err != nil || count != tc.count {
+			t.Fatalf("%s at 9 counts %d, %v; want %d", tc.name, count, err, tc.count)
+		}
+		if r.values != tc.values {
+			t.Errorf("%s at 9 read %d values, want %d", tc.name, r.values, tc.values)
+		}
+	}
+
+	write("kg", "") // at 12
+	r := &valueReader{Reader: s.Storage()}
+	_, _, _, err := s.RangeFrom(r, s.CurrentRevision(), []byte("k"), []byte("l"), opts...)
+	var compacted *RevisionCompactedError
+	if !errors.As(err, &compacted) || compacted.Requested != 9 || compacted.Compacted != 11 || r.values != 0 {
+		t.Errorf("page over a deleted entry = %v, %d values read; want it refused as compacted up to 11, none read", err, r.values)
+	}
+	_, count, _, err := s.Range([]byte("k"), []byte("l"), service.WithRevision(9), service.WithKeysOnly())
+	if err != nil || count != 5 {
+		t.Errorf("keys-only range at 9 counts %d, %v; want 5", count, err)
+	}
+}
+
 // revIndexFaultReader reads through to its Reader and fails a Get of the
 // change record of key at rev.
 type revIndexFaultReader struct {
