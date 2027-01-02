@@ -67,7 +67,7 @@ The daemon selects the mode with `mode: standalone | raft` in YAML or
 ## Invariants
 
 - **One canonical composition per mode.** SDK `node://`
-  (`node.NewStandaloneNode`), the flat `embedded://` driver, and the daemon all
+  (`node.NewStandaloneNode`), the flat `standalone.NewServer`, and the daemon all
   share it (`lifecycle.NewLocalStorage` / `NewLocalEngine` →
   `backend.LocalBackend`). There is no second standalone assembly.
 - **Precedence is build tag > run mode > config.** Config narrows only. Asking
@@ -497,7 +497,8 @@ mode: raft   # "standalone" | "raft"; absent = raft
 - `mode: standalone` + `raft.join` or a multi-member `raft.peers` list →
   validation error: `requires mode: raft (a standalone node has no cluster to
   join)`. `mvcc.enabled`, `watch.enabled` and `lease.enabled` are valid in
-  both modes and narrow either one. Standalone skips the raft identity
+  both modes and narrow either one. Transactions have no config switch.
+  Standalone skips the raft identity
   requirements (only `raft.data_dir` stays mandatory). Etcd is enabled
   per-database at runtime, so its mode gate lives at service composition.
 - Enabling a wire protocol whose build tag is absent → boot-time error

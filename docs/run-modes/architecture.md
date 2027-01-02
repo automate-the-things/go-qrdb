@@ -95,11 +95,19 @@ a standalone node is engine-direct, single-process and has none, so its
 compare-and-swap is already linearizable. The etcd-style `Txn` endpoint is
 refused on a standalone node, as part of etcd compatibility.
 
-Status: implemented everywhere — the SDK (`node://` /
-`sdk/go/node.NewStandaloneNode`, the flat `embedded://` driver) and the
-daemon (`mode: standalone` in YAML or `--mode standalone`). All three
-roots share one canonical composition
+Transactions have no config switch: the capability report always gives
+`transaction: true`, and `sdk/go/node` wires the transaction service into the
+embedded client of every node.
+
+Standalone is served by the SDK (`node://` / `sdk/go/node.NewStandaloneNode`,
+and the flat `sdk/go/standalone.NewServer`) and the daemon (`mode: standalone`
+in YAML or `--mode standalone`). All three roots share one canonical composition
 (`lifecycle.NewLocalStorage`/`NewLocalEngine` → `backend.LocalBackend`).
+The `embedded://` SQL driver does not use it: it runs a KV service directly
+on a storage backend and has no relational-table catalog.
+
+[benchmark.md](benchmark.md) measures standalone against a one-replica raft
+group on the same binary, flags and disk.
 
 ### Raft — single- or multi-node
 
@@ -195,6 +203,12 @@ Each mode keeps its own stores under the data directory:
 | standalone | one store per backend: `pebble/`, `file/`, `objstore/`, `objstore-lsm/`, `objstore-lsm-cache/` |
 | raft | `wal/` (the Raft log) and `nodehost/` |
 
+The memory backend opens no store. The objstore backend keeps its WAL and
+MANIFEST in `objstore-lsm/` and its object cache in `objstore-lsm-cache/`. The
+objects themselves are in `objstore/` when the provider is `local` and has no
+`path` setting. `storage.wal_dir` moves the WAL of the pebble and objstore
+backends.
+
 ### The run-mode marker
 
 The first start records the mode in `.qrdb-run-mode`. The write is atomic and
@@ -209,7 +223,19 @@ in the directory.
 | the marker cannot be read or holds anything else | `*RunModeMarkerError` |
 | the requested mode is not a run mode | `*RunModeInvalidError`, before the directory is created or read |
 
-The error types are in `pkg/server/lifecycle`. An empty mode means `raft`.
+The error types are in `pkg/server/lifecycle`. An empty mode means `raft`. A
+mismatch error names the data directory, the recorded mode and the configured
+mode; a marker error names the path. A mode that is not a run mode is never
+recorded, so a corrected start claims the directory as usual.
+
+Of two first starts on the same fresh directory, one records its mode under the
+lock. The other then reads that marker and is refused if its mode differs.
+
+A directory without a marker is treated as fresh, whatever it contains. That
+includes data written by an earlier build that wrote no marker. If such a
+directory is started in the other mode than the one that wrote its data, that
+start claims it. The node then starts without the keys written earlier, which
+remain in the other mode's subdirectories.
 
 ### The Raft log of a sealed node
 
