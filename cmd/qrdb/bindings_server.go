@@ -261,7 +261,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	var shardCfg quicraftconfig.Config
 
 	if cfg.RaftEnabled {
-		host, createFn, baseShardCfg, err := b.startRaftNode(cfg)
+		host, createFn, baseShardCfg, err := b.startRaftNode(cfg, hub)
 		if err != nil {
 			hub.Close()
 			return &EmbeddedServerError{Op: "start", Err: err}
@@ -517,6 +517,11 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	// The watchers a serving node runs for its whole life, as qrdbd and
+	// sdk/go/node start them; StopEmbedded ends them with the node.
+	if err := lifecycle.StartNodeWatchers(ctx, svcNode); err != nil {
+		b.logger.Warn("embedded: node watchers failed to start", "error", err)
+	}
 	b.ctx = ctx
 	b.cancelFn = cancel
 	b.config = cfg
@@ -693,13 +698,15 @@ func (b *EmbeddedServerBinding) StopEmbedded() error {
 	// The sweeper revokes through the backend closed below; stop it, and
 	// wait for it, first.
 	b.stopLocalLeaseExpiry()
-	if b.watchHub != nil {
-		b.watchHub.Close()
-		b.watchHub = nil
-	}
+	// The node's own watchers read the hub: they end, and are waited for,
+	// before it closes.
 	if b.svcNode != nil {
 		_ = b.svcNode.Stop(context.Background())
 		b.svcNode = nil
+	}
+	if b.watchHub != nil {
+		b.watchHub.Close()
+		b.watchHub = nil
 	}
 	b.closeDatabaseManager()
 	if b.host != nil {
@@ -980,11 +987,12 @@ func (b *EmbeddedServerBinding) createStorage(cfg *EmbeddedConfig, dataDir strin
 // waits for leader election to complete. It also returns the state machine
 // factory and the base shard configuration the node's shard was started
 // with, which the admin service starts further shards with
-// (lifecycle.Infra.StateMachineFactory / DefaultShardConfig).
-func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Host, quicraftsm.CreateFunc, quicraftconfig.Config, error) {
+// (lifecycle.Infra.StateMachineFactory / DefaultShardConfig). The node's own
+// shard hands every change it applies to hub; a further shard has no hub.
+func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig, hub *watch.Hub) (*quicraft.Host, quicraftsm.CreateFunc, quicraftconfig.Config, error) {
 	// Resolve state machine type from the storage backend name.
 	smType := resolveStorageSM(cfg.StorageBackend)
-	createFn, err := statemachine.Resolve(smType)
+	furtherFn, err := statemachine.Resolve(smType)
 	if err != nil {
 		return nil, nil, quicraftconfig.Config{}, &SMResolveError{Name: smType, Err: err}
 	}
@@ -1009,6 +1017,14 @@ func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Ho
 		if cfg.RaftConfig.RaftAddress != "" {
 			raftAddr = cfg.RaftConfig.RaftAddress
 		}
+	}
+
+	nodeFn := embeddedNodeCreateFunc(smType, hub)
+	createFn := func(shard, replica uint64) any {
+		if shard == shardID {
+			return nodeFn(shard, replica)
+		}
+		return furtherFn(shard, replica)
 	}
 
 	hostCfg, shardCfg := buildEmbeddedRaftConfigs(dataDir, raftAddr, shardID, replicaID)
@@ -1038,6 +1054,17 @@ func (b *EmbeddedServerBinding) startRaftNode(cfg *EmbeddedConfig) (*quicraft.Ho
 	}
 
 	return host, createFn, shardCfg, nil
+}
+
+// embeddedNodeCreateFunc builds the state machine of a raft node's own shard:
+// the type smType names in the registry (resolveStorageSM), with every change
+// it applies handed to hub, which the node's watch service and its own
+// watchers read.
+func embeddedNodeCreateFunc(smType string, hub *watch.Hub) quicraftsm.CreateFunc {
+	if smType == "mvcc" {
+		return store.NewMVCCCreateFuncWith(nil, store.WithWatchHub(hub))
+	}
+	return store.NewPebbleCreateFuncWith(nil, func(s *store.PebbleStateMachine) { s.SetWatchHub(hub) })
 }
 
 // resolveDataDir determines and creates the data directory.
