@@ -456,7 +456,7 @@ func (s *Store) RangeInBatchAt(batch storage.Batch, rev int64, start, end []byte
 // Nothing is collected: the store holds one key at a time, however many lie
 // in the range.
 func (s *Store) EachInBatchAt(batch storage.Batch, rev int64, start, end []byte, withValue bool, visit func(*service.KeyValue) bool) error {
-	iter := batch.NewIterator(&storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()})
+	iter := batch.NewIterator(&storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound(), OnlyKeys: true})
 	defer func() { _ = iter.Close() }()
 	var readErr error
 	scanErr := ForEachMetaKeyInRange(iter, start, end, func(userKey []byte) bool {
@@ -538,11 +538,13 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 	// metadata holds the CURRENT keys only, so a key deleted since the
 	// revision would be missed. Both enumerations seek once per key length
 	// rather than walking the namespace (ForEachMetaKeyInRange).
+	// They read keys alone: a store that loads an iterator's values when it
+	// opens one (pkg/storage/objstore) loads none for them.
 	historical := targetRev < currentRev
-	bounds := &storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()}
+	bounds := &storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound(), OnlyKeys: true}
 	forEachKey := ForEachMetaKeyInRange
 	if historical {
-		bounds = &storage.IteratorOptions{LowerBound: []byte{prefixData}, UpperBound: []byte{prefixData + 1}}
+		bounds = &storage.IteratorOptions{LowerBound: []byte{prefixData}, UpperBound: []byte{prefixData + 1}, OnlyKeys: true}
 		forEachKey = forEachDataKeyInRange
 	}
 	iter := r.NewIterator(bounds)
@@ -647,11 +649,13 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	sorting := ro.SortOrder != service.SortNone || ro.SortTarget != service.SortByKey
 
 	// The keys are enumerated as RangeFrom enumerates them.
+	// They read keys alone: a store that loads an iterator's values when it
+	// opens one (pkg/storage/objstore) loads none for them.
 	historical := targetRev < currentRev
-	bounds := &storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()}
+	bounds := &storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound(), OnlyKeys: true}
 	forEachKey := ForEachMetaKeyInRange
 	if historical {
-		bounds = &storage.IteratorOptions{LowerBound: []byte{prefixData}, UpperBound: []byte{prefixData + 1}}
+		bounds = &storage.IteratorOptions{LowerBound: []byte{prefixData}, UpperBound: []byte{prefixData + 1}, OnlyKeys: true}
 		forEachKey = forEachDataKeyInRange
 	}
 	iter := r.NewIterator(bounds)
@@ -1069,6 +1073,7 @@ func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision i
 	iter := r.NewIterator(&storage.IteratorOptions{
 		LowerBound: prefix,
 		UpperBound: upper,
+		OnlyKeys:   !withValue,
 	})
 	defer func() { _ = iter.Close() }()
 
@@ -1107,7 +1112,7 @@ func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision i
 		copy(value, decoded)
 	}
 
-	kv, err := s.entryMetaFrom(r, iter, key, entryRev)
+	kv, err := s.entryMetaFrom(r, iter, key, entryRev, withValue)
 	if err != nil {
 		return nil, err
 	}
@@ -1130,10 +1135,11 @@ func (s *Store) findEntryAtRevisionFrom(r storage.Reader, key []byte, revision i
 // read here, and a tombstone is a deleted key. A live entry's metadata
 // follows from the key's next change, a rewrite in the same life, to which
 // iter, positioned at the entry, steps; or, when no change followed, from
-// the key's metadata. A survivor whose life a delete ended has lost its
-// create revision and version to the compaction, and answers its own
-// revision and version 1.
-func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byte, entryRev int64) (*service.KeyValue, error) {
+// the key's metadata. live says the caller read the entry's value and found
+// it live, so the value is not read again. A survivor whose life a delete
+// ended has lost its create revision and version to the compaction, and
+// answers its own revision and version 1.
+func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byte, entryRev int64, live bool) (*service.KeyValue, error) {
 	rec, found, err := s.changeRecordFrom(r, key, entryRev)
 	if err != nil {
 		return nil, err
@@ -1150,14 +1156,10 @@ func (s *Store) entryMetaFrom(r storage.Reader, iter storage.Iterator, key []byt
 			LeaseID:        rec.LeaseID,
 		}, nil
 	}
-	val := iter.Value()
-	if err := iter.Error(); err != nil {
-		return nil, &StoreError{Op: "find at revision value", Err: err}
-	}
-	if _, isTombstone, err := DecodeValue(val); err != nil {
-		return nil, err
-	} else if isTombstone {
-		return nil, &KeyNotFoundError{Key: string(key)}
+	if !live {
+		if _, err := s.valueAtFrom(r, key, entryRev); err != nil {
+			return nil, err
+		}
 	}
 	lost := &service.KeyValue{Key: key, CreateRevision: entryRev, ModRevision: entryRev, Version: 1}
 
