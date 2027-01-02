@@ -1,6 +1,6 @@
 # Trust Anchors — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A trust anchor is a CA certificate your tenant registers so that certificates
