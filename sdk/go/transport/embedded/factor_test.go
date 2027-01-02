@@ -16,6 +16,8 @@ package embedded
 import (
 	"context"
 	"errors"
+	"maps"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -168,6 +170,32 @@ func (m *memUserAuthFactorService) MarkUsed(_ context.Context, factorID string, 
 	return nil
 }
 
+// RecordUsage compares the record it holds with seen as the service does,
+// then stores the counter and the last use.
+func (m *memUserAuthFactorService) RecordUsage(_ context.Context, seen *auth.AuthFactor, signCount uint32, usedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, ok := m.factors[seen.ID]
+	if !ok {
+		return &auth.FactorNotFoundError{FactorID: seen.ID}
+	}
+	same := func(a, b *time.Time) bool {
+		return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
+	}
+	held, hasHeld := f.Metadata[auth.MetadataPasskeySignCount]
+	want, hasWant := seen.Metadata[auth.MetadataPasskeySignCount]
+	if hasHeld != hasWant || held != want || !same(f.LastUsedAt, seen.LastUsedAt) || !same(f.RevokedAt, seen.RevokedAt) {
+		return &auth.FactorUsageConflictError{FactorID: seen.ID}
+	}
+	// A new map: callers may hold the record whose metadata this one shares.
+	metadata := make(map[string]string, len(f.Metadata)+1)
+	maps.Copy(metadata, f.Metadata)
+	metadata[auth.MetadataPasskeySignCount] = strconv.FormatUint(uint64(signCount), 10)
+	f.Metadata = metadata
+	f.LastUsedAt = &usedAt
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // Mock FactorVerifier
 // ---------------------------------------------------------------------------
@@ -175,14 +203,23 @@ func (m *memUserAuthFactorService) MarkUsed(_ context.Context, factorID string, 
 type mockVerifier struct {
 	typ     transport.FactorType
 	verifyF func(ctx context.Context, factor *auth.AuthFactor, challenge transport.VerifyChallenge) error
+	// signCount is the counter of the usage returned with an accepted proof;
+	// noUsage returns none.
+	signCount uint32
+	noUsage   bool
 }
 
 func (v *mockVerifier) Type() transport.FactorType { return v.typ }
-func (v *mockVerifier) Verify(ctx context.Context, factor *auth.AuthFactor, challenge transport.VerifyChallenge) error {
+func (v *mockVerifier) Verify(ctx context.Context, factor *auth.AuthFactor, challenge transport.VerifyChallenge) (*transport.FactorUsage, error) {
 	if v.verifyF != nil {
-		return v.verifyF(ctx, factor, challenge)
+		if err := v.verifyF(ctx, factor, challenge); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	if v.noUsage {
+		return nil, nil
+	}
+	return &transport.FactorUsage{SignCount: v.signCount}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -795,5 +832,65 @@ func TestMapFactorError_AllBranches(t *testing.T) {
 	plain := errors.New("unexpected")
 	if err := mapFactorError(plain); err != plain {
 		t.Errorf("expected pass-through, got %T: %v", err, err)
+	}
+}
+
+// TestFactorClient_Verify_PasskeyWithoutUsageRefused: a standalone passkey
+// verification holds the contract of a login, and the other types keep their
+// best-effort last use.
+func TestFactorClient_Verify_PasskeyWithoutUsageRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		typ          transport.FactorType
+		noUsage      bool
+		recorderless bool
+		refused      bool
+		wantCount    string
+	}{
+		"passkey without usage":    {typ: transport.FactorTypeFIDO2, noUsage: true, refused: true},
+		"passkey with usage":       {typ: transport.FactorTypeFIDO2, wantCount: "5"},
+		"passkey without recorder": {typ: transport.FactorTypeFIDO2, recorderless: true, refused: true},
+		"piv without usage":        {typ: transport.FactorTypePIV, noUsage: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			factors := newMemUserAuthFactorService()
+			if err := factors.Add(context.Background(), 7, &auth.AuthFactor{
+				ID: "f", UserID: 7, Type: factorTypeToDomain(tc.typ), Credential: []byte("cred"),
+			}); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			var svc service.UserAuthFactorServicer = factors
+			if tc.recorderless {
+				svc = recorderlessFactorService{factors}
+			}
+			tr := newFactorTransport(t, WithUserAuthFactorService(svc),
+				WithFactorVerifier(&mockVerifier{typ: tc.typ, noUsage: tc.noUsage, signCount: 5}))
+
+			result, err := tr.FactorClient().Verify(context.Background(), 7, transport.VerifyChallenge{
+				Type: tc.typ, FactorID: "f", Signature: []byte("sig"),
+			})
+			stored, getErr := factors.Get(context.Background(), "f")
+			if getErr != nil {
+				t.Fatalf("Get: %v", getErr)
+			}
+			if got := stored.Metadata[auth.MetadataPasskeySignCount]; got != tc.wantCount {
+				t.Errorf("stored sign count = %q, want %q", got, tc.wantCount)
+			}
+			if tc.refused {
+				var refused *transport.FactorVerificationError
+				if !errors.As(err, &refused) || refused.FactorID != "f" || result != nil {
+					t.Fatalf("Verify = %+v, %v, want FactorVerificationError and no result", result, err)
+				}
+				if stored.LastUsedAt != nil {
+					t.Errorf("a refused verification set LastUsedAt to %v", stored.LastUsedAt)
+				}
+				return
+			}
+			if err != nil || result == nil {
+				t.Fatalf("Verify = %+v, %v, want a result", result, err)
+			}
+			if stored.LastUsedAt == nil {
+				t.Error("LastUsedAt not set")
+			}
+		})
 	}
 }

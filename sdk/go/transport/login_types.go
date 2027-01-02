@@ -55,6 +55,46 @@ type BeginLoginRequest struct {
 	TenantID string `json:"tenantID,omitempty"`
 }
 
+// FactorUsage is what a factor verifier read from the proof it accepted
+// (embedded.FactorVerifier). It is built in process and never crosses the
+// wire. A fido2 sign-in needs one: without it the sign-in is refused.
+type FactorUsage struct {
+	// SignCount is the signature counter of the assertion. The sign-in
+	// stores it on the fido2 factor before a session is issued. It is not
+	// read for the other factor types.
+	SignCount uint32
+
+	// CloneWarning is true when the counter did not advance as the verifier
+	// expects of one authenticator. go-qrdb does not act on it: a verifier
+	// that wants such a proof refused returns an error.
+	CloneWarning bool
+}
+
+// LoginChallengeRequest is what the login ceremony hands a factor
+// authenticator that issues its own challenge (embedded.FactorChallenger).
+// It is built in process and never crosses the wire.
+type LoginChallengeRequest struct {
+	// TenantID is the tenant the login was begun in, as the caller gave it
+	// in BeginLoginRequest.TenantID.
+	TenantID string
+
+	// Type is the factor type the login was begun with.
+	Type FactorType
+
+	// Hint is the caller's BeginLoginRequest.Hint. It is unverified: no
+	// proof has been presented yet.
+	Hint string
+
+	// Factors are the active factors of Type enrolled for the account Hint
+	// names in TenantID, by e-mail address or else by username. It is empty
+	// when Hint is empty or names no account, when the account may not
+	// authenticate, and when it holds no active factor of Type. Those cases
+	// are deliberately not told apart here. An authenticator that answers an
+	// empty list differently from a full one tells an unauthenticated caller
+	// which accounts exist.
+	Factors []Factor
+}
+
 // BeginLoginResponse carries the server-issued login challenge.
 type BeginLoginResponse struct {
 	// SessionID is the opaque login-session identifier. Callers must

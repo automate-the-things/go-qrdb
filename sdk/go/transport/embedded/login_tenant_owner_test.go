@@ -74,6 +74,7 @@ func newOwnerLogin(t *testing.T, roles role.RoleServicer, principal *auth.Princi
 	tr, err := New(newMockKVService(), &mockAdminService{}, append([]Option{
 		WithFactorVerifier(testFIDO2Verifier{}),
 		WithUserAuthFactorService(svc),
+		WithUserService(lookupUserService(lookup)),
 		WithLoginResolver(auth.NewLoginResolver(svc, lookup)),
 		WithSessionIssuer(newMemSessionIssuer()),
 		WithRoleService(roles),
