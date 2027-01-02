@@ -190,8 +190,11 @@ func rangeOptions(req *pb.RangeRequest) []service.RangeOption {
 	})
 	// A limited range asks the store for its page alone: count, more, the
 	// revision bounds and the sort come from the keys' metadata, and only
-	// the page's values are loaded (etcd-range-page-memory).
-	if req.Limit > 0 && !req.CountOnly {
+	// the page's values are loaded (etcd-range-page-memory). A limited
+	// count-only range carries its page too, so the store counts it from
+	// the keys' metadata and reads no value; the page's bounds and limit
+	// leave the count, etcd's, unchanged.
+	if req.Limit > 0 {
 		opts = append(opts, service.WithPage(service.RangePage{
 			Limit:             req.Limit,
 			MinModRevision:    req.MinModRevision,
