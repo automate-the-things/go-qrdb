@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -164,9 +165,9 @@ func TestRESTRAGListDocuments_Success(t *testing.T) {
 
 func TestRESTRAGListDocuments_WithOffsetLimit(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
-	var capturedPath string
+	var query url.Values
 	rs.handle(pathPrefix(http.MethodGet, "/v1/rag/documents"), func(w http.ResponseWriter, r *http.Request) {
-		capturedPath = r.URL.RawQuery
+		query = r.URL.Query()
 		writeJSON(w, transport.RAGListDocumentsResponse{})
 	})
 	_, err := rt.RAGListDocuments(context.Background(), &transport.RAGListDocumentsRequest{
@@ -176,8 +177,8 @@ func TestRESTRAGListDocuments_WithOffsetLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RAGListDocuments: %v", err)
 	}
-	if capturedPath == "" {
-		t.Error("expected query params to be set")
+	if query.Get("limit") != "5" || query.Get("offset") != "10" {
+		t.Errorf("query = %v, want limit 5 and offset 10", query)
 	}
 }
 

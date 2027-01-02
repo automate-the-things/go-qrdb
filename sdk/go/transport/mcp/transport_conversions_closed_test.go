@@ -13,16 +13,18 @@
 
 // Conversion helpers, typed errors and closed-state refusals of the MCP
 // transport:
-//   1. Closed-state shortcuts for methods missing from transport_closed_test.go
+//   1. A closed transport refuses every method missing from
+//      transport_closed_test.go with a ClosedError
 //   2. Pure conversion helpers (serverUserToTransport, serverRoleToTransport,
-//      roleIDsToCSV)
-//   3. Typed error formatting
+//      roleIDsToCSV): users and roles keep their fields as SDK types
+//   3. Typed errors: a decode error names and wraps its cause
 
 package mcp
 
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -50,8 +52,11 @@ func TestMCPServerUserToTransport(t *testing.T) {
 	if out.ID != 1 || out.Username != "alice" || out.TenantID != "t1" {
 		t.Errorf("identity: %+v", out)
 	}
-	if len(out.RoleIDs) != 2 || out.Lifecycle != "active" || out.System {
+	if !slices.Equal(out.RoleIDs, in.RoleIDs) || out.Lifecycle != "active" || out.System {
 		t.Errorf("flags: %+v", out)
+	}
+	if out.CreatedAt != in.CreatedAt || out.UpdatedAt != in.UpdatedAt {
+		t.Errorf("timestamps: %+v", out)
 	}
 }
 
@@ -69,11 +74,14 @@ func TestMCPServerRoleToTransport(t *testing.T) {
 	if out == nil {
 		t.Fatal("nil")
 	}
-	if out.ID != "r1" || out.Name != "admin" {
+	if out.ID != "r1" || out.Name != "admin" || out.TenantID != "t1" {
 		t.Errorf("identity: %+v", out)
 	}
-	if len(out.Permissions) != 2 || !out.System {
+	if !slices.Equal(out.Permissions, in.Permissions) || !out.System {
 		t.Errorf("perms: %+v", out)
+	}
+	if out.CreatedAt != in.CreatedAt || out.UpdatedAt != in.UpdatedAt {
+		t.Errorf("timestamps: %+v", out)
 	}
 }
 
@@ -102,8 +110,8 @@ func TestMCPRoleIDsToCSV(t *testing.T) {
 func TestMCPJSONDecodeError_ErrorAndUnwrap(t *testing.T) {
 	inner := errors.New("boom")
 	e := &jsonDecodeError{Err: inner}
-	if e.Error() == "" {
-		t.Error("expected non-empty message")
+	if got, want := e.Error(), "mcp transport: JSON decode failed: boom"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
 	}
 	if !errors.Is(e, inner) {
 		t.Error("Unwrap chain broken")

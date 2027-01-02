@@ -254,7 +254,7 @@ func TestRESTUserAuthFactor_AllMethods_Closed(t *testing.T) {
 }
 
 // ===========================================================================
-// Database update methods: success paths
+// Database update methods: each accepts the success answer of its route
 // ===========================================================================
 
 func TestRESTDatabase_UpdateMethods_Success(t *testing.T) {

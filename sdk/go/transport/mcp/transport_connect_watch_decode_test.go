@@ -18,6 +18,7 @@
 //   - watchPoll happy path with a real WatchService backed by a watch.Hub
 //   - Capabilities live JSON-decode path
 //   - Ceremony JSON-decode paths via stub-registered MCP tools
+//   - the error each method returns for an answer that is not valid JSON
 
 package mcp
 
@@ -514,6 +515,18 @@ func TestCreateDatabase_WithRaftAndProtocol(t *testing.T) {
 	if info == nil {
 		t.Fatal("expected non-nil info")
 	}
+
+	got := svc.lastCreate
+	if got.Name != "db-raft" || got.Backend != "pebble" || got.DataDir != "/tmp/db-raft" {
+		t.Fatalf("the service received %+v", got)
+	}
+	if !got.Protocol.MySQL || !got.Protocol.PostgreSQL {
+		t.Fatalf("protocol = %+v, want MySQL and PostgreSQL", got.Protocol)
+	}
+	if got.Raft == nil || got.Raft.ClusterMode != "multi-raft" || got.Raft.ReplicaID != 1 ||
+		got.Raft.RaftAddress != "127.0.0.1:63002" {
+		t.Fatalf("raft = %+v", got.Raft)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -778,7 +791,7 @@ func connectStubInProcess(t *testing.T, stubs map[string]string) (*Transport, fu
 }
 
 // ---------------------------------------------------------------------------
-// watchPoll against scripted server responses
+// watchPoll against scripted tool answers
 // ---------------------------------------------------------------------------
 
 // stubMCPServerWithDynamic creates a server where each tool handler returns
@@ -1024,7 +1037,8 @@ func TestWatchPoll_ServerCanceledWatch(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// JSON-decode errors of cluster and key-value methods
+// Capabilities, ceremony, database and key-value methods given an answer that
+// is not JSON
 // ---------------------------------------------------------------------------
 
 // TestCapabilities_JSONDecodeError exercises the json.Unmarshal failure

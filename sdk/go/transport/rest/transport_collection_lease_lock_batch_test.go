@@ -319,11 +319,16 @@ func TestRESTCollection_ListDocuments_Success(t *testing.T) {
 
 func TestRESTCollection_ListDocuments_NoPagination(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
-	rs.handle(pathPrefix(http.MethodGet, "/v1/collections/db/users/documents"), func(w http.ResponseWriter, _ *http.Request) {
+	query := "handler not called"
+	rs.handle(pathPrefix(http.MethodGet, "/v1/collections/db/users/documents"), func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
 		writeJSON(w, &transport.ListDocumentsResponse{})
 	})
 	if _, err := rt.ListDocuments(context.Background(), transport.ListDocumentsRequest{Database: "db", Collection: "users"}); err != nil {
 		t.Fatalf("ListDocuments: %v", err)
+	}
+	if query != "" {
+		t.Fatalf("query = %q, want none", query)
 	}
 }
 
@@ -669,11 +674,16 @@ func TestRESTLock_List_Success(t *testing.T) {
 
 func TestRESTLock_List_NoPrefix(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
-	rs.handle(pathPrefix(http.MethodGet, "/lock/list"), func(w http.ResponseWriter, _ *http.Request) {
+	query := "handler not called"
+	rs.handle(pathPrefix(http.MethodGet, "/lock/list"), func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
 		writeJSON(w, map[string]interface{}{"locks": []map[string]interface{}{}})
 	})
 	if _, err := rt.LockList(context.Background(), ""); err != nil {
 		t.Fatalf("LockList: %v", err)
+	}
+	if query != "" {
+		t.Fatalf("query = %q, want none", query)
 	}
 }
 

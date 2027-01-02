@@ -11,8 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Backup, database barrier, credential, embedding and rebalance calls of the
-// MCP transport:
+// Backup, database barrier, custodian share ceremony, credential, embedding and
+// rebalance calls of the MCP transport, each against an in-process server: the
+// values a call returns and the typed error it fails with.
 //   - transport_backup.go (all backup methods + toBackupInfo)
 //   - transport_database_barrier.go (SealDatabase, UnsealDatabase, DatabaseBarrierStatus)
 //   - transport_credentials.go CredentialStore + CredentialRetrieve
@@ -25,6 +26,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +39,7 @@ import (
 // Mock service implementations
 // ---------------------------------------------------------------------------
 
-// minimalBackupSvc satisfies service.BackupServicer.
+// minimalBackupSvc is a service.BackupServicer with fixed answers and injectable errors.
 type minimalBackupSvc struct {
 	createErr  error
 	listErr    error
@@ -194,6 +196,21 @@ func (m *minimalEmbeddingSvc) Close() error { return nil }
 // ---------------------------------------------------------------------------
 // Connection helpers
 // ---------------------------------------------------------------------------
+
+// requireToolNotServed checks that err is the RequestError of method (the tool
+// name for a method that adds no name of its own) and that its cause is the
+// server's answer that it does not serve tool.
+func requireToolNotServed(t *testing.T, err error, method, tool string) {
+	t.Helper()
+	var re *transport.RequestError
+	if !errors.As(err, &re) || re.Method != method {
+		t.Fatalf("error = %T %v, want a RequestError of %s", err, err, method)
+	}
+	var tce *toolCallError
+	if !errors.As(err, &tce) || tce.Tool != tool || !strings.Contains(tce.Err.Error(), "not found") {
+		t.Fatalf("error = %v, want tool %s not found", err, tool)
+	}
+}
 
 func connectBackupInProcess(t *testing.T, svc service.BackupServicer) (*Transport, func()) {
 	t.Helper()
@@ -430,18 +447,13 @@ func TestMCP_DatabaseBarrier_SealDatabase_Success(t *testing.T) {
 }
 
 func TestMCP_DatabaseBarrier_SealDatabase_ServiceError(t *testing.T) {
-	// The mock SealDatabase always returns nil; just verify the method works.
-	// For the error, use a transport with no database service registered.
+	// The mock SealDatabase always returns nil, so the error comes from a server
+	// without a database service: it has no seal tool, and its refusal must come
+	// back as the error of SealDatabase.
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
-	err := tr.SealDatabase(context.Background(), "mydb")
-	// Tool not registered → RequestError expected.
-	if err == nil {
-		// If tool is registered on base server, this is expected to succeed.
-		// Either way the code path is exercised.
-		t.Logf("SealDatabase returned nil (tool may be registered)")
-	}
+	requireToolNotServed(t, tr.SealDatabase(context.Background(), "mydb"), "SealDatabase", "qrdb_database_seal")
 }
 
 func TestMCP_DatabaseBarrier_UnsealDatabase_Success(t *testing.T) {
@@ -454,13 +466,12 @@ func TestMCP_DatabaseBarrier_UnsealDatabase_Success(t *testing.T) {
 }
 
 func TestMCP_DatabaseBarrier_UnsealDatabase_ServiceError(t *testing.T) {
-	// The mock UnsealDatabase always returns nil; test error path via unregistered tool.
+	// A server without a database service has no unseal tool; its refusal must
+	// come back as the error of UnsealDatabase.
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
-	err := tr.UnsealDatabase(context.Background(), "mydb", "wrong")
-	// Either RequestError (tool not found) or nil is acceptable.
-	_ = err
+	requireToolNotServed(t, tr.UnsealDatabase(context.Background(), "mydb", "wrong"), "UnsealDatabase", "qrdb_database_unseal")
 }
 
 func TestMCP_DatabaseBarrier_Status_Success(t *testing.T) {
@@ -477,13 +488,16 @@ func TestMCP_DatabaseBarrier_Status_Success(t *testing.T) {
 }
 
 func TestMCP_DatabaseBarrier_Status_ServiceError(t *testing.T) {
-	// The mock DatabaseBarrierStatus always returns ok; test error path via unregistered tool.
+	// A server without a database service has no barrier status tool; its
+	// refusal must come back as the error of DatabaseBarrierStatus.
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
 
-	_, err := tr.DatabaseBarrierStatus(context.Background(), "mydb")
-	// Either RequestError (tool not found) or nil is acceptable.
-	_ = err
+	status, err := tr.DatabaseBarrierStatus(context.Background(), "mydb")
+	requireToolNotServed(t, err, "DatabaseBarrierStatus", "qrdb_database_barrier_status")
+	if status != nil {
+		t.Fatalf("status = %+v, want nil with an error", status)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -500,11 +514,12 @@ func TestMCP_Credential_Store_Success(t *testing.T) {
 }
 
 func TestMCP_Credential_Store_UnregisteredTool(t *testing.T) {
-	// Call CredentialStore on a transport without credentials service → callTool error.
+	// A server without a credential service has no store tool.
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
-	// The tool may or may not be registered; just ensure no panic.
-	_ = tr.CredentialStore(context.Background(), "n", []byte("v"))
+
+	err := tr.CredentialStore(context.Background(), "n", []byte("v"))
+	requireToolNotServed(t, err, "CredentialStore", "qrdb_credential_store")
 }
 
 func TestMCP_Credential_Retrieve_Success(t *testing.T) {
@@ -515,16 +530,21 @@ func TestMCP_Credential_Retrieve_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CredentialRetrieve: %v", err)
 	}
-	// nil value is valid (mock returns nil,nil)
-	_ = val
+	if string(val) != "value" {
+		t.Fatalf("value = %q, want the %q the service returned", val, "value")
+	}
 }
 
 func TestMCP_Credential_Retrieve_UnregisteredTool(t *testing.T) {
-	// Call CredentialRetrieve on a transport without credentials service → callTool error.
+	// A server without a credential service has no retrieve tool.
 	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
 	defer cleanup()
-	// The tool may or may not be registered; just ensure no panic.
-	_, _ = tr.retrieveBytes(context.Background(), "missing")
+
+	val, err := tr.retrieveBytes(context.Background(), "missing")
+	requireToolNotServed(t, err, "CredentialRetrieve", "qrdb_credential_retrieve")
+	if val != nil {
+		t.Fatalf("value = %q, want nil with an error", val)
+	}
 }
 
 // ---------------------------------------------------------------------------
