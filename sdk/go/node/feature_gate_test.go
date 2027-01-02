@@ -514,11 +514,11 @@ func TestNode_StartFeatureGateWithoutLeasesAdmitsASameReleaseCandidate(t *testin
 	n.startFeatureGate(l, kv)
 	n.featureWG.Wait()
 	require.NoError(t, n.featureGate.Refusal())
-	binding, err := n.featureGate.AdmitReplicaAt(1, "n4:7000")
+	binding, err := n.featureGate.AdmitReplicaAt(context.Background(), 1, "n4:7000")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"0.60.0-alpha"}, binding.CandidateReleases)
 	var unannounced *featuregate.UnannouncedCandidateError
-	_, err = n.featureGate.AdmitReplicaAt(1, "n9:7000")
+	_, err = n.featureGate.AdmitReplicaAt(context.Background(), 1, "n9:7000")
 	require.ErrorAs(t, err, &unannounced, "a candidate with no record must be refused")
 
 	n.bgCancel()

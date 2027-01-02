@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -175,11 +176,18 @@ func TestRecoveryKeyring_ReplaceInstallsOverAStaleSealedRecord(t *testing.T) {
 	}
 }
 
+// guardedBatchCall is one guarded batch a backend was asked to apply.
+type guardedBatchCall struct {
+	guards []kvstore.Guard
+	writes []kvstore.KV
+}
+
 // putFailingBackend refuses every single-key write and delete, while its
-// guarded batch still applies.
+// guarded batch still applies. calls records each batch.
 type putFailingBackend struct {
 	StorageBackend
 	batch guardedBatchBackend
+	calls *[]guardedBatchCall
 }
 
 var errPutRefused = errors.New("single-key write refused")
@@ -195,12 +203,13 @@ func (p putFailingBackend) Delete(context.Context, string) error { return errPut
 func (p putFailingBackend) HasGuardedBatch() bool { return true }
 
 func (p putFailingBackend) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	*p.calls = append(*p.calls, guardedBatchCall{guards: guards, writes: writes})
 	return p.batch.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
 // A replacement never passes through a state without the barrier's key
-// records: every write and delete is in the one guarded batch, so it needs no
-// single-key write that could fail with only part of the set stored.
+// records: both guards, the three puts and the two deletes are in the one
+// guarded batch, and there is no other write.
 func TestRecoveryKeyring_ReplaceNeverLeavesTheBarrierWithoutItsRecords(t *testing.T) {
 	ctx := context.Background()
 	blob := exportedRecoveryKeyring(t)
@@ -215,7 +224,8 @@ func TestRecoveryKeyring_ReplaceNeverLeavesTheBarrierWithoutItsRecords(t *testin
 		t.Fatal("test precondition: the fixture's backend applies guarded batches")
 	}
 	old := keyRecords(t, dst)
-	dst.base = putFailingBackend{StorageBackend: real, batch: batch}
+	var calls []guardedBatchCall
+	dst.base = putFailingBackend{StorageBackend: real, batch: batch, calls: &calls}
 	if err := dst.ReplaceRecoveryKeyring(ctx, blob); err != nil {
 		t.Fatalf("ReplaceRecoveryKeyring without single-key writes: %v", err)
 	}
@@ -225,6 +235,31 @@ func TestRecoveryKeyring_ReplaceNeverLeavesTheBarrierWithoutItsRecords(t *testin
 	}
 	if got[dst.metadataPath()] == old[dst.metadataPath()] {
 		t.Fatal("the replaced root key's metadata was kept")
+	}
+
+	if len(calls) != 1 {
+		t.Fatalf("the replacement used %d guarded batches, want exactly 1", len(calls))
+	}
+	rootPath, recoveryPath := dst.config.RootKeyPath, dst.wrappedKeyPath(DomainRecovery)
+	guards := make(map[string]string)
+	for _, g := range calls[0].guards {
+		guards[g.Key] = string(g.Value)
+	}
+	if want := map[string]string{rootPath: old[rootPath], recoveryPath: old[recoveryPath]}; !maps.Equal(guards, want) {
+		t.Fatalf("batch guards = %v, want %v", guards, want)
+	}
+	deletes := make(map[string]bool)
+	for _, w := range calls[0].writes {
+		deletes[w.Key] = w.Delete
+	}
+	if want := map[string]bool{
+		rootPath:                          false,
+		recoveryPath:                      false,
+		dst.metadataPath():                false,
+		dst.wrappedKeyPath(DomainUnseal):  true,
+		dst.recoveryDeletionPendingPath(): true,
+	}; len(calls[0].writes) != len(want) || !maps.Equal(deletes, want) {
+		t.Fatalf("batch writes (true is a delete) = %v, want %v", deletes, want)
 	}
 }
 

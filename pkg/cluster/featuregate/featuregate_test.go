@@ -316,7 +316,7 @@ func startAdmissionGate(t *testing.T) (*Gate, *memKV, *leaseStore) {
 func TestStartAdmission_AdmitsAnAnnouncedSameReleaseCandidate(t *testing.T) {
 	g, _, store := startAdmissionGate(t)
 	store.advertiseRelease(t, 4, "n4:7000", "0.59.0-alpha")
-	binding, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	binding, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"0.59.0-alpha"}, binding.CandidateReleases)
 	assert.False(t, g.Activated(GuardedWrites), "an admission-only gate activated a feature")
@@ -325,11 +325,11 @@ func TestStartAdmission_AdmitsAnAnnouncedSameReleaseCandidate(t *testing.T) {
 func TestStartAdmission_RefusesAReleaseGap(t *testing.T) {
 	g, _, store := startAdmissionGate(t)
 	store.advertiseRelease(t, 5, "n5:7000", "0.61.0-alpha")
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	var gap *release.GapError
 	require.ErrorAs(t, err, &gap)
 
-	_, err = g.AdmitReplicaAt(systemShard, "n6:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n6:7000")
 	var unannounced *UnannouncedCandidateError
 	require.ErrorAs(t, err, &unannounced)
 }
