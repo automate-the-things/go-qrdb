@@ -3922,8 +3922,9 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 		}
 	}
 	// A Raft transport cannot use a kernel-assigned port: it is advertised to
-	// peers as configured (go-qrdb#374).
-	if transport {
+	// peers as configured (go-qrdb#374). A node that signs joins has asked to be
+	// grown, so its ports are checked before it has a certificate.
+	if transport || f.clusterJoinEnabled {
 		if err := cluster.CheckRaftTransportPort("--raft-address", f.raftAddress); err != nil {
 			return nil, err
 		}
