@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -203,10 +204,15 @@ func (e *TenantDatabaseChangedError) Error() string {
 // key of its own that a bundle can rest on, and its request names the key. A
 // policy that cannot be read is an error, never a "no".
 //
+// A sealed tenant is refused with tenant.ErrTenantSealed.
+//
 // The caller authorises the access to the tenant first.
 func (s *TenantTransferStore) TenantExportStrict(ctx context.Context, tenantID string) (bool, error) {
 	info, err := s.Tenants.GetTenant(ctx, tenantID)
 	if err != nil {
+		return false, err
+	}
+	if err := s.refuseSealedTenant(info); err != nil {
 		return false, err
 	}
 	if !behindOwnBarrier(info.EffectiveIsolationType()) || !info.BarrierAutoUnseal {
@@ -223,6 +229,38 @@ func (s *TenantTransferStore) TenantExportStrict(ctx context.Context, tenantID s
 	return tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) == tenant.ClusterIsolationPolicyStrict, nil
 }
 
+// refuseSealedTenant returns tenant.ErrTenantSealed for a tenant whose barrier
+// is sealed. The node's views refuse a sealed tenant before they look at the
+// database, so the answer does not depend on which databases the tenant has: a
+// sealed tenant without one is not taken for an empty tenant. Any other reason
+// a view cannot be had is returned, since it leaves the seal unknown.
+func (s *TenantTransferStore) refuseSealedTenant(info *tenant.TenantInfo) error {
+	if !behindOwnBarrier(info.EffectiveIsolationType()) {
+		return nil
+	}
+	_, err := s.Views.KVService(info.ID, viewDatabase(tenant.DefaultDatabase))
+	if _, missing := errors.AsType[*DatabaseNotFoundError](err); missing {
+		return nil
+	}
+	if sealed, ok := errors.AsType[*BarrierSealedError](err); ok && sealed.Database == "" {
+		return tenant.ErrTenantSealed
+	}
+	if errors.Is(err, seal.ErrSealed) || errors.Is(err, seal.ErrTenantSealed) {
+		return tenant.ErrTenantSealed
+	}
+	return err
+}
+
+// sealedDuringExport returns tenant.ErrTenantSealed in place of err, the
+// failure of a read, when the tenant was sealed while it was read.
+func (s *TenantTransferStore) sealedDuringExport(ctx context.Context, tenantID string, err error) error {
+	info, lookupErr := s.Tenants.GetTenant(ctx, tenantID)
+	if lookupErr == nil && errors.Is(s.refuseSealedTenant(info), tenant.ErrTenantSealed) {
+		return tenant.ErrTenantSealed
+	}
+	return err
+}
+
 // tenantExportKey returns the tenant's own key, which its export is sealed
 // under.
 //
@@ -236,11 +274,15 @@ func (s *TenantTransferStore) tenantExportKey(ctx context.Context, tenantID stri
 
 // ListTenantDatabases names the tenant's databases: the ones its catalog
 // records, and its default database when that holds content without a record.
+// A sealed tenant is refused with tenant.ErrTenantSealed.
 //
 // The caller authorises the access to the tenant first.
 func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID string) ([]string, error) {
 	info, err := s.Tenants.GetTenant(ctx, tenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.refuseSealedTenant(info); err != nil {
 		return nil, err
 	}
 	names, err := s.Databases.TenantDatabases(ctx, tenantID)
@@ -252,8 +294,11 @@ func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID 
 		return names, nil
 	}
 	held, err := s.defaultDatabaseHeld(ctx, tenantID)
-	if err != nil || !held {
-		return names, err
+	if err != nil {
+		return nil, s.sealedDuringExport(ctx, tenantID, err)
+	}
+	if !held {
+		return names, nil
 	}
 	return append(slices.Clone(names), tenant.DefaultDatabase), nil
 }
@@ -280,10 +325,19 @@ func (s *TenantTransferStore) defaultDatabaseHeld(ctx context.Context, tenantID 
 //
 // A remote database, one under a barrier of its own, one in object storage,
 // one with a held lock, and one that holds secondary indexes, time series,
-// vectors or verifiable logs are refused.
+// vectors or verifiable logs are refused. A tenant that is sealed, before the
+// read or during it, is refused with tenant.ErrTenantSealed.
 //
 // The caller authorises the access to the tenant first.
 func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenantID, name string) ([]byte, error) {
+	data, err := s.snapshotDatabase(ctx, tenantID, name)
+	if err != nil {
+		return nil, s.sealedDuringExport(ctx, tenantID, err)
+	}
+	return data, nil
+}
+
+func (s *TenantTransferStore) snapshotDatabase(ctx context.Context, tenantID, name string) ([]byte, error) {
 	cfg, incarnation, err := s.exportedDatabase(tenantID, name)
 	if err != nil {
 		return nil, err

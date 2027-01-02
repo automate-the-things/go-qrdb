@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -70,6 +71,7 @@ type countingDatabaseViews struct {
 	onRange    func(page int)           // after a snapshot read a page
 	beforePut  func(db, k string) error // before a restore writes a pair
 	mvccErr    error                    // the answer for every MVCC view
+	kvErr      error                    // the answer for every KV view
 
 	// What the other engines hold. A nil list is an engine the node does
 	// not serve, but an index service is always there.
@@ -77,6 +79,18 @@ type countingDatabaseViews struct {
 	metrics    []string
 	namespaces []string
 	engineErr  error
+
+	// sealed holds the tenants whose barrier is sealed. Like a node's, every
+	// view of such a tenant is refused before the database is looked at.
+	sealed sync.Map
+}
+
+// refused is the answer for every view of a sealed tenant.
+func (v *countingDatabaseViews) refused(tenantID string) error {
+	if _, sealed := v.sealed.Load(tenantID); sealed {
+		return &BarrierSealedError{TenantID: tenantID}
+	}
+	return nil
 }
 
 func newCountingDatabaseViews(system *lateApplyHost) *countingDatabaseViews {
@@ -242,10 +256,19 @@ func (g *grantedLeases) Leases() (interface{}, error) {
 }
 
 func (v *countingDatabaseViews) KVService(tenantID, db string) (KVServicer, error) {
+	if err := v.refused(tenantID); err != nil {
+		return nil, err
+	}
+	if v.kvErr != nil {
+		return nil, v.kvErr
+	}
 	return NewKVService(v.host(tenantID, db), 1), nil
 }
 
 func (v *countingDatabaseViews) MVCCService(tenantID, db string) (MVCCKVServicer, error) {
+	if err := v.refused(tenantID); err != nil {
+		return nil, err
+	}
 	if v.mvccErr != nil {
 		return nil, v.mvccErr
 	}
@@ -253,21 +276,33 @@ func (v *countingDatabaseViews) MVCCService(tenantID, db string) (MVCCKVServicer
 }
 
 func (v *countingDatabaseViews) LeaseService(tenantID, db string) (LeaseServicer, error) {
+	if err := v.refused(tenantID); err != nil {
+		return nil, err
+	}
 	return NewLeaseService(v.host(tenantID, db), 1), nil
 }
 
-func (v *countingDatabaseViews) IndexService(string, string) (IndexServicer, error) {
+func (v *countingDatabaseViews) IndexService(tenantID, _ string) (IndexServicer, error) {
+	if err := v.refused(tenantID); err != nil {
+		return nil, err
+	}
 	return listedIndexes{names: v.indexes, err: v.engineErr}, nil
 }
 
-func (v *countingDatabaseViews) TimeSeriesService(string, string) (TimeSeriesServicer, error) {
+func (v *countingDatabaseViews) TimeSeriesService(tenantID, _ string) (TimeSeriesServicer, error) {
+	if err := v.refused(tenantID); err != nil {
+		return nil, err
+	}
 	if v.metrics == nil {
 		return nil, &CapabilityUnsupportedError{Message: "time series: not served"}
 	}
 	return listedMetrics{names: v.metrics}, nil
 }
 
-func (v *countingDatabaseViews) VectorService(string, string) (VectorServicer, error) {
+func (v *countingDatabaseViews) VectorService(tenantID, _ string) (VectorServicer, error) {
+	if err := v.refused(tenantID); err != nil {
+		return nil, err
+	}
 	if v.namespaces == nil {
 		return nil, &SubsystemNotConfiguredError{Subsystem: "vector"}
 	}
@@ -881,7 +916,13 @@ func TestTenantTransferStore_ExportRefusesOperatorKey(t *testing.T) {
 			assert.Equal(t, "acme", refused.TenantID)
 			assert.NotContains(t, err.Error(), operatorKey)
 			assert.Nil(t, res)
-			assert.Zero(t, resolved, "the refused export reached the tenant's data")
+			// A tenant behind its own barrier is asked for one view, which
+			// tells whether it is sealed and is not read.
+			var asked int32
+			if behindOwnBarrier(kind.iso) {
+				asked = 1
+			}
+			assert.Equal(t, asked, resolved, "the refused export reached the tenant's data")
 		})
 	}
 }
@@ -912,6 +953,82 @@ func TestTenantTransferStore_SystemManagedExportNamesItsKey(t *testing.T) {
 	bundle, err := DecodeTenantBundle(res.Bundle)
 	require.NoError(t, err)
 	assert.Equal(t, keyRef, bundle.KeyRef)
+}
+
+// A sealed tenant is refused for its seal, whatever it holds and whichever key
+// the request names, and no other tenant's export is held up by it.
+func TestTenantTransferStore_SealedTenantExportRefused(t *testing.T) {
+	keyRef := writeTenantKeyFile(t, "acme")
+	sealedNode := func(t *testing.T, iso tenant.IsolationType) *transferNode {
+		t.Helper()
+		n := newTransferNode(t)
+		n.tenants.info = &tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: iso}
+		n.answerTenantKeys(t)
+		n.views.sealed.Store("acme", true)
+		return n
+	}
+	for _, iso := range []tenant.IsolationType{tenant.IsolationBarrier, tenant.IsolationVolume, tenant.IsolationRaft} {
+		t.Run(string(iso), func(t *testing.T) {
+			n := sealedNode(t, iso)
+			res, err := n.exportTenant(t, "acme", iso, keyRef)
+			require.ErrorIs(t, err, tenant.ErrTenantSealed, "a tenant without a database")
+			assert.Nil(t, res)
+
+			n.addDatabase(t, "acme", "orders", map[string]string{"o/1": "widget"})
+			for _, ref := range []string{keyRef, writeTestKeyFile(t, 0xE9)} {
+				res, err = n.exportTenant(t, "acme", iso, ref)
+				require.ErrorIs(t, err, tenant.ErrTenantSealed)
+				assert.Nil(t, res)
+			}
+			_, err = n.store.ListTenantDatabases(t.Context(), "acme")
+			require.ErrorIs(t, err, tenant.ErrTenantSealed)
+			_, err = n.store.SnapshotTenantDatabase(t.Context(), "acme", "orders")
+			require.ErrorIs(t, err, tenant.ErrTenantSealed)
+		})
+	}
+	t.Run("refused by the tenant's store", func(t *testing.T) {
+		n := newTransferNode(t)
+		n.tenants.info = &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationVolume}
+		for _, sealed := range []error{seal.ErrSealed, seal.ErrTenantSealed, tenant.ErrTenantSealed} {
+			n.views.kvErr = sealed
+			_, err := n.store.TenantExportStrict(t.Context(), "acme")
+			require.ErrorIs(t, err, tenant.ErrTenantSealed)
+		}
+	})
+	t.Run("sealed while it is read", func(t *testing.T) {
+		n := sealedNode(t, tenant.IsolationBarrier)
+		n.views.sealed.Delete("acme")
+		n.addDatabase(t, "acme", "orders", map[string]string{"o/1": "widget"})
+		n.views.onRevision = func() { n.views.sealed.Store("acme", true) }
+		res, err := n.exportTenant(t, "acme", tenant.IsolationBarrier, keyRef)
+		require.ErrorIs(t, err, tenant.ErrTenantSealed)
+		assert.Nil(t, res)
+	})
+	t.Run("another tenant", func(t *testing.T) {
+		n := sealedNode(t, tenant.IsolationBarrier)
+		n.addTenant(t, "other")
+		n.addDatabase(t, "other", "orders", map[string]string{"o/1": "widget"})
+		res, err := n.exportTenant(t, "other", tenant.IsolationPrefix, writeTenantKeyFile(t, "other"))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"orders"}, res.Databases)
+	})
+}
+
+// A seal that cannot be told is no export either.
+func TestTenantTransferStore_UnknownSealRefusesExport(t *testing.T) {
+	n := newTransferNode(t)
+	n.tenants.info = &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationRaft}
+	n.views.kvErr = errTransferTest
+	_, err := n.store.TenantExportStrict(t.Context(), "acme")
+	require.ErrorIs(t, err, errTransferTest)
+	_, err = n.store.ListTenantDatabases(t.Context(), "acme")
+	require.ErrorIs(t, err, errTransferTest)
+
+	// A tenant on dedicated groups need not have a default database.
+	n.views.kvErr = &DatabaseNotFoundError{TenantID: "acme"}
+	strict, err := n.store.TenantExportStrict(t.Context(), "acme")
+	require.NoError(t, err)
+	assert.True(t, strict)
 }
 
 // tenantsWithoutFloor is a tenant service that cannot read the cluster's
