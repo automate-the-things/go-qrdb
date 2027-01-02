@@ -29,9 +29,12 @@ import (
 // The store keeps a floor per prefix rather than one for the whole store
 // because one store serves many databases -- every prefix-isolated tenant's
 // databases share the system shard -- and compacting one database must not
-// discard another's history. A read is refused when its revision is at or
+// discard another's history. A read is refused when its revision is
 // below a floor that covers it: for a key, the floor of every prefix of the
-// key; for a range, every floor whose keyspace the range overlaps.
+// key; for a range, every floor whose keyspace the range overlaps. A read at
+// such a floor is answered, because a compaction keeps each key's state there.
+// An erased key's own floor is different: nothing of the key is kept at it, so
+// a read at it is refused too (readableKey, readableRange).
 //
 // The node keyspace is every key outside all "<tenant>/<db>/" namespaces
 // (tenantid.NamespaceOf): the node's own internal records and the system
@@ -53,8 +56,9 @@ type compactionFloors struct {
 	// node is the node keyspace's floor; zero when it was never compacted.
 	node int64
 
-	// byKey maps a single key whose history was erased to its floor. It
-	// covers that key alone, never a longer key that begins with it.
+	// byKey maps a single key whose history was erased to its floor, the
+	// newest revision of which nothing is kept. It covers that key alone,
+	// never a longer key that begins with it.
 	byKey map[string]int64
 }
 
@@ -100,7 +104,23 @@ func (f *compactionFloors) withKey(key []byte, revision int64) *compactionFloors
 // node keyspace's floor when key lies outside every database namespace. Zero
 // means nothing covering key has been compacted.
 func (f *compactionFloors) forKey(key []byte) int64 {
-	floor := f.byKey[string(key)]
+	return f.coveringKey(key, 0)
+}
+
+// readableKey returns the lowest revision key can be read at, zero when every
+// revision can: the highest floor covering it, or the revision after the key's
+// own floor when its history was erased.
+func (f *compactionFloors) readableKey(key []byte) int64 {
+	return f.coveringKey(key, 1)
+}
+
+// coveringKey is the highest floor covering key, with erased added to the
+// key's own floor.
+func (f *compactionFloors) coveringKey(key []byte, erased int64) int64 {
+	var floor int64
+	if rev, ok := f.byKey[string(key)]; ok {
+		floor = rev + erased
+	}
 	for _, n := range f.lengths {
 		if n > len(key) {
 			break
@@ -122,6 +142,18 @@ func (f *compactionFloors) forKey(key []byte) int64 {
 // whole range lies inside one database namespace -- the only ranges that
 // provably hold no node-keyspace key.
 func (f *compactionFloors) forRange(start, end []byte) int64 {
+	return f.coveringRange(start, end, 0)
+}
+
+// readableRange returns the lowest revision [start, end) can be read at, zero
+// when every revision can. An erased key in the range counts as in readableKey.
+func (f *compactionFloors) readableRange(start, end []byte) int64 {
+	return f.coveringRange(start, end, 1)
+}
+
+// coveringRange is the highest floor whose keyspace overlaps [start, end),
+// with erased added to the floor of each single key.
+func (f *compactionFloors) coveringRange(start, end []byte, erased int64) int64 {
 	var floor int64
 	for p, rev := range f.byPrefix {
 		if rev > floor && prefixOverlaps([]byte(p), start, end) {
@@ -129,8 +161,8 @@ func (f *compactionFloors) forRange(start, end []byte) int64 {
 		}
 	}
 	for k, rev := range f.byKey {
-		if rev > floor && k >= string(start) && (end == nil || k < string(end)) {
-			floor = rev
+		if rev+erased > floor && k >= string(start) && (end == nil || k < string(end)) {
+			floor = rev + erased
 		}
 	}
 	if f.node > floor && !withinOneNamespace(start, end) {

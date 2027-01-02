@@ -143,6 +143,16 @@ func TestEraseKeyHistoryInBatch(t *testing.T) {
 		if _, _, _, err := st.Range([]byte("t/"), []byte("t0"), service.WithRevision(revs[0])); !errors.As(err, &compacted) {
 			t.Fatalf("%s: a range over the key at %d = %v, want compacted", name, revs[0], err)
 		}
+		// Nothing of the key is kept at its own floor, so no read answers
+		// there as if the key had not existed; the kept revision answers.
+		for form, end := range map[string][]byte{"the key": nil, "a range over the key": []byte("t/k\x00")} {
+			if _, _, _, err := st.Range([]byte("t/k"), end, service.WithRevision(keep-1)); !errors.As(err, &compacted) || compacted.Compacted != keep {
+				t.Fatalf("%s: %s at its floor %d = %v, want compacted at %d", name, form, keep-1, err, keep)
+			}
+			if kvs, _, _, err := st.Range([]byte("t/k"), end, service.WithRevision(keep)); err != nil || len(kvs) != 1 || string(kvs[0].Value) != "cleared" {
+				t.Fatalf("%s: %s at the kept revision = %v, %v", name, form, kvs, err)
+			}
+		}
 		if kv, err := st.Get([]byte("t/k")); err != nil || string(kv.Value) != "cleared" {
 			t.Fatalf("%s: current = %v, %v", name, kv, err)
 		}
