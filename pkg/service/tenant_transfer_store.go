@@ -143,9 +143,10 @@ type TenantTransferStore struct {
 	// node keeps no tenant homes.
 	Home func(ctx context.Context, tenantID string) (ReclaimKV, error)
 
-	// ExportKey returns the key a strictly isolated tenant's own keys are
-	// wrapped under, and the reference it is addressed by. A nil ExportKey
-	// refuses the export of such a tenant.
+	// ExportKey returns the key a tenant's own keys are wrapped under, and
+	// the reference it is addressed by. Every tenant's export is sealed under
+	// it, except that of a system-managed tenant that is not strict. A nil
+	// ExportKey, or one that cannot answer, refuses the export.
 	ExportKey func(ctx context.Context, tenantID string) (keywrap.Provider, string, error)
 
 	// Logs is the node's verifiable log service; nil when it serves none.
@@ -196,9 +197,11 @@ func (e *TenantDatabaseChangedError) Error() string {
 	return "service: tenant " + e.TenantID + " database " + e.Database + " changed while it was exported; run the export again"
 }
 
-// TenantExportStrict reports whether the tenant's isolation policy keeps its
-// data under keys the operator does not hold. A policy that cannot be read
-// is an error, never a "no".
+// TenantExportStrict reports whether the tenant's export is sealed only under
+// the tenant's own key, which tenantExportKey returns. It is for every tenant,
+// strict or not, except one: a system-managed tenant that is not strict has no
+// key of its own that a bundle can rest on, and its request names the key. A
+// policy that cannot be read is an error, never a "no".
 //
 // The caller authorises the access to the tenant first.
 func (s *TenantTransferStore) TenantExportStrict(ctx context.Context, tenantID string) (bool, error) {
@@ -206,8 +209,8 @@ func (s *TenantTransferStore) TenantExportStrict(ctx context.Context, tenantID s
 	if err != nil {
 		return false, err
 	}
-	if !behindOwnBarrier(info.EffectiveIsolationType()) {
-		return false, nil
+	if !behindOwnBarrier(info.EffectiveIsolationType()) || !info.BarrierAutoUnseal {
+		return true, nil
 	}
 	reader, ok := s.Tenants.(tenant.ClusterIsolationPolicyReader)
 	if !ok {
@@ -220,8 +223,8 @@ func (s *TenantTransferStore) TenantExportStrict(ctx context.Context, tenantID s
 	return tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) == tenant.ClusterIsolationPolicyStrict, nil
 }
 
-// tenantExportKey returns the key a strictly isolated tenant's export is
-// sealed under.
+// tenantExportKey returns the tenant's own key, which its export is sealed
+// under.
 //
 // The caller authorises the access to the tenant first.
 func (s *TenantTransferStore) tenantExportKey(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {

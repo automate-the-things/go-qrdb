@@ -616,8 +616,9 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 	})
 
 	signer := newTestTenantBundleSigner(t)
+	src.answerTenantKeys(t)
 	exported, err := newTenantExportService(t, signer).ExportTenant(ctx, src.store, ExportTenantOptions{
-		TenantID: "acme", TenantName: "Acme", Isolation: tenant.IsolationPrefix, KeyRef: writeTestKeyFile(t, 0xE1),
+		TenantID: "acme", TenantName: "Acme", Isolation: tenant.IsolationPrefix, KeyRef: writeTenantKeyFile(t, "acme"),
 	})
 	require.NoError(t, err)
 	names := []string{tenant.DefaultDatabase, "empty", "orders", "users"}
@@ -810,41 +811,71 @@ func writeTenantKeyFile(t *testing.T, tenantID string) string {
 	return tenantID
 }
 
-// strictExport exports acme on the given rung, under the given floor and
-// tenant policy, with keyRef. It returns the views the export resolved.
-func strictExport(t *testing.T, iso tenant.IsolationType, floor tenant.ClusterIsolationPolicy, policy tenant.TenantIsolationPolicy, keyRef string) (*TenantExportResult, int32, error) {
+// answerTenantKeys makes the node answer each tenant's own key: the one
+// writeTenantKeyFile wrote for the tenant.
+func (n *transferNode) answerTenantKeys(t *testing.T) {
 	t.Helper()
-	n := newTransferNode(t)
-	n.tenants.floor = floor
-	n.tenants.info = &tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: iso, IsolationPolicy: policy}
-	n.addDatabase(t, "acme", "orders", map[string]string{"o/1": "widget"})
 	provider, err := keywrap.NewSoftwareProvider(sharedKeyDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = provider.Close() })
 	n.store.ExportKey = func(_ context.Context, tenantID string) (keywrap.Provider, string, error) {
 		return provider, tenantID, nil
 	}
-	n.views.resolved.Store(0)
-	res, err := newTenantExportService(t, newTestTenantBundleSigner(t)).ExportTenant(t.Context(), n.store, ExportTenantOptions{
-		TenantID: "acme", TenantName: "Acme", Isolation: iso, KeyRef: keyRef,
+}
+
+// exportTenant exports the tenant on the given rung with keyRef.
+func (n *transferNode) exportTenant(t *testing.T, tenantID string, iso tenant.IsolationType, keyRef string) (*TenantExportResult, error) {
+	t.Helper()
+	return newTenantExportService(t, newTestTenantBundleSigner(t)).ExportTenant(t.Context(), n.store, ExportTenantOptions{
+		TenantID: tenantID, TenantName: "Acme", Isolation: iso, KeyRef: keyRef,
 	})
+}
+
+// exportTenancy is a kind of tenant as its export sees it.
+type exportTenancy struct {
+	iso           tenant.IsolationType
+	floor         tenant.ClusterIsolationPolicy
+	policy        tenant.TenantIsolationPolicy
+	systemManaged bool
+}
+
+// export exports acme, a tenant of this kind with one database, with keyRef.
+// It returns the views the export resolved.
+func (k exportTenancy) export(t *testing.T, keyRef string) (*TenantExportResult, int32, error) {
+	t.Helper()
+	n := newTransferNode(t)
+	n.tenants.floor = k.floor
+	n.tenants.info = &tenant.TenantInfo{
+		ID: "acme", Name: "Acme", IsolationType: k.iso, IsolationPolicy: k.policy, BarrierAutoUnseal: k.systemManaged,
+	}
+	n.addDatabase(t, "acme", "orders", map[string]string{"o/1": "widget"})
+	n.answerTenantKeys(t)
+	n.views.resolved.Store(0)
+	res, err := n.exportTenant(t, "acme", k.iso, keyRef)
 	return res, n.views.resolved.Load(), err
 }
 
-func TestTenantTransferStore_StrictTenantExportRefusesOperatorKey(t *testing.T) {
+// ownKeyTenancies are the tenants whose export is sealed only under their own
+// key: every one but a system-managed tenant that is not strict.
+func ownKeyTenancies() map[string]exportTenancy {
+	const operatorAccess, strict = tenant.ClusterIsolationPolicyOperatorAccess, tenant.ClusterIsolationPolicyStrict
+	return map[string]exportTenancy{
+		"strict by its own policy":             {iso: tenant.IsolationBarrier, floor: operatorAccess, policy: tenant.TenantIsolationPolicyStrict},
+		"strict by the cluster's floor":        {iso: tenant.IsolationRaft, floor: strict},
+		"strict and system-managed":            {iso: tenant.IsolationVolume, floor: strict, systemManaged: true},
+		"not strict, behind its own barrier":   {iso: tenant.IsolationBarrier, floor: operatorAccess},
+		"not strict, on the shared store":      {iso: tenant.IsolationPrefix, floor: operatorAccess},
+		"shared store, under a strict floor":   {iso: tenant.IsolationPrefix, floor: strict},
+		"not strict, on dedicated raft groups": {iso: tenant.IsolationRaft, floor: operatorAccess},
+	}
+}
+
+func TestTenantTransferStore_ExportRefusesOperatorKey(t *testing.T) {
 	operatorKey := writeTestKeyFile(t, 0xE7)
 	writeTenantKeyFile(t, "acme")
-	for _, tc := range []struct {
-		name   string
-		iso    tenant.IsolationType
-		floor  tenant.ClusterIsolationPolicy
-		policy tenant.TenantIsolationPolicy
-	}{
-		{"the tenant's policy", tenant.IsolationBarrier, tenant.ClusterIsolationPolicyOperatorAccess, tenant.TenantIsolationPolicyStrict},
-		{"the cluster's floor", tenant.IsolationRaft, tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			res, resolved, err := strictExport(t, tc.iso, tc.floor, tc.policy, operatorKey)
+	for name, kind := range ownKeyTenancies() {
+		t.Run(name, func(t *testing.T) {
+			res, resolved, err := kind.export(t, operatorKey)
 			var refused *TenantExportStrictKeyError
 			require.ErrorAs(t, err, &refused)
 			assert.Equal(t, "acme", refused.TenantID)
@@ -855,31 +886,32 @@ func TestTenantTransferStore_StrictTenantExportRefusesOperatorKey(t *testing.T) 
 	}
 }
 
-func TestTenantTransferStore_StrictTenantExportUnderTenantKey(t *testing.T) {
+func TestTenantTransferStore_ExportUnderTenantKey(t *testing.T) {
 	keyRef := writeTenantKeyFile(t, "acme")
-	res, _, err := strictExport(t, tenant.IsolationBarrier, tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit, keyRef)
+	for name, kind := range ownKeyTenancies() {
+		t.Run(name, func(t *testing.T) {
+			res, _, err := kind.export(t, keyRef)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"orders"}, res.Databases)
+			bundle, err := DecodeTenantBundle(res.Bundle)
+			require.NoError(t, err)
+			assert.Equal(t, keyRef, bundle.KeyRef)
+		})
+	}
+}
+
+// A system-managed tenant that is not strict has no key of its own that a
+// bundle can rest on: its request names the key.
+func TestTenantTransferStore_SystemManagedExportNamesItsKey(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xE8)
+	res, _, err := exportTenancy{
+		iso: tenant.IsolationBarrier, floor: tenant.ClusterIsolationPolicyOperatorAccess, systemManaged: true,
+	}.export(t, keyRef)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"orders"}, res.Databases)
 	bundle, err := DecodeTenantBundle(res.Bundle)
 	require.NoError(t, err)
 	assert.Equal(t, keyRef, bundle.KeyRef)
-}
-
-func TestTenantTransferStore_NonStrictExportTakesOperatorKey(t *testing.T) {
-	operatorKey := writeTestKeyFile(t, 0xE8)
-	for name, tc := range map[string]struct {
-		iso   tenant.IsolationType
-		floor tenant.ClusterIsolationPolicy
-	}{
-		"a shared tenant under a strict floor": {tenant.IsolationPrefix, tenant.ClusterIsolationPolicyStrict},
-		"an isolated tenant":                   {tenant.IsolationBarrier, tenant.ClusterIsolationPolicyOperatorAccess},
-	} {
-		t.Run(name, func(t *testing.T) {
-			res, _, err := strictExport(t, tc.iso, tc.floor, tenant.TenantIsolationPolicyInherit, operatorKey)
-			require.NoError(t, err)
-			assert.Equal(t, []string{"orders"}, res.Databases)
-		})
-	}
 }
 
 // tenantsWithoutFloor is a tenant service that cannot read the cluster's
@@ -891,7 +923,7 @@ func TestTenantTransferStore_StrictnessFailsClosed(t *testing.T) {
 	_, err := n.store.TenantExportStrict(t.Context(), "acme")
 	require.ErrorIs(t, err, tenant.ErrTenantNotFound)
 
-	n.tenants.info = &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationVolume}
+	n.tenants.info = &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationVolume, BarrierAutoUnseal: true}
 	n.tenants.floorErr = errTransferTest
 	_, err = n.store.TenantExportStrict(t.Context(), "acme")
 	require.ErrorIs(t, err, errTransferTest)
