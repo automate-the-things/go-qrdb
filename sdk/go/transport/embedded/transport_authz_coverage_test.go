@@ -53,6 +53,7 @@ var targetResolvedOperations = map[string]struct{}{
 	"TenantBarrierUnseal":             {},
 	"TenantBarrierSeal":               {},
 	"TenantBarrierStatus":             {},
+	"TenantProtectionReport":          {},
 	"TenantBarrierOfficerRegister":    {},
 	"TenantBarrierOfficerList":        {},
 	"TenantBarrierRekeyStart":         {},

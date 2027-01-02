@@ -294,6 +294,13 @@ func (b *BarrierInit) book(required func() error) tenantInitBook {
 	return tenantInitBook{b.claimer(required)}
 }
 
+// TenantInit returns the terms of tenantID's init statement, verified against
+// the barrier's anchors, and found false when the barrier has none. It is what
+// a protection report names the barrier's key reference from.
+func (b *BarrierInit) TenantInit(ctx context.Context, tenantID string) (terms tenant.BarrierInitTerms, found bool, err error) {
+	return b.book(nil).TenantInit(ctx, tenantID)
+}
+
 // tenantInitBook adapts a barrierinit.Claimer to tenant.BarrierInitBook,
 // which names the statement's terms in the tenant package's own type
 // (pkg/tenant cannot import pkg/barrierinit, which depends on it).

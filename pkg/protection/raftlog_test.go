@@ -1,0 +1,259 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package protection_test
+
+import (
+	"bytes"
+	"context"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
+	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/protection"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
+
+// The shards of the fixture's node: the system shard and two of acme's own.
+const (
+	systemShard   = 1
+	homeShard     = 7
+	databaseShard = 8
+)
+
+// ownShards is acme's shards on this node.
+type ownShards []uint64
+
+func (s ownShards) TenantShards(tenantID string) []uint64 {
+	if tenantID != acme {
+		return nil
+	}
+	return s
+}
+
+// unkeyedBarrier is an open barrier with the strategy that has no key.
+func unkeyedBarrier(t *testing.T) *seal.StorageBarrier {
+	t.Helper()
+	b, err := seal.NewStorageBarrier(slog.New(slog.DiscardHandler), seal.NewMemoryBackend(),
+		seal.BarrierConfig{RootKeyPath: "root-key", DeploymentID: 1}, seal.NewNoneStrategy())
+	require.NoError(t, err)
+	require.NoError(t, b.Initialize(t.Context(), seal.Credentials{}))
+	require.True(t, b.EpochBarrier().IsPlaintextMode())
+	return b
+}
+
+// raftNode is a fixture with a Raft log on disk under root.
+type raftNode struct {
+	*fixture
+	wal  *database.RaftWAL
+	root string
+}
+
+// newRaftNode gives a node whose barrier is node a Raft log written through
+// it, or in plaintext without one, and acme the shards.
+func newRaftNode(t *testing.T, node *seal.StorageBarrier, shards ...uint64) *raftNode {
+	t.Helper()
+	f := newFixture(t)
+	root := t.TempDir()
+	cfg := database.RaftWALConfig{Dir: filepath.Join(root, "shared")}
+	if node != nil {
+		cfg.SystemBarrier = node.EpochBarrier()
+		f.reporter.NodeBarrier = node
+	}
+	wal, err := database.NewRaftWAL(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, wal.Close()) })
+	f.reporter.RaftLog = wal
+	f.reporter.RaftShards = ownShards(shards)
+	return &raftNode{fixture: f, wal: wal, root: root}
+}
+
+// dedicate gives shardID a WAL of its own under acme's barrier.
+func (n *raftNode) dedicate(t *testing.T, shardID uint64) {
+	t.Helper()
+	tb, err := n.registry.GetTenant(acme)
+	require.NoError(t, err)
+	barrier := tb.Barrier().EpochBarrier()
+	db, err := database.OpenWAL(filepath.Join(n.root, "dedicated"), waldb.WithBarrier(barrier))
+	require.NoError(t, err)
+	require.NoError(t, n.wal.Multiplex.Register(shardID, db, barrier))
+}
+
+// raftLog is the Raft-log part of acme's report.
+func (n *raftNode) raftLog(ctx context.Context, t *testing.T) *protection.RaftLogProtection {
+	t.Helper()
+	got, err := n.reporter.TenantStore(ctx, acme)
+	require.NoError(t, err)
+	return got.RaftLog
+}
+
+// readable writes one record to each shard's log and reports whether any of
+// them can be read from the disk: what the report must agree with.
+func (n *raftNode) readable(t *testing.T, shards ...uint64) bool {
+	t.Helper()
+	record := []byte("a record of acme's store")
+	for _, shardID := range shards {
+		require.NoError(t, n.wal.Multiplex.SaveState([]logdb.Update{{
+			ShardID: shardID, ReplicaID: 1,
+			State:   logdb.State{Term: 1, Vote: 1, Commit: 1},
+			Entries: []logdb.Entry{{Index: 1, Term: 1, Cmd: record}},
+		}}))
+	}
+	found := false
+	require.NoError(t, filepath.WalkDir(n.root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		found = found || bytes.Contains(data, record)
+		return err
+	}))
+	return found
+}
+
+// TestReporter_RaftLog_PlaintextFormat: a log written without a barrier is not
+// encrypted, whatever guards the tenant's store. A node without a Raft log
+// states none.
+func TestReporter_RaftLog_PlaintextFormat(t *testing.T) {
+	t.Run("node barrier's tenant", func(t *testing.T) {
+		n := newRaftNode(t, nil)
+		require.Equal(t, database.WALFormatPlaintext, n.wal.Format)
+		ctx := n.create(t, tenant.IsolationPrefix)
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t))
+	})
+	t.Run("tenant with a keyed barrier", func(t *testing.T) {
+		n := newRaftNode(t, nil, homeShard)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t))
+	})
+	t.Run("no Raft log", func(t *testing.T) {
+		f := newFixture(t)
+		ctx := f.create(t, tenant.IsolationPrefix)
+		got, err := f.reporter.TenantStore(ctx, acme)
+		require.NoError(t, err)
+		require.Nil(t, got.RaftLog)
+	})
+}
+
+// TestReporter_RaftLog_BarrierFormatUnderNoneIsNotEncrypted: a log written
+// through a barrier without a key is readable on the disk, and one such log
+// among the tenant's is enough.
+func TestReporter_RaftLog_BarrierFormatUnderNoneIsNotEncrypted(t *testing.T) {
+	t.Run("node barrier's tenant", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t))
+		require.Equal(t, database.WALFormatBarrier, n.wal.Format)
+		ctx := n.create(t, tenant.IsolationPrefix)
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t))
+		require.True(t, n.readable(t, systemShard))
+	})
+	t.Run("own shard in the shared log", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t), homeShard)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t),
+			"the tenant's key does not encrypt the node's log")
+		require.True(t, n.readable(t, homeShard))
+	})
+	t.Run("dedicated log under a tenant barrier without a key", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := n.createKeyed(t, seal.StrategyNone, nil, "")
+		n.dedicate(t, homeShard)
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t),
+			"the node's key does not encrypt the tenant's log")
+		require.True(t, n.readable(t, homeShard))
+	})
+	t.Run("one of two logs", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t), homeShard, databaseShard)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		n.dedicate(t, homeShard)
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t))
+		require.True(t, n.readable(t, homeShard, databaseShard))
+	})
+	t.Run("node barrier without a key yet", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t))
+		ctx := n.create(t, tenant.IsolationPrefix)
+		fresh, err := seal.NewStorageBarrier(slog.New(slog.DiscardHandler), seal.NewMemoryBackend(),
+			seal.BarrierConfig{RootKeyPath: "root-key", DeploymentID: 1}, seal.NewNoneStrategy())
+		require.NoError(t, err)
+		n.reporter.NodeBarrier = fresh
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t))
+	})
+	t.Run("dedicated log under a barrier without a key yet", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		fresh, err := seal.NewEpochBarrier(seal.DefaultEpochBarrierConfig(1))
+		require.NoError(t, err)
+		// The WAL refuses such a barrier, so only the route carries it.
+		db, err := database.OpenWAL(filepath.Join(n.root, "dedicated"), waldb.WithBarrier(n.node.EpochBarrier()))
+		require.NoError(t, err)
+		require.NoError(t, n.wal.Multiplex.Register(homeShard, db, fresh))
+		require.Equal(t, &protection.RaftLogProtection{}, n.raftLog(ctx, t))
+	})
+}
+
+// newKeyedRaftNode is a raftNode whose node barrier has a key.
+func newKeyedRaftNode(t *testing.T, shards ...uint64) *raftNode {
+	t.Helper()
+	return newRaftNode(t, sealtest.UnsealedBarrier(t), shards...)
+}
+
+// TestReporter_RaftLog_BarrierFormatUnderKeyedBarrier: a log is encrypted when
+// every barrier the tenant's shards write through has a key, open or sealed.
+// A tenant with its own store and no shard here has no log to report.
+func TestReporter_RaftLog_BarrierFormatUnderKeyedBarrier(t *testing.T) {
+	encrypted := &protection.RaftLogProtection{Encrypted: true}
+
+	t.Run("node barrier's tenant", func(t *testing.T) {
+		n := newKeyedRaftNode(t)
+		ctx := n.create(t, tenant.IsolationPrefix)
+		require.Equal(t, encrypted, n.raftLog(ctx, t))
+		require.False(t, n.readable(t, systemShard))
+	})
+	t.Run("own shard in the shared log", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard)
+		ctx := n.createKeyed(t, seal.StrategyNone, nil, "")
+		require.Equal(t, encrypted, n.raftLog(ctx, t), "the node's key encrypts the node's log")
+		require.False(t, n.readable(t, homeShard))
+	})
+	t.Run("dedicated log on a node without a key", func(t *testing.T) {
+		n := newRaftNode(t, unkeyedBarrier(t), homeShard)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		n.dedicate(t, homeShard)
+		require.Equal(t, encrypted, n.raftLog(ctx, t))
+		require.False(t, n.readable(t, homeShard))
+	})
+	t.Run("both logs, then sealed", func(t *testing.T) {
+		n := newKeyedRaftNode(t, homeShard, databaseShard)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		n.dedicate(t, homeShard)
+		require.Equal(t, encrypted, n.raftLog(ctx, t))
+		require.False(t, n.readable(t, homeShard, databaseShard))
+		require.NoError(t, n.tenants.TenantBarrierSeal(ctx, acme))
+		require.Equal(t, encrypted, n.raftLog(ctx, t))
+	})
+	t.Run("no shard of the tenant here", func(t *testing.T) {
+		n := newKeyedRaftNode(t)
+		ctx := n.createKeyed(t, seal.StrategyPassphrase, []byte(passphrase), "")
+		require.Nil(t, n.raftLog(ctx, t))
+		n.reporter.RaftShards = nil
+		require.Nil(t, n.raftLog(ctx, t))
+	})
+}
