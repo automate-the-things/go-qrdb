@@ -14,6 +14,7 @@
 package server
 
 import (
+	"context"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -65,6 +66,33 @@ type DatabaseServices struct {
 	// publishes (service.WithReclaimIndex) so the sweeper routes the job to
 	// the one node that can reach it (go-qrdb#547).
 	Placement service.StorePlacement
+
+	// SQLDateMicroseconds decides whether SQL tables are created in the
+	// current table layout (service.WithTableLayoutGate); the zero value
+	// means they always are. The registry reads it from the default bundle only: the
+	// layout is the cluster's, not one database's.
+	SQLDateMicroseconds service.TableLayoutGate
+
+	// homeRecords lists the collection records of a database whose
+	// collections are in the tenant's home store; nil when KV holds them.
+	homeRecords collectionRecords
+}
+
+// collectionRecords lists the keys of a database's collection records.
+type collectionRecords interface {
+	ListAll(ctx context.Context, prefix string) ([]string, error)
+}
+
+// collectionRecords returns the store that holds the metadata of the
+// database's collections, or nil when it has none.
+func (s *DatabaseServices) collectionRecords() collectionRecords {
+	if s.homeRecords != nil {
+		return s.homeRecords
+	}
+	if s.KV == nil {
+		return nil
+	}
+	return s.KV
 }
 
 // DatabaseServiceRegistry manages per-database service instances.

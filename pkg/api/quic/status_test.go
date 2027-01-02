@@ -283,6 +283,7 @@ var conditions = []conditionRow{
 	{"compaction to revision zero", &service.CompactRevisionInvalidError{Revision: 0}, wire.StatusInvalidArgument, codes.InvalidArgument},
 	{"PIN strategy unset", pin.ErrStrategyNotSet, wire.StatusFailedPrecondition, codes.FailedPrecondition},
 	{"replica on a node without the group's features", &featuregate.UnsupportedReplicaError{ShardID: 1, Address: "n3:1", Feature: featuregate.GuardedWrites}, wire.StatusFailedPrecondition, codes.FailedPrecondition},
+	{"candidate not told of an activated feature", &featuregate.UntoldCandidateError{ShardID: 1, Address: "n3:1", Feature: featuregate.GuardedWrites}, wire.StatusFailedPrecondition, codes.FailedPrecondition},
 	{"system-shard candidate with no live advertisement", &featuregate.UnannouncedCandidateError{ShardID: 1, Address: "n3:1"}, wire.StatusFailedPrecondition, codes.FailedPrecondition},
 
 	// --- concurrency ---------------------------------------------------
@@ -383,7 +384,6 @@ var conditions = []conditionRow{
 	{"restore key empty", &service.RestoreEmptyKeyError{Index: 1}, wire.StatusInvalidArgument, codes.InvalidArgument},
 	{"restore scope too large", &service.RestoreScopeTooLargeError{Limit: 10, Scope: "prefix"}, wire.StatusInvalidArgument, codes.InvalidArgument},
 	{"restore prefix unbounded", &service.RestoreUnboundedPrefixError{Prefix: ""}, wire.StatusInvalidArgument, codes.InvalidArgument},
-	{"ceremony CA not configured", &CeremonyCANotConfiguredError{}, wire.StatusUnimplemented, codes.Unimplemented},
 	{"share claim needs a client cert", &service.ClientCertRequiredError{}, wire.StatusUnauthenticated, codes.Unauthenticated},
 	{"request payload will not decode", &UnmarshalError{Err: errors.New("proto")}, wire.StatusInvalidArgument, codes.InvalidArgument},
 	{"tenant supplied is not the caller's", &tenant.CrossTenantDeniedError{

@@ -12,3 +12,5 @@ A permission is `resource:action` and applies tenant-wide. This row lets a role'
 A grant confined to named databases or key prefixes is refused everywhere else, proven per data service (key-value, collections, time series, vectors, object references).
 
 Seam: go-quicbaas `plugin-data` confines a plugin to its own storage namespace `ext/<plugin id>/` through it.
+
+Seam: go-xkms `attestation-verifier-nodes` confines the principal of its program `xkms-verifierd` to the databases `attestation` and `trust_roots` through it.

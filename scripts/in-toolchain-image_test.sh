@@ -36,7 +36,12 @@ case $1 in
     # unless STUB_NO_PRODUCT says the stage left nothing there.
     case $2 in
       *:/src/*) if [ -n "${STUB_NO_PRODUCT:-}" ]; then exit 1; fi; echo product > "$3" ;;
-      *) cat > /dev/null ;;
+      # The source copy: STUB_COPY_HANGS=n, the first n of them never finish.
+      *)
+        echo copy >> "$s/copies"
+        if [ "$(grep -c copy "$s/copies")" -le "${STUB_COPY_HANGS:-0}" ]; then exec sleep 30; fi
+        cat > /dev/null
+        exit "${STUB_COPY_RC:-0}" ;;
     esac ;;
   info) printf '%s\n' "${STUB_NCPU:-}"; exit "${STUB_NCPU_RC:-0}" ;;
   start) ;;
@@ -175,6 +180,48 @@ signalled config TERM
 if [ "$rc" = 143 ] && both_removed; then
   ok "SIGTERM during the configurator removes both"
 else bad "SIGTERM during the configurator removes both (rc=$rc)"; cat "$D/out"; fi
+
+# A source copy the daemon never finishes is cut off and tried once more in a
+# new container; the stage runs there, and both containers are removed.
+stages() { grep '^create ' "$D/state/calls" | grep -o -- '--name p-tc-[0-9]*-[0-9]*' | cut -d' ' -f2; }
+reset
+start=$SECONDS
+run STUB_COPY_HANGS=1 IN_IMAGE_COPY_WAIT=1 STUB_EXIT=7
+first=$(stages | sed -n 1p)
+second=$(stages | sed -n 2p)
+if [ "$rc" = 7 ] && [ $((SECONDS - start)) -lt 20 ] && [ -n "$second" ] && [ "$first" != "$second" ] &&
+  [ "$(stages | wc -l)" = 2 ] && called "^start $second$" && ! called "^start $first$" &&
+  called " --network container:$second " && removed "$first" && removed "$second" && removed "$first-netns" &&
+  grep -q 'the source copy did not finish within 1 s; trying once more' "$D/out" && grep -q 'stage output' "$D/out"; then
+  ok "a hung source copy is tried once more in a new container"
+else bad "a hung source copy is tried once more in a new container (rc=$rc)"; cat "$D/out" "$D/state/calls"; fi
+
+# A copy that hangs both times fails by name; no stage starts, none is left.
+reset
+start=$SECONDS
+run STUB_COPY_HANGS=9 IN_IMAGE_COPY_WAIT=1
+first=$(stages | sed -n 1p)
+second=$(stages | sed -n 2p)
+if [ "$rc" = 124 ] && [ $((SECONDS - start)) -lt 20 ] && [ "$(stages | wc -l)" = 2 ] && ! called '^start ' &&
+  removed "$first" && removed "$second" && grep -q 'within 1 s twice; the stage was not started' "$D/out"; then
+  ok "a source copy that hangs twice fails by name"
+else bad "a source copy that hangs twice fails by name (rc=$rc)"; cat "$D/out" "$D/state/calls"; fi
+
+# A copy the daemon refuses is a failure at once, not tried again.
+reset
+run STUB_COPY_RC=3
+if [ "$rc" = 3 ] && [ "$(stages | wc -l)" = 1 ] && ! called '^start ' && both_removed; then
+  ok "a refused source copy fails at once"
+else bad "a refused source copy fails at once (rc=$rc)"; cat "$D/out"; fi
+
+# The copy's bound is validated before any docker call.
+for v in 0 2m; do
+  reset
+  run IN_IMAGE_COPY_WAIT="$v"
+  if [ "$rc" = 2 ] && [ ! -e "$D/state/calls" ] && grep -q 'IN_IMAGE_COPY_WAIT must be a positive integer' "$D/out"; then
+    ok "IN_IMAGE_COPY_WAIT=$v is refused"
+  else bad "IN_IMAGE_COPY_WAIT=$v is refused (rc=$rc)"; cat "$D/out"; fi
+done
 
 # 8. A bridge stage has its own network: no configurator, no multicast wait.
 reset
@@ -388,18 +435,30 @@ if [ "$rc" = 2 ] && grep -q 'CI_CACHE_DIR must be an absolute path: cache' "$D/o
   ok "a relative CI_CACHE_DIR is refused"
 else bad "a relative CI_CACHE_DIR is refused (rc=$rc)"; cat "$D/out"; fi
 
-# 25. No --cgroup-parent unless CI_CGROUP_PARENT names one: a hosted runner VM
-# has no CI slice.
+# 25. The stage runs in ci.slice unless CI_CGROUP_PARENT names another parent;
+# set empty, there is none.
 reset
 run
-if ! grep -q -- '--cgroup-parent' "$D/state/calls"; then
-  ok "no --cgroup-parent by default"
-else bad "no --cgroup-parent by default"; cat "$D/state/calls"; fi
-reset
-run CI_CGROUP_PARENT=ci.slice
 if called '^create .*--cgroup-parent ci.slice '; then
+  ok "the cgroup parent is ci.slice by default"
+else bad "the cgroup parent is ci.slice by default"; cat "$D/state/calls"; fi
+reset
+run CI_CGROUP_PARENT=/ci/builds
+if called '^create .*--cgroup-parent /ci/builds '; then
   ok "CI_CGROUP_PARENT names the cgroup parent"
 else bad "CI_CGROUP_PARENT names the cgroup parent"; cat "$D/state/calls"; fi
+reset
+run CI_CGROUP_PARENT=
+if [ "$rc" = 0 ] && called '^create ' && ! grep -q -- '--cgroup-parent' "$D/state/calls"; then
+  ok "an empty CI_CGROUP_PARENT passes no --cgroup-parent"
+else bad "an empty CI_CGROUP_PARENT passes no --cgroup-parent"; cat "$D/state/calls"; fi
+for bad_parent in -x ../ci ci//builds ci/ 'a b'; do
+  reset
+  run CI_CGROUP_PARENT="$bad_parent"
+  if [ "$rc" = 2 ] && grep -q 'CI_CGROUP_PARENT must be a cgroup name or path' "$D/out" && [ ! -s "$D/state/calls" ]; then
+    ok "CI_CGROUP_PARENT refuses '$bad_parent'"
+  else bad "CI_CGROUP_PARENT refuses '$bad_parent' (rc=$rc)"; cat "$D/out"; fi
+done
 
 # 26. --memory and --memory-swap are one size, the swap-free bound, whatever
 # the host offers: a cgroup limit, or MemTotal less 2 GiB, or 8g.
@@ -455,17 +514,32 @@ cpus_are() {
     ok "CPU bound $want: $what"
   else bad "CPU bound $want: $what (rc=$rc)"; cat "$D/out" "$D/state/calls"; fi
 }
-cpus_are "host 128, daemon 80" 80 IN_IMAGE_CPUS=128 STUB_NCPU=80
+cpus_are "host 128, daemon 80" 80 IN_IMAGE_CPUS_MAX=128 IN_IMAGE_CPUS=128 STUB_NCPU=80
 cpus_are "requested 4, daemon 80" 4 IN_IMAGE_CPUS=4 STUB_NCPU=80
-cpus_are "daemon equal to the bound" 16 IN_IMAGE_CPUS=16 STUB_NCPU=16
-cpus_are "daemon output empty" 128 IN_IMAGE_CPUS=128 STUB_NCPU=
-cpus_are "daemon output 0" 128 IN_IMAGE_CPUS=128 STUB_NCPU=0
-cpus_are "daemon output malformed" 128 IN_IMAGE_CPUS=128 STUB_NCPU=abc
-cpus_are "docker info fails with no output" 128 IN_IMAGE_CPUS=128 STUB_NCPU= STUB_NCPU_RC=1
+cpus_are "daemon equal to the bound" 16 IN_IMAGE_CPUS_MAX=128 IN_IMAGE_CPUS=16 STUB_NCPU=16
+cpus_are "daemon output empty" 128 IN_IMAGE_CPUS_MAX=128 IN_IMAGE_CPUS=128 STUB_NCPU=
+cpus_are "daemon output 0" 128 IN_IMAGE_CPUS_MAX=128 IN_IMAGE_CPUS=128 STUB_NCPU=0
+cpus_are "daemon output malformed" 128 IN_IMAGE_CPUS_MAX=128 IN_IMAGE_CPUS=128 STUB_NCPU=abc
+cpus_are "docker info fails with no output" 128 IN_IMAGE_CPUS_MAX=128 IN_IMAGE_CPUS=128 STUB_NCPU= STUB_NCPU_RC=1
 # An unreachable daemon: the CLI still renders the template (NCPU 0) and exits 1.
-cpus_are "docker info fails printing 0" 128 IN_IMAGE_CPUS=128 STUB_NCPU=0 STUB_NCPU_RC=1
+cpus_are "docker info fails printing 0" 128 IN_IMAGE_CPUS_MAX=128 IN_IMAGE_CPUS=128 STUB_NCPU=0 STUB_NCPU_RC=1
 # A failed lookup that still prints a positive count must not cap: only a zero exit counts.
-cpus_are "docker info fails printing 80" 128 IN_IMAGE_CPUS=128 STUB_NCPU=80 STUB_NCPU_RC=1
+cpus_are "docker info fails printing 80" 128 IN_IMAGE_CPUS_MAX=128 IN_IMAGE_CPUS=128 STUB_NCPU=80 STUB_NCPU_RC=1
+
+# 30a. IN_IMAGE_CPUS_MAX (default 8) caps the bound before the daemon's NCPU does.
+cpus_are "requested 128, default cap" 8 IN_IMAGE_CPUS=128 STUB_NCPU=80
+cpus_are "requested 8, default cap" 8 IN_IMAGE_CPUS=8 STUB_NCPU=80
+cpus_are "requested 5, cap 3" 3 IN_IMAGE_CPUS=5 IN_IMAGE_CPUS_MAX=3 STUB_NCPU=80
+cpus_are "daemon 2 below the cap" 2 IN_IMAGE_CPUS=128 STUB_NCPU=2
+for bad_cpus in 0 -1 08 x 1000000; do
+  for var in IN_IMAGE_CPUS IN_IMAGE_CPUS_MAX; do
+    reset
+    run "$var=$bad_cpus"
+    if [ "$rc" = 2 ] && grep -q "^$var must be a positive integer from 1 to 999999: $bad_cpus" "$D/out" && [ ! -s "$D/state/calls" ]; then
+      ok "$var refuses $bad_cpus"
+    else bad "$var refuses $bad_cpus (rc=$rc)"; cat "$D/out"; fi
+  done
+done
 
 # 31. #1597: the ID scripts/ci-image.sh load verified, not the shared tag,
 # reaches every docker create and run: the stage, the configurator and the

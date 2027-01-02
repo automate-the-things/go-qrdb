@@ -64,6 +64,8 @@ COPY test/performance/tikv/go.mod test/performance/tikv/go.sum test/performance/
 COPY test/vanguardprobe/go.mod test/vanguardprobe/go.sum test/vanguardprobe/
 # The released qrdbd the upgrade tests run against, pinned in its own module (#1628).
 COPY test/integration/testdata/released/go.mod test/integration/testdata/released/go.sum test/integration/testdata/released/
+# The release whose lean qrdbd starts the data directory a lean build upgrades (#2781).
+COPY test/integration/testdata/released-lean/go.mod test/integration/testdata/released-lean/go.sum test/integration/testdata/released-lean/
 
 # Download the module caches in their own layer.
 RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
@@ -80,7 +82,7 @@ RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
     for m in . sdk/go sdk/go/gorm/conformance test/clusterproof \
         test/performance/cmd/kvcompare test/performance/etcd-benchmark \
         test/performance/qrdb test/performance/tikv test/vanguardprobe \
-        test/integration/testdata/released; do \
+        test/integration/testdata/released test/integration/testdata/released-lean; do \
       echo "==> go mod download ($m)"; \
       (cd "$m" && go mod download); \
     done
@@ -93,7 +95,7 @@ RUN --mount=type=secret,id=goproxy \
     for m in . sdk/go sdk/go/gorm/conformance test/clusterproof \
         test/performance/cmd/kvcompare test/performance/etcd-benchmark \
         test/performance/qrdb test/performance/tikv test/vanguardprobe \
-        test/integration/testdata/released; do \
+        test/integration/testdata/released test/integration/testdata/released-lean; do \
       (cd "$m" && go mod verify); \
     done
 
@@ -148,6 +150,7 @@ RUN --mount=type=bind,target=/src \
     itdeps upgradeprobe -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./cmd/qrdbd; \
     itdeps awss3 -tags "${IT_HARNESS_TAGS} awss3" ./cmd/qrdbd; \
     itdeps bridgetest -tags "${IT_HARNESS_TAGS} qrdb_bridgetest" ./cmd/qrdbd; \
+    itdeps lean -tags "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" ./cmd/qrdbd; \
     rm -f "$list"; \
     cp go.mod go.sum /itdeps/; \
     mkdir -p /itdeps/sdk/go; \
@@ -174,9 +177,12 @@ RUN set -eu; \
     apk upgrade --no-cache; \
     apk add --no-cache curl jq openssl
 COPY --from=integration-deps-list /itdeps/ /itdeps/
-# The released qrdbd the upgrade tests start (#1628). Its pin alone decides
-# what is built, never this tree, so it is built here, in the cached stage.
+# The released qrdbd the upgrade tests start (#1628), and the release whose
+# lean qrdbd starts the directory a lean build upgrades (#2781). Each pin alone
+# decides what is built, never this tree, so they are built here, in the cached
+# stage.
 COPY test/integration/testdata/released/go.mod test/integration/testdata/released/go.sum /released/
+COPY test/integration/testdata/released-lean/go.mod test/integration/testdata/released-lean/go.sum /released-lean/
 # The find opens the files the builds create to any uid, and leaves base's
 # /gocache, already open, out of this layer.
 RUN set -eu; \
@@ -190,10 +196,13 @@ RUN set -eu; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" ./upgradeprobe; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" ./awss3; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_bridgetest" ./bridgetest; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" ./lean; \
     cd /released; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdbd-released" github.com/jeremyhahn/go-qrdb/cmd/qrdbd; \
+    cd /released-lean; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" -o "$out/qrdbd-released-lean" github.com/jeremyhahn/go-qrdb/cmd/qrdbd; \
     cd /; \
-    rm -rf "$out" /itdeps /released; \
+    rm -rf "$out" /itdeps /released /released-lean; \
     find /gocache ! -perm -0666 -exec chmod a+rwX {} +
 
 # ---------------------------------------------------------------------------
@@ -224,7 +233,7 @@ COPY --chown=root:root . ./
 # qrdb exactly as qrdbdharness.BuildBinary builds them (`go build -buildvcs=false
 # -tags <DefaultBuildTags>` from /src), with the other harness builds the
 # suites ask for: keydeliverypeer, and qrdbd under the etcd, sealtest,
-# upgrade-probe, awss3 and bridgetest tags. The build cache they fill in /gocache seeds each run's
+# upgrade-probe, awss3 and bridgetest tags, and without qrdb_ts. The build cache they fill in /gocache seeds each run's
 # gocache volume (compose.yaml), so a feature run finds every compile in the
 # cache instead of rebuilding it. test/buildgates/integration_image_warm_test.go
 # holds this list to the BuildBinary calls of test/integration. The packages
@@ -245,6 +254,7 @@ RUN set -eu; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" -o "$out/qrdbd-next" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" -o "$out/qrdbd-awss3" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_bridgetest" -o "$out/qrdbd-bridgetest" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" -o "$out/qrdbd-lean" ./cmd/qrdbd; \
     rm -rf "$out"; \
     find /gocache ! -perm -0666 -exec chmod a+rwX {} +
 # HOME on /tmp because the root filesystem is read-only.

@@ -180,48 +180,16 @@ func newInternalSOAuth(t *testing.T, store *internalMemKV) *SOAuthenticator {
 // verifyPIN — internal function tests
 // ---------------------------------------------------------------------------
 
-func TestVerifyPIN_RecordTooShort(t *testing.T) {
-	err := verifyPIN([]byte("pin"), "AB")
-	if !errors.Is(err, ErrSOPINInvalid) {
-		t.Fatalf("expected ErrSOPINInvalid, got %v", err)
-	}
-}
-
-func TestVerifyPIN_MissingColon(t *testing.T) {
-	// Record is > 3 chars but has no colon after the kdfTag.
-	// kdfTag='A', rest="deadbeef" — no colon in rest.
-	err := verifyPIN([]byte("pin"), "A:deadbeef")
-	if !errors.Is(err, ErrSOPINInvalid) {
-		t.Fatalf("expected ErrSOPINInvalid, got %v", err)
-	}
-}
-
-func TestVerifyPIN_BadSaltHex(t *testing.T) {
-	// kdfTag='A', saltHex="ZZ" (invalid hex), hashHex="aabb".
-	err := verifyPIN([]byte("pin"), "A:ZZ:aabb")
-	if !errors.Is(err, ErrSOPINInvalid) {
-		t.Fatalf("expected ErrSOPINInvalid, got %v", err)
-	}
-}
-
-func TestVerifyPIN_BadHashHex(t *testing.T) {
-	// kdfTag='A', saltHex="aabb" (valid hex), hashHex="ZZ" (invalid hex).
-	err := verifyPIN([]byte("pin"), "A:aabb:ZZ")
-	if !errors.Is(err, ErrSOPINInvalid) {
-		t.Fatalf("expected ErrSOPINInvalid, got %v", err)
-	}
-}
-
-func TestVerifyPIN_UnknownKDFTag(t *testing.T) {
-	// kdfTag='X' is not 'A' or 'P'.
-	err := verifyPIN([]byte("pin"), "X:aabb:ccdd")
-	if !errors.Is(err, ErrSOPINInvalid) {
-		t.Fatalf("expected ErrSOPINInvalid, got %v", err)
+func TestVerifyPIN_MalformedRecord(t *testing.T) {
+	for _, record := range []string{"", "AB", "v1:argon2id", "v9:other:a=1:c2FsdA==:aGFzaA=="} {
+		if err := verifyPIN([]byte("pin"), record); !errors.Is(err, ErrSOPINInvalid) {
+			t.Errorf("verifyPIN(%q) = %v, want ErrSOPINInvalid", record, err)
+		}
 	}
 }
 
 func TestVerifyPIN_WrongPIN_PBKDF2(t *testing.T) {
-	// Use FIPS mode to cover the 'P' (PBKDF2) branch in verifyPIN.
+	// Use FIPS mode to verify a PBKDF2 record.
 	t.Setenv("GOFIPS140", "1")
 
 	record, err := hashPIN([]byte("correct-pin"))
@@ -232,6 +200,29 @@ func TestVerifyPIN_WrongPIN_PBKDF2(t *testing.T) {
 	err = verifyPIN([]byte("wrong-pin"), record)
 	if !errors.Is(err, ErrSOPINInvalid) {
 		t.Fatalf("expected ErrSOPINInvalid for wrong PBKDF2 PIN, got %v", err)
+	}
+}
+
+// A rotation without a tenant or a new PIN is refused, and a store that cannot
+// be read is reported as that, not as a wrong PIN.
+func TestSOPIN_RefusesEmptyRotationAndUnreadableStore(t *testing.T) {
+	ctx := context.Background()
+	store := newInternalMemKV()
+	a := newInternalSOAuth(t, store)
+	if err := a.RotateSOPIN(ctx, "", []byte("old"), []byte("new")); !errors.Is(err, ErrSOPINEmptyTenant) {
+		t.Errorf("RotateSOPIN(no tenant) = %v, want ErrSOPINEmptyTenant", err)
+	}
+	if err := a.RotateSOPIN(ctx, "t1", []byte("old"), nil); !errors.Is(err, ErrSOPINEmptyPIN) {
+		t.Errorf("RotateSOPIN(no new PIN) = %v, want ErrSOPINEmptyPIN", err)
+	}
+	store.getErr = errors.New("store down")
+	for name, err := range map[string]error{
+		"VerifySOPIN": a.VerifySOPIN(ctx, "t1", []byte("pin")),
+		"RotateSOPIN": a.RotateSOPIN(ctx, "t1", []byte("old"), []byte("new")),
+	} {
+		if !errors.Is(err, store.getErr) || errors.Is(err, ErrSOPINInvalid) {
+			t.Errorf("%s over an unreadable store = %v, want the store's error", name, err)
+		}
 	}
 }
 

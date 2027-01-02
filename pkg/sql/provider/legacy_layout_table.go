@@ -24,7 +24,7 @@ import (
 )
 
 // ErrCodeTableLayoutUnsupported is the MySQL error number a statement that
-// opens a table created by v0.20.0 through v0.21.0 fails with: MySQL's own
+// opens a table of an earlier release's layout fails with: MySQL's own
 // ER_TABLE_NEEDS_UPGRADE (1459, SQLSTATE HY000), the error MySQL raises for
 // a table whose on-disk format the server cannot use until it is rebuilt.
 // Here the remedy is DROP TABLE and CREATE TABLE -- see
@@ -45,8 +45,8 @@ func tableLayoutSQLError(err *service.TableLayoutUnsupportedError) *mysql.SQLErr
 	return mysql.NewSQLError(ErrCodeTableLayoutUnsupported, sqlStateTableLayoutUnsupported, "%s", err.Error())
 }
 
-// legacyLayoutTable stands in for a table created by v0.20.0 through
-// v0.21.0, whose rows and index entries this build cannot address (see
+// legacyLayoutTable stands in for a table an earlier release created, whose
+// rows and index entries this build cannot address (see
 // service.TableLayoutUnsupportedError). It resolves -- so DROP TABLE, the
 // remedy, can name it -- but every read and every write fails with the
 // layout error: it is never opened as an empty table, and its indexes are

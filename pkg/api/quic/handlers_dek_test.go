@@ -24,42 +24,13 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek/dektest"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
-
-// fakeDEKKeyWrapProvider is a same-shaped keywrap.Provider test double --
-// it "wraps" by copying bytes verbatim, the identical shape
-// pkg/keywrap's own fakeHardwareProvider test double uses.
-type fakeDEKKeyWrapProvider struct{}
-
-func (fakeDEKKeyWrapProvider) ProviderID() string { return keywrap.SoftwareProviderID }
-
-func (fakeDEKKeyWrapProvider) Wrap(_ context.Context, _ string, dek []byte) ([]byte, error) {
-	out := make([]byte, len(dek))
-	copy(out, dek)
-	return out, nil
-}
-
-func (fakeDEKKeyWrapProvider) Unwrap(_ context.Context, _ string, wrapped []byte) ([]byte, error) {
-	out := make([]byte, len(wrapped))
-	copy(out, wrapped)
-	return out, nil
-}
-
-// testDEKKeyWrapRegistry returns a Registry whose "software" entry is
-// fakeDEKKeyWrapProvider, so a test gets a fully working DEK keyring with
-// no filesystem key directory.
-func testDEKKeyWrapRegistry() keywrap.Registry {
-	r := keywrap.NewRegistry()
-	_ = r.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) {
-		return fakeDEKKeyWrapProvider{}, nil
-	})
-	return r
-}
 
 // dekStores resolves one in-memory store per tenant.
 type dekStores map[string]*kvstore.MemoryKVStore
@@ -75,7 +46,7 @@ func (d dekStores) Resolve(_ context.Context, tenantID string) (kvstore.KVStore,
 
 func newDEKServer(t *testing.T) *Server {
 	t.Helper()
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +184,7 @@ func TestQUICDEKCreateKeyAndListKeys(t *testing.T) {
 	}
 
 	// Refusals carry their class.
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +246,7 @@ func TestQUICDEKDisableKeyAndDestroyKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,6 +329,66 @@ func TestQUICDEKDisableKeyAndDestroyKey(t *testing.T) {
 	}
 	refused("destroyed", "dek.Decrypt", decrypt)
 	refused("destroyed", "dek.DisableKey", name)
+}
+
+// TestQUICDEKRewrapKey replaces the wrapping of a key version over a frame:
+// the key's ciphertexts still decrypt, the refusals keep their statuses and
+// the method has its own Admin-only permission.
+func TestQUICDEKRewrapKey(t *testing.T) {
+	const method = "dek.RewrapKey"
+	s := newDEKServer(t)
+	if err := dekFrame(t, s, "dek.CreateKey", &pb.TenantDEKKeyRequest{KeyName: "payments"}, &pb.TenantDEKKey{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "payments"} {
+		var enc pb.TenantDEKEncryptResponse
+		if err := dekFrame(t, s, "dek.Encrypt", &pb.TenantDEKEncryptRequest{KeyName: name, Plaintext: []byte("card")}, &enc); err != nil {
+			t.Fatal(err)
+		}
+		var st pb.TenantDEKStatusResponse
+		if err := dekFrame(t, s, method, &pb.TenantDEKRewrapKeyRequest{KeyName: name, Version: 1}, &st); err != nil ||
+			st.GetTenantId() != "acme" || st.GetKeyName() != name || st.GetCurrentVersion() != 1 {
+			t.Fatalf("%s(%q) = %v, %v; want acme's key at version 1", method, name, &st, err)
+		}
+		var dec pb.TenantDEKDecryptResponse
+		if err := dekFrame(t, s, "dek.Decrypt", &pb.TenantDEKDecryptRequest{KeyName: name, Ciphertext: enc.GetCiphertext()}, &dec); err != nil ||
+			!bytes.Equal(dec.GetPlaintext(), []byte("card")) {
+			t.Fatalf("decrypt under %q after the rewrap = %v, %v; want the sealed value", name, &dec, err)
+		}
+	}
+
+	keyring, err := dek.NewKeyring(dekStores{}, dek.WithKeyWrapRegistry(dektest.KeyWrapRegistry()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainSvc, err := service.NewDEKService(struct{ dek.Provider }{keyring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := NewServer(&mockKVService{}, &mockAdminService{}, "127.0.0.1:0", WithDEKService(plainSvc))
+	for refusal, c := range map[string]struct {
+		srv  *Server
+		in   *pb.TenantDEKRewrapKeyRequest
+		want uint16
+	}{
+		"unknown name":    {s, &pb.TenantDEKRewrapKeyRequest{KeyName: "nope", Version: 1}, wire.StatusNotFound},
+		"unknown version": {s, &pb.TenantDEKRewrapKeyRequest{KeyName: "payments", Version: 9}, wire.StatusNotFound},
+		"no version":      {s, &pb.TenantDEKRewrapKeyRequest{KeyName: "payments"}, wire.StatusInvalidArgument},
+		"cross tenant":    {s, &pb.TenantDEKRewrapKeyRequest{TenantId: "globex", Version: 1}, wire.StatusPermissionDenied},
+		"unsupported":     {plain, &pb.TenantDEKRewrapKeyRequest{Version: 1}, wire.StatusUnimplemented},
+	} {
+		err := dekFrame(t, c.srv, method, c.in, &pb.TenantDEKStatusResponse{})
+		if code, _ := mapServiceError(err); code != c.want {
+			t.Errorf("%s: status %d (%v), want %d", refusal, code, err, c.want)
+		}
+	}
+	_, err = s.handlers[method](context.Background(), []byte{0xff, 0xff, 0xff})
+	if code, _ := mapServiceError(err); code != wire.StatusInvalidArgument {
+		t.Errorf("undecodable: status %d, want InvalidArgument", code)
+	}
+	if got, ok := s.methodPerms.Lookup(method); !ok || got != permission.DEKRewrapKey {
+		t.Errorf("%s permission = %q (found %v), want %q", method, got, ok, permission.DEKRewrapKey)
+	}
 }
 
 // TestQUICDEK_StatusRotateEncryptDecryptByKeyName drives the four existing
