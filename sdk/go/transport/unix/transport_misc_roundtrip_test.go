@@ -12,18 +12,22 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Round-trip tests for the Barrier, AuthFactor, TimeSeries, and Watch
-// services over the Unix domain socket transport. These services pull down
-// the long tail of partially covered code paths in the Unix transport, each
-// using its own stubbed servicer and the shared startAuthServer harness.
+// services over the Unix domain socket transport. Each test checks what the
+// stubbed service received and what the caller got back, using the shared
+// startAuthServer harness.
 
 package unix
 
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
 
 	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
@@ -125,12 +129,29 @@ func (m *mockBarrierSvc) BarrierHasRecoveryKeys(ctx context.Context) (bool, erro
 
 var _ service.BarrierServicer = (*mockBarrierSvc)(nil)
 
+// wantRequestError requires that err is the request error of the given method,
+// with the server's status code and message.
+func wantRequestError(t *testing.T, err error, method string, code codes.Code, message string) {
+	t.Helper()
+	var reqErr *transport.RequestError
+	if !errors.As(err, &reqErr) {
+		t.Fatalf("error = %v (%T), want *transport.RequestError", err, err)
+	}
+	if reqErr.Method != method || reqErr.StatusCode != int(code) || !strings.Contains(err.Error(), message) {
+		t.Fatalf("error = %v, want method %s, code %v, message %q", err, method, code, message)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Barrier round-trips
 // ---------------------------------------------------------------------------
 
 func TestUnixRT_BarrierInitialize(t *testing.T) {
-	svc := &mockBarrierSvc{}
+	var got string
+	svc := &mockBarrierSvc{initFn: func(_ context.Context, secret string) error {
+		got = secret
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithBarrierService(svc))
 	defer cleanup()
 
@@ -139,10 +160,17 @@ func TestUnixRT_BarrierInitialize(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("BarrierInitialize: %v", err)
 	}
+	if got != "master-secret" {
+		t.Errorf("service received secret %q, want the caller's", got)
+	}
 }
 
 func TestUnixRT_BarrierUnseal(t *testing.T) {
-	svc := &mockBarrierSvc{}
+	var got string
+	svc := &mockBarrierSvc{unsealFn: func(_ context.Context, secret []byte) error {
+		got = string(secret)
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithBarrierService(svc))
 	defer cleanup()
 
@@ -151,13 +179,20 @@ func TestUnixRT_BarrierUnseal(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("BarrierUnseal: %v", err)
 	}
+	if got != "master-secret" {
+		t.Errorf("service received secret %q, want the caller's", got)
+	}
 }
 
 // TestUnixRT_BarrierSeal: seal is SO-PIN-gated, so the server carries a PIN
 // backend and the call binds its SO PIN; the transport fills so_pin from it.
 func TestUnixRT_BarrierSeal(t *testing.T) {
 	const soPIN = "unix-seal-so-pin"
-	svc := &mockBarrierSvc{}
+	calls := 0
+	svc := &mockBarrierSvc{sealFn: func(context.Context) error {
+		calls++
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithBarrierService(svc),
 		unixserver.WithPINBackend(authtest.BarrierPINBackend(t, soPIN)))
 	defer cleanup()
@@ -170,18 +205,27 @@ func TestUnixRT_BarrierSeal(t *testing.T) {
 	if err := tr.BarrierSeal(ctx); err != nil {
 		t.Fatalf("BarrierSeal: %v", err)
 	}
+	if calls != 1 {
+		t.Errorf("service sealed %d times, want 1", calls)
+	}
 }
 
 // TestUnixRT_BarrierSeal_WithoutPINIsRefused: the same server refuses a seal
 // that carries no SO PIN.
 func TestUnixRT_BarrierSeal_WithoutPINIsRefused(t *testing.T) {
-	svc := &mockBarrierSvc{}
+	calls := 0
+	svc := &mockBarrierSvc{sealFn: func(context.Context) error {
+		calls++
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithBarrierService(svc),
 		unixserver.WithPINBackend(authtest.BarrierPINBackend(t, "unix-seal-so-pin")))
 	defer cleanup()
 
-	if err := tr.BarrierSeal(context.Background()); err == nil {
-		t.Fatal("BarrierSeal without the SO PIN succeeded")
+	err := tr.BarrierSeal(context.Background())
+	wantRequestError(t, err, "BarrierSeal", codes.Unauthenticated, "PIN")
+	if calls != 0 {
+		t.Errorf("service sealed %d times without the SO PIN", calls)
 	}
 }
 
@@ -200,7 +244,7 @@ func TestUnixRT_BarrierStatus(t *testing.T) {
 }
 
 // TestUnixRT_BarrierStatus_SealDisabled: a node built without a seal says so
-// through the unix transport (#2054).
+// through the unix transport.
 func TestUnixRT_BarrierStatus_SealDisabled(t *testing.T) {
 	svc := &mockBarrierSvc{statusFn: func(context.Context) (*service.BarrierStatusInfo, error) {
 		return &service.BarrierStatusInfo{SealDisabled: true}, nil
@@ -235,12 +279,19 @@ func TestUnixRT_BarrierInitializeShamir(t *testing.T) {
 }
 
 func TestUnixRT_BarrierDeleteRecoveryKeys(t *testing.T) {
-	svc := &mockBarrierSvc{}
+	calls := 0
+	svc := &mockBarrierSvc{recoveryDeleteFn: func(context.Context) error {
+		calls++
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithBarrierService(svc))
 	defer cleanup()
 
 	if err := tr.BarrierDeleteRecoveryKeys(context.Background()); err != nil {
 		t.Fatalf("BarrierDeleteRecoveryKeys: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("service deleted the recovery keys %d times, want 1", calls)
 	}
 }
 
@@ -266,9 +317,7 @@ func TestUnixRT_BarrierInitialize_ServiceError(t *testing.T) {
 	defer cleanup()
 
 	err := tr.BarrierInitialize(context.Background(), &transport.BarrierInitializeRequest{Secret: []byte("x")})
-	if err == nil {
-		t.Fatal("expected error from server")
-	}
+	wantRequestError(t, err, "BarrierInitialize", codes.Internal, "init failed")
 }
 
 // ---------------------------------------------------------------------------
@@ -406,21 +455,33 @@ var _ timeseries.TimeSeriesServicer = (*mockTimeSeriesSvc)(nil)
 // ---------------------------------------------------------------------------
 
 func TestUnixRT_TSWrite(t *testing.T) {
-	svc := &mockTimeSeriesSvc{}
+	var got timeseries.DataPoint
+	svc := &mockTimeSeriesSvc{writeFn: func(_ context.Context, metric string, value float64, ts time.Time, tags map[string]string) error {
+		got = timeseries.DataPoint{Metric: metric, Value: value, Timestamp: ts, Tags: tags}
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithTimeSeries(svc))
 	defer cleanup()
 
 	if err := tr.TSWrite(context.Background(), &transport.TSDataPoint{
 		Metric:      "cpu.usage",
 		Value:       0.75,
-		TimestampNs: time.Now().UnixNano(),
+		TimestampNs: 1_700_000_000_000_000_001,
+		Tags:        []transport.TSTag{{Key: "host", Value: "h1"}},
 	}); err != nil {
 		t.Fatalf("TSWrite: %v", err)
+	}
+	if got.Metric != "cpu.usage" || got.Value != 0.75 || got.Timestamp.UnixNano() != 1_700_000_000_000_000_001 || got.Tags["host"] != "h1" {
+		t.Errorf("service received %+v, not the caller's point", got)
 	}
 }
 
 func TestUnixRT_TSWriteBatch(t *testing.T) {
-	svc := &mockTimeSeriesSvc{}
+	var got []timeseries.DataPoint
+	svc := &mockTimeSeriesSvc{writeBatchFn: func(_ context.Context, points []timeseries.DataPoint) error {
+		got = points
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithTimeSeries(svc))
 	defer cleanup()
 
@@ -431,6 +492,14 @@ func TestUnixRT_TSWriteBatch(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("TSWriteBatch: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("service received %d points, want 2", len(got))
+	}
+	for i, want := range []float64{0.5, 0.6} {
+		if got[i].Metric != "cpu.usage" || got[i].Value != want || got[i].Timestamp.UnixNano() != now+int64(i) {
+			t.Errorf("service received point %d = %+v, not the caller's", i, got[i])
+		}
 	}
 }
 
@@ -448,7 +517,10 @@ func TestUnixRT_TSQuery(t *testing.T) {
 		t.Fatalf("TSQuery: %v", err)
 	}
 	if len(resp.Points) != 2 {
-		t.Errorf("got %d points, want 2", len(resp.Points))
+		t.Fatalf("got %d points, want 2", len(resp.Points))
+	}
+	if resp.Points[0].Metric != "cpu.usage" || resp.Points[0].Value != 1.5 || resp.Points[1].Value != 2.5 {
+		t.Errorf("got points %+v, want cpu.usage 1.5 and 2.5", resp.Points)
 	}
 }
 
@@ -468,12 +540,19 @@ func TestUnixRT_TSAggregate(t *testing.T) {
 		t.Fatalf("TSAggregate: %v", err)
 	}
 	if len(resp.Results) != 1 {
-		t.Errorf("got %d results, want 1", len(resp.Results))
+		t.Fatalf("got %d results, want 1", len(resp.Results))
+	}
+	if resp.Results[0].Value != 10 || resp.Results[0].Count != 5 {
+		t.Errorf("got result %+v, want value 10 over 5 points", resp.Results[0])
 	}
 }
 
 func TestUnixRT_TSWritePoint(t *testing.T) {
-	svc := &mockTimeSeriesSvc{}
+	var got *timeseries.DataPoint
+	svc := &mockTimeSeriesSvc{writePointFn: func(_ context.Context, point *timeseries.DataPoint) error {
+		got = point
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithTimeSeries(svc))
 	defer cleanup()
 
@@ -482,6 +561,9 @@ func TestUnixRT_TSWritePoint(t *testing.T) {
 		Value:  42,
 	}); err != nil {
 		t.Fatalf("TSWritePoint: %v", err)
+	}
+	if got == nil || got.Metric != "ram.used" || got.Value != 42 {
+		t.Errorf("service received %+v, want ram.used 42", got)
 	}
 }
 
@@ -500,6 +582,9 @@ func TestUnixRT_TSRichQuery(t *testing.T) {
 	}
 	if resp.Metric != "cpu.usage" {
 		t.Errorf("got Metric=%q, want cpu.usage", resp.Metric)
+	}
+	if len(resp.Points) != 1 || resp.Points[0].Value != 3.14 || resp.Points[0].TimestampNs != time.Unix(1_700_000_000, 0).UnixNano() {
+		t.Errorf("got points %+v, want 3.14 at the start of the range", resp.Points)
 	}
 }
 
@@ -558,13 +643,15 @@ func TestUnixRT_TSRichQuery_ServiceError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.TSRichQuery(context.Background(), &transport.TSRichQueryRequest{Metric: "cpu"})
-	if err == nil {
-		t.Fatal("expected error from server")
-	}
+	wantRequestError(t, err, "TSRichQuery", codes.Internal, "query failed")
 }
 
 func TestUnixRT_TSDeleteSeries(t *testing.T) {
-	svc := &mockTimeSeriesSvc{}
+	var got *timeseries.DeleteRequest
+	svc := &mockTimeSeriesSvc{deleteFn: func(_ context.Context, req *timeseries.DeleteRequest) error {
+		got = req
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithTimeSeries(svc))
 	defer cleanup()
 
@@ -572,6 +659,9 @@ func TestUnixRT_TSDeleteSeries(t *testing.T) {
 		Metric: "cpu.usage",
 	}); err != nil {
 		t.Fatalf("TSDeleteSeries: %v", err)
+	}
+	if got == nil || got.Metric != "cpu.usage" {
+		t.Errorf("service received %+v, want a delete of cpu.usage", got)
 	}
 }
 
@@ -592,7 +682,14 @@ func TestUnixRT_TSGetRetention(t *testing.T) {
 }
 
 func TestUnixRT_TSSetRetention(t *testing.T) {
-	svc := &mockTimeSeriesSvc{}
+	var (
+		gotMetric string
+		gotPolicy *timeseries.RetentionPolicy
+	)
+	svc := &mockTimeSeriesSvc{setRetFn: func(metric string, policy *timeseries.RetentionPolicy) error {
+		gotMetric, gotPolicy = metric, policy
+		return nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithTimeSeries(svc))
 	defer cleanup()
 
@@ -606,10 +703,20 @@ func TestUnixRT_TSSetRetention(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TSSetRetention: %v", err)
 	}
+	if gotMetric != "cpu.usage" || gotPolicy == nil || gotPolicy.Duration != 24*time.Hour || gotPolicy.Aggregation != timeseries.AggAvg {
+		t.Errorf("service received %q %+v, not the caller's policy", gotMetric, gotPolicy)
+	}
 }
 
 func TestUnixRT_TSListMetrics(t *testing.T) {
-	svc := &mockTimeSeriesSvc{}
+	var (
+		gotPrefix string
+		gotLimit  int
+	)
+	svc := &mockTimeSeriesSvc{listMetricsFn: func(prefix string, limit int) ([]string, error) {
+		gotPrefix, gotLimit = prefix, limit
+		return []string{"cpu.idle", "cpu.usage"}, nil
+	}}
 	tr, cleanup := startAuthServer(t, unixserver.WithTimeSeries(svc))
 	defer cleanup()
 
@@ -620,8 +727,11 @@ func TestUnixRT_TSListMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TSListMetrics: %v", err)
 	}
-	if len(resp.Metrics) != 2 {
-		t.Errorf("got %d, want 2", len(resp.Metrics))
+	if !slices.Equal(resp.Metrics, []string{"cpu.idle", "cpu.usage"}) {
+		t.Errorf("got %q, want cpu.idle and cpu.usage", resp.Metrics)
+	}
+	if gotPrefix != "cpu" || gotLimit != 10 {
+		t.Errorf("service received prefix %q limit %d, want cpu and 10", gotPrefix, gotLimit)
 	}
 }
 
@@ -708,7 +818,7 @@ func TestUnixRT_Watch(t *testing.T) {
 		t.Fatal("expected event on channel")
 	}
 	if resp.WatchID != 1 || len(resp.Events) != 1 {
-		t.Errorf("got %+v", resp)
+		t.Fatalf("got %+v, want one event of watch 1", resp)
 	}
 	if resp.Events[0].Type != transport.EventPut {
 		t.Errorf("got Type=%v, want EventPut", resp.Events[0].Type)
@@ -838,8 +948,8 @@ func TestUnixRT_ChallengeFactor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChallengeFactor: %v", err)
 	}
-	if resp.ChallengeID != "ch-1" {
-		t.Errorf("got ChallengeID=%q, want ch-1", resp.ChallengeID)
+	if resp.ChallengeID != "ch-1" || resp.EnrollmentID != "enroll-1" || string(resp.Nonce) != "nonce-bytes" {
+		t.Errorf("got %+v, want challenge ch-1 of enroll-1 with its nonce", resp)
 	}
 }
 
@@ -860,9 +970,7 @@ func TestUnixRT_VerifyFactor(t *testing.T) {
 	tr, cleanup := startAuthServer(t, unixserver.WithAuthFactorService(svc))
 	defer cleanup()
 
-	// A successful verification is nil on the client too. This test used to
-	// discard the result because mapGRPCError turned a nil gRPC error into a
-	// RequestError, so every successful Unix VerifyFactor reported failure.
+	// A successful verification is nil on the client too.
 	if err := tr.VerifyFactor(context.Background(), &transport.VerifyFactorRequest{
 		FactorName:  "piv",
 		ChallengeID: "ch-1",
@@ -887,7 +995,10 @@ func TestUnixRT_ListFactors(t *testing.T) {
 		t.Fatalf("ListFactors: %v", err)
 	}
 	if len(resp.Enrollments) != 1 {
-		t.Errorf("got %d enrollments, want 1", len(resp.Enrollments))
+		t.Fatalf("got %d enrollments, want 1", len(resp.Enrollments))
+	}
+	if e := resp.Enrollments[0]; e.EnrollmentID != "enroll-1" || e.FactorName != "piv" {
+		t.Errorf("got enrollment %+v, want piv enroll-1", e)
 	}
 }
 
@@ -924,8 +1035,6 @@ func TestUnixRT_EnrollFactor_ServiceError(t *testing.T) {
 	tr, cleanup := startAuthServer(t, unixserver.WithAuthFactorService(svc))
 	defer cleanup()
 
-	_, err := tr.EnrollFactor(context.Background(), &transport.EnrollFactorRequest{FactorName: "piv"})
-	if err == nil {
-		t.Fatal("expected error from server")
-	}
+	_, err := tr.EnrollFactor(context.Background(), &transport.EnrollFactorRequest{FactorName: "piv", Subject: "user-1"})
+	wantRequestError(t, err, "EnrollFactor", codes.Internal, "enroll failed")
 }
