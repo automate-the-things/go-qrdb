@@ -217,7 +217,7 @@ func TestCompactRevisionFutureError_ReturnedPastCurrent(t *testing.T) {
 	}
 	batch := s.Storage().Batch()
 	defer func() { _ = batch.Close() }()
-	err := s.CompactPrefixInBatch(batch, nil, 9)
+	err := s.CompactPrefixInBatch(batch, nil, 9, true)
 	var future *CompactRevisionFutureError
 	if !errors.As(err, &future) || future.Requested != 9 || future.Current != 1 {
 		t.Fatalf("CompactPrefixInBatch(9) err = %v, want *CompactRevisionFutureError{Requested: 9, Current: 1}", err)

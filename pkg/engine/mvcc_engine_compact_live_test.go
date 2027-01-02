@@ -15,13 +15,115 @@ package engine
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
+
+// keepMetadata wraps compact, a compaction command, in the form whose kept
+// entries keep their metadata.
+func keepMetadata(compact []byte) []byte {
+	return append([]byte{protocol.OpMVCCCompactKeep}, compact...)
+}
+
+// keysUnder returns the stored keys that begin with the one-byte prefix p.
+func keysUnder(t *testing.T, stg storage.Storage, p byte) [][]byte {
+	t.Helper()
+	it := stg.NewIterator(&storage.IteratorOptions{LowerBound: []byte{p}, UpperBound: []byte{p + 1}})
+	defer func() { _ = it.Close() }()
+	var keys [][]byte
+	for ok := it.SeekToFirst(); ok; ok = it.Next() {
+		keys = append(keys, slices.Clone(it.Key()))
+	}
+	if err := it.Error(); err != nil {
+		t.Fatalf("scan 0x%02x: %v", p, err)
+	}
+	return keys
+}
+
+// TestMVCCEngine_CompactionFormDecidesTheKeptRecords: what a compaction
+// writes is the command's to say. The bare commands delete the change record
+// of every change at or below the floor, the entry live at it included, as
+// every release that knows them does; the wrapped ones leave that entry its
+// record. Both keep the same data entries.
+//
+//	rev 1 k=v1   rev 2 k=v2   rev 3 x=x3   rev 4 k=v4   compacted to 3
+func TestMVCCEngine_CompactionFormDecidesTheKeptRecords(t *testing.T) {
+	prefix, node := mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 3)), mustEncode(protocol.EncodeMVCCCompactNode(3))
+	for name, tc := range map[string]struct {
+		prefix  string
+		compact []byte
+		records []uint64
+	}{
+		"prefix":                {"acme/app/", prefix, []uint64{4}},
+		"node":                  {"node-", node, []uint64{4}},
+		"prefix, keep metadata": {"acme/app/", keepMetadata(prefix), []uint64{2, 3, 4}},
+		"node, keep metadata":   {"node-", keepMetadata(node), []uint64{2, 3, 4}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng, stg := newMVCCEngine(t)
+			defer func() { _ = stg.Close() }()
+			defer func() { _ = eng.Close(context.Background()) }()
+
+			k, x := []byte(tc.prefix+"k"), []byte(tc.prefix+"x")
+			entries := []sm.Entry{
+				mvccPutEntry(1, k, []byte("v1"), 0),
+				mvccPutEntry(2, k, []byte("v2"), 0),
+				mvccPutEntry(3, x, []byte("x3"), 0),
+				mvccPutEntry(4, k, []byte("v4"), 0),
+				{Index: 5, Cmd: tc.compact},
+			}
+			results := make([]sm.Result, len(entries))
+			if err := eng.Update(context.Background(), entries, results); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if r := results[4]; r.Value != 1 || len(r.Data) != 0 {
+				t.Fatalf("compaction result = %+v", r)
+			}
+
+			var records []uint64
+			for _, key := range keysUnder(t, stg, 0x05) {
+				records = append(records, binary.BigEndian.Uint64(key[1:9]))
+			}
+			if !slices.Equal(records, tc.records) {
+				t.Errorf("change records at revisions %v, want %v", records, tc.records)
+			}
+			if data := keysUnder(t, stg, 0x01); len(data) != 3 {
+				t.Errorf("data entries = %q, want k at 2 and 4 and x at 3", data)
+			}
+		})
+	}
+}
+
+// TestMVCCEngine_CompactKeep_RefusesAnotherCommand: only a compaction is
+// wrapped; anything else is a malformed command.
+func TestMVCCEngine_CompactKeep_RefusesAnotherCommand(t *testing.T) {
+	for name, inner := range map[string][]byte{
+		"nothing":   nil,
+		"a put":     mustEncode(protocol.EncodeMVCCPut([]byte("k"), []byte("v"), 0)),
+		"itself":    keepMetadata(mustEncode(protocol.EncodeMVCCCompactNode(1))),
+		"truncated": {protocol.OpMVCCCompactNode, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng, stg := newMVCCEngine(t)
+			defer func() { _ = stg.Close() }()
+			defer func() { _ = eng.Close(context.Background()) }()
+
+			err := eng.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: keepMetadata(inner)}}, make([]sm.Result, 1))
+			var invalid *protocol.InvalidCommandError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("Update = %v (%T), want *protocol.InvalidCommandError", err, err)
+			}
+		})
+	}
+}
 
 // TestMVCCEngine_CompactionKeepsTheValueLiveAtTheFloor: through the apply
 // path -- the writes and the compaction in ONE apply batch, so the scan reads
@@ -32,14 +134,16 @@ import (
 //
 // Compacted to 5, a read at 6 -- above the floor, below k's newest write --
 // answers k=v2, gone=g6, x=x5, exactly as before. gone's tombstone, live at 5
-// with g6 newer, goes with g3. Both compaction opcodes.
+// with g6 newer, goes with g3. Both compactions, in both forms.
 func TestMVCCEngine_CompactionKeepsTheValueLiveAtTheFloor(t *testing.T) {
 	for name, tc := range map[string]struct {
 		prefix  string
 		compact []byte
 	}{
-		"prefix": {"acme/app/", mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 5))},
-		"node":   {"node-", mustEncode(protocol.EncodeMVCCCompactNode(5))},
+		"prefix":                {"acme/app/", mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 5))},
+		"node":                  {"node-", mustEncode(protocol.EncodeMVCCCompactNode(5))},
+		"prefix, keep metadata": {"acme/app/", keepMetadata(mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 5)))},
+		"node, keep metadata":   {"node-", keepMetadata(mustEncode(protocol.EncodeMVCCCompactNode(5)))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			eng, stg := newMVCCEngine(t)

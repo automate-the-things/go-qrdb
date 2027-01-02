@@ -1181,7 +1181,7 @@ func TestMVCCKVService_CompactPrefix_Success(t *testing.T) {
 		t.Fatalf("expected nil error, got %v", err)
 	}
 
-	expected := mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 100))
+	expected := keepMetadata(mustEncode(protocol.EncodeMVCCCompactPrefix([]byte("acme/app/"), 100)))
 	if !bytes.Equal(capturedCmd, expected) {
 		t.Fatalf("command mismatch: expected %v, got %v", expected, capturedCmd)
 	}
