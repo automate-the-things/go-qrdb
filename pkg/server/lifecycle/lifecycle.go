@@ -914,6 +914,10 @@ type Node struct {
 	// exported: see TenantScopedCredentialRetrieve.
 	credentialCore *credentials.CredentialService
 
+	// followHolds makes Holds follow the hold records as this node applies
+	// them (holds.NewService); startHoldsWatch calls it.
+	followHolds followHolds
+
 	// work is what the node runs on its own behalf; Stop cancels it and
 	// waits for it before any closer runs.
 	work nodeWork
@@ -1115,7 +1119,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	}
 	n.Lock = lockSvc
 
-	if n.Holds, err = newHolds(n, infra); err != nil {
+	if n.Holds, n.followHolds, err = newHolds(n, infra); err != nil {
 		return nil, err
 	}
 

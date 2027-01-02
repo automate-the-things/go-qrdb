@@ -68,44 +68,47 @@ type Service struct {
 // NewService returns the service over registry, store and local, this member's
 // own copy of what store writes. It records to logger under policy: with
 // audit.FailClosed, a call whose record cannot be written is refused and
-// changes nothing, and so is every call when logger is nil. Follow starts its
-// cache and its events.
-func NewService(registry *Registry, store *Store, local LocalReader, logger audit.AuditLogger, policy audit.FailurePolicy) (*Service, error) {
+// changes nothing, and so is every call when logger is nil.
+//
+// follow starts the service's cache and its events. It makes the service
+// follow the holds as this member applies them, until ctx ends: its answers
+// are cached (View.Follow) and its listeners get their events. done closes
+// once ctx has ended and both have stopped. Call it once. w and onRecovered
+// are those of View.Follow. It is not a method of the service, which an
+// embedder is handed: the node calls it, not the embedder.
+//
+// An error of follow says that the answers are not cached: each is then read
+// from the local store. The events do not depend on that. A watch for them
+// that does not open is tried again until it does, and then raises what
+// changed since follow was called.
+func NewService(registry *Registry, store *Store, local LocalReader, logger audit.AuditLogger, policy audit.FailurePolicy) (
+	s *Service, follow func(ctx context.Context, w WatchPrefixer, onRecovered func(func()) (stop func())) (done <-chan struct{}, err error), err error,
+) {
 	if registry == nil {
-		return nil, &RegistryRequiredError{}
+		return nil, nil, &RegistryRequiredError{}
 	}
 	if store == nil {
-		return nil, &StoreRequiredError{}
+		return nil, nil, &StoreRequiredError{}
 	}
 	view, err := NewView(local)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The feed lists this member's own copy too: it raises what this member
 	// applies, and must start on one that is cut off from the leader.
 	feed, err := newFeed(local.ListStale, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The view and the feed each have a watch. A listener that asks about the
 	// target of its event must not get the answer from before the change.
 	feed.changed = view.drop
-	return &Service{registry: registry, store: store, view: view, feed: feed, audit: logger, policy: policy}, nil
+	s = &Service{registry: registry, store: store, view: view, feed: feed, audit: logger, policy: policy}
+	return s, s.follow, nil
 }
 
-// Follow makes s follow the holds as this member applies them, until ctx ends:
-// its answers are cached (View.Follow) and its listeners get their events.
-// done closes once ctx has ended and both have stopped, and the listeners have
-// ended. Call it once. w and onRecovered are those of View.Follow.
-//
-// An error says that the answers are not cached: each is then read from the
-// local store. The events do not depend on that. A watch for them that does
-// not open is tried again until it does, and then raises what changed since
-// Follow was called.
-//
-// It is not a method of Service, which an embedder is handed: the node calls
-// it, not the embedder.
-func Follow(ctx context.Context, s *Service, w WatchPrefixer, onRecovered func(func()) (stop func())) (done <-chan struct{}, err error) {
+// follow is the function NewService returns beside s.
+func (s *Service) follow(ctx context.Context, w WatchPrefixer, onRecovered func(func()) (stop func())) (done <-chan struct{}, err error) {
 	viewDone, err := s.view.Follow(ctx, w, onRecovered)
 
 	s.feed.watches = w

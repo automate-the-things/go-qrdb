@@ -77,8 +77,9 @@ type PrefixWatcher interface {
 // The feed reads the watch hub on its own goroutine and the hub never waits
 // for a watcher, so nothing here holds up the apply path. When its watch ends
 // (it fell behind), and when a snapshot replaced the store, which not every
-// store ends its watches for, the feed opens another from the revision after the last one it was handed, and the store's history
-// supplies what lies between. Where that history was compacted, the feed
+// store ends its watches for, the feed opens another from the revision after
+// the last one it was handed, and the store's history supplies what lies
+// between. Where that history was compacted, the feed
 // raises the difference between the holds it last knew and those that stand:
 // a hold both placed and lifted inside the gap is then not reported. It does
 // the same over a store that keeps no history.

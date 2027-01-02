@@ -20,33 +20,36 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 )
 
+// followHolds is what holds.NewService returns beside the service.
+type followHolds = func(ctx context.Context, w holds.WatchPrefixer, onRecovered func(func()) (stop func())) (done <-chan struct{}, err error)
+
 // newHolds returns the node's hold service: over the node's system store, with
 // the audit trail and the failure posture of the node, and with the registry
 // the embedder gave or an empty one.
-func newHolds(n *Node, infra Infra) (*holds.Service, error) {
+func newHolds(n *Node, infra Infra) (*holds.Service, followHolds, error) {
 	registry := infra.HoldRegistry
 	if registry == nil {
 		registry = holds.NewRegistry()
 	}
 	records, err := holds.NewStore(newKVStoreAdapter(n.KV, n.Index))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return holds.NewService(registry, records, n.KV, infra.AuditLogger, infra.AuditFailurePolicy)
 }
 
 // startHoldsWatch makes the node's hold service follow the hold records as
-// they are applied here (holds.Follow), until ctx is canceled or n stops. Both
+// they are applied here (holds.NewService), until ctx is canceled or n stops. Both
 // followers are n's own work, so Stop ends them and waits for them before it
 // closes the storage they read. A node without a hold service or a watch
 // service starts nothing.
 func startHoldsWatch(ctx context.Context, n *Node) error {
-	if n == nil || n.Holds == nil || n.Watch == nil {
+	if n == nil || n.followHolds == nil || n.Watch == nil {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	stopWithNode := context.AfterFunc(n.work.context(), cancel)
-	done, err := holds.Follow(ctx, n.Holds, n.Watch, store.OnSnapshotRecovered)
+	done, err := n.followHolds(ctx, n.Watch, store.OnSnapshotRecovered)
 	wait := func(context.Context) {
 		defer cancel()
 		defer stopWithNode()

@@ -40,22 +40,28 @@ var (
 	errNoList  = errors.New("no list yet")
 )
 
+// followed is a hold service and the function that makes it follow a member.
+type followed struct {
+	*holds.Service
+	follow func(context.Context, holds.WatchPrefixer, func(func()) func()) (<-chan struct{}, error)
+}
+
 // serviceOver returns a member's hold service, with the kind "tenant" and the
 // sources "billing" and "abuse", which anyone may act as.
-func serviceOver(t *testing.T, m *member) *holds.Service {
+func serviceOver(t *testing.T, m *member) *followed {
 	t.Helper()
 	return serviceReading(t, m, asItIs)
 }
 
 // serviceReading is serviceOver with the member's own copy as wrap returns it.
-func serviceReading(t *testing.T, m *member, wrap func(holds.LocalReader) holds.LocalReader) *holds.Service {
+func serviceReading(t *testing.T, m *member, wrap func(holds.LocalReader) holds.LocalReader) *followed {
 	t.Helper()
 	return serviceOn(t, m.eng, storeOver(t, m.eng), wrap)
 }
 
 // serviceOn is serviceReading for a member whose log applies to sm and whose
 // hold store is records.
-func serviceOn(t *testing.T, sm backend.SMAdapter, records *holds.Store, wrap func(holds.LocalReader) holds.LocalReader) *holds.Service {
+func serviceOn(t *testing.T, sm backend.SMAdapter, records *holds.Store, wrap func(holds.LocalReader) holds.LocalReader) *followed {
 	t.Helper()
 	host := backend.NewLocalBackend(sm)
 	t.Cleanup(func() { _ = host.Close() })
@@ -68,14 +74,14 @@ func serviceOn(t *testing.T, sm backend.SMAdapter, records *holds.Store, wrap fu
 	); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	s, err := holds.NewService(reg, records, wrap(service.NewKVService(host, 1)), audit.NewRingBuffer(16), audit.FailClosed)
+	s, follow, err := holds.NewService(reg, records, wrap(service.NewKVService(host, 1)), audit.NewRingBuffer(16), audit.FailClosed)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 	if s.Registry() != reg {
 		t.Fatal("Registry is not the registry the service was given")
 	}
-	return s
+	return &followed{Service: s, follow: follow}
 }
 
 func asItIs(local holds.LocalReader) holds.LocalReader { return local }
@@ -84,7 +90,7 @@ func asItIs(local holds.LocalReader) holds.LocalReader { return local }
 func noRecovery(func()) func() { return func() {} }
 
 // change places or lifts a hold as ada and checks that it changed something.
-func change(t *testing.T, s *holds.Service, c holds.Change, id holds.ID, reason holds.Reason) {
+func change(t *testing.T, s *followed, c holds.Change, id holds.ID, reason holds.Reason) {
 	t.Helper()
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "ada", TenantID: "ops"})
 	var changed bool
@@ -99,7 +105,7 @@ func change(t *testing.T, s *holds.Service, c holds.Change, id holds.ID, reason 
 	}
 }
 
-func requireHeldBy(t *testing.T, s *holds.Service, target string, want ...string) {
+func requireHeldBy(t *testing.T, s *followed, target string, want ...string) {
 	t.Helper()
 	held, sources, err := s.IsHeld(context.Background(), "tenant", target)
 	if err != nil || held != (len(want) > 0) || !slices.Equal(sources, want) {
@@ -129,7 +135,7 @@ func TestFollow_ServiceAnswersAndRaises(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	done, err := holds.Follow(ctx, s, m.hub, noRecovery)
+	done, err := s.follow(ctx, m.hub, noRecovery)
 	if err != nil {
 		t.Fatalf("Follow: %v", err)
 	}
@@ -171,7 +177,7 @@ func TestFollow_WatchThatDoesNotOpenAtFirst(t *testing.T) {
 	l := s.Listen()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	done, err := holds.Follow(ctx, s, watches, noRecovery)
+	done, err := s.follow(ctx, watches, noRecovery)
 	if !errors.Is(err, errNoWatch) {
 		t.Fatalf("Follow = %v, want %v", err, errNoWatch)
 	}
@@ -200,7 +206,7 @@ type durable interface {
 }
 
 // durableMember opens sm and returns its hold service and its hub.
-func durableMember(t *testing.T, sm durable) (*holds.Service, *watch.Hub) {
+func durableMember(t *testing.T, sm durable) (*followed, *watch.Hub) {
 	t.Helper()
 	hub := watch.NewHub()
 	t.Cleanup(hub.Close)
@@ -242,7 +248,7 @@ func TestFollow_SnapshotRecovery(t *testing.T) {
 			s, hub := durableMember(t, behind)
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			done, err := holds.Follow(ctx, s, hub, store.OnSnapshotRecovered)
+			done, err := s.follow(ctx, hub, store.OnSnapshotRecovered)
 			if err != nil {
 				t.Fatalf("Follow: %v", err)
 			}
@@ -300,7 +306,7 @@ func TestFollow_StandingHoldsNotListedAtFirst(t *testing.T) {
 	l := s.Listen()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	done, err := holds.Follow(ctx, s, watches, noRecovery)
+	done, err := s.follow(ctx, watches, noRecovery)
 	if err != nil {
 		t.Fatalf("Follow: %v", err)
 	}
@@ -352,7 +358,7 @@ func TestFollow_AnswerChangesBeforeTheEvent(t *testing.T) {
 	s := serviceOver(t, m)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	done, err := holds.Follow(ctx, s, &lateAnswers{PrefixWatcher: m.hub}, noRecovery)
+	done, err := s.follow(ctx, &lateAnswers{PrefixWatcher: m.hub}, noRecovery)
 	if err != nil {
 		t.Fatalf("Follow: %v", err)
 	}
