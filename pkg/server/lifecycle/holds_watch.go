@@ -39,26 +39,26 @@ func newHolds(n *Node, infra Infra) (*holds.Service, followHolds, error) {
 }
 
 // startHoldsWatch makes the node's hold service follow the hold records as
-// they are applied here (holds.NewService), until ctx is canceled or n stops. Both
-// followers are n's own work, so Stop ends them and waits for them before it
-// closes the storage they read. A node without a hold service or a watch
-// service starts nothing.
+// they are applied here (holds.NewService), until ctx is canceled or n stops.
+// Both followers are n's own work from before either opens its watch, so Stop
+// ends them, also while they start, and waits for them before it closes the
+// storage they read. A node without a hold service or a watch service starts
+// nothing, and neither does one that has stopped.
 func startHoldsWatch(ctx context.Context, n *Node) error {
 	if n == nil || n.followHolds == nil || n.Watch == nil {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	stopWithNode := context.AfterFunc(n.work.context(), cancel)
-	done, err := n.followHolds(ctx, n.Watch, store.OnSnapshotRecovered)
-	wait := func(context.Context) {
+	started := make(chan error, 1)
+	follow := func(work context.Context) {
+		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		defer stopWithNode()
+		defer context.AfterFunc(work, cancel)()
+		done, err := n.followHolds(ctx, n.Watch, store.OnSnapshotRecovered)
+		started <- err
 		<-done
 	}
-	if !n.work.start(wait) {
-		// The node has stopped: its context has ended the followers.
-		cancel()
-		wait(ctx)
+	if !n.work.start(follow) {
+		return nil
 	}
-	return err
+	return <-started
 }
