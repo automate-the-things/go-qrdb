@@ -1,6 +1,6 @@
 # Replica Forwarding — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No CLI verbs. Forwarding is server behaviour: every `qrdb` verb that addresses
@@ -48,5 +48,5 @@ replica set, so the client can reconnect there:
 
 ```bash
 qrdb --server https://db3.example.com:63002 --database orders watch --prefix orders/
-# Error: placement: node ... is not a replica of acme/orders ...; its replicas are on ...
+# transport: request Watch failed (status 503): placement: node ... is not a replica of acme/orders ...; its replicas are on ...
 ```

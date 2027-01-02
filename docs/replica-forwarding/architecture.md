@@ -1,6 +1,6 @@
 # Replica Forwarding — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -291,7 +291,7 @@ HTTP/3 connection to this node, so it is served where it lands.
 - It does not forward streams.
 - It does not forward requests for the shared system shard through the
   per-database path above. A follower's leader-only refusal is relayed
-  instead to the leader the refusal names, on every transport -- one hop, except
+  instead to the leader the refusal names, on every network transport -- one hop, except
   that REST lets a leader that has moved forward again, three hops at most:
   `*service.NotLeaderError` (a membership change -- `admin member add`,
   `add-observer`, `promote`, `remove` -- or a system-shard write) and
@@ -302,7 +302,7 @@ HTTP/3 connection to this node, so it is served where it lands.
   - REST: `tryForwardWrite`/`forwardToLeader`, called by the handlers that can
     meet the refusal: KV and guarded writes, membership changes and leadership
     transfer, barrier encryption, ceremony initialize, database scale, a
-    lease's remaining TTL, rebalance and value-log maintenance. It is
+    lease's remaining TTL, rebalance and the verifiable-log calls. It is
     independent of `replica_forwarding.*`: its HTTP client has its own 25 s
     timeout, and a leader that cannot be reached answers 502, not the
     follower's refusal. A node never forwards to itself. REST resolves the
@@ -319,8 +319,10 @@ HTTP/3 connection to this node, so it is served where it lands.
     `quic.FrameForwarder.ForwardToLeader`.
   - MCP: the tool middleware recognizes both errors; the send is `mcp`'s
     `replicaForwarder.forwardToLeader`.
-  - Embedded: through its QUIC client transport, as for a per-database
-    refusal.
+  - Embedded: a lease's remaining TTL, barrier encryption and ceremony
+    initialize only, through its QUIC client transport, as for a per-database
+    refusal. A membership change, a leadership transfer, a rebalance or a
+    database scale returns the refusal to the embedding application.
 
   gRPC, QUIC and MCP resolve the leader's address to its member record with
   `MemberByAddress` on the shared `replicaforward.Locator`, as the
