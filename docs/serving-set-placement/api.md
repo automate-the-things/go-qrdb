@@ -1,6 +1,6 @@
 # Serving-Set Placement — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A stored policy moves nothing yet: see
@@ -18,9 +18,9 @@ Tasks are in [user.md](user.md). The CLI is in
 
 The permission is checked on the tenant the call names.
 
-On a clustered node, set is refused as `Unavailable` until the cluster feature
-`serving-set-placement` is active. This release does not activate it. Get is not
-gated.
+Set is refused as `Unavailable` until the cluster feature
+`serving-set-placement` is active. This release does not support it, so every
+node refuses set, a standalone one included. Get is not gated.
 
 ### Request and answer
 
@@ -80,7 +80,7 @@ under platform custody, to the cluster CA.
 |---|---|---|---|---|
 | `PlacementPolicyRefusedError` | `PermissionDenied` | 403 | `PLACEMENT_POLICY_REFUSED` | malformed, or not signed by the tenant's signer; `Reason` says which |
 | `PlacementPolicyEpochConflictError` | `Aborted` | 409 | `PLACEMENT_POLICY_EPOCH_CONFLICT` | the epoch is not the next one; `Current` is the epoch in force, 0 for none |
-| `PlacementPolicyTooFewNodesError` | `InvalidArgument` | 400 | `PLACEMENT_POLICY_TOO_FEW_NODES` | `nodes` admits fewer cluster nodes than a group needs |
+| `PlacementPolicyTooFewNodesError` | `InvalidArgument` | 400 | `PLACEMENT_POLICY_TOO_FEW_NODES` | the policy admits fewer cluster nodes than a group needs |
 | `PlacementPolicyTenantMismatchError` | `InvalidArgument` | 400 | `PLACEMENT_POLICY_TENANT_MISMATCH` | the policy names another tenant |
 
 Match them with `errors.As`; each transport rebuilds the same type. An inactive
