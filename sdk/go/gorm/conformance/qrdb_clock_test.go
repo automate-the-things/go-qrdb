@@ -72,29 +72,73 @@ func calledFromOneSecondTest() bool {
 	}
 }
 
-// TestSelectWithUpdateOnASlowServer runs TestSelectWithUpdate as a server
-// makes it run that takes longer than a second for every statement: the wall
-// clock its connection reads moves on by that much each time it is read.
-func TestSelectWithUpdateOnASlowServer(t *testing.T) {
+// slowServer is a connection whose wall clock moves on by more than a second
+// each time it is read, as if every statement took that long.
+type slowServer struct{ db *gorm.DB }
+
+// clockRecord is a row that gorm stamps when it is written.
+type clockRecord struct {
+	ID        uint
+	Name      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// stamps returns the times gorm gives a row when it is created and when it is
+// updated after that. It builds the statements without running them, so it
+// needs no table.
+func stamps(db *gorm.DB) (created, updated time.Time, err error) {
+	dry := db.Session(&gorm.Session{DryRun: true})
+	record := clockRecord{ID: 1, Name: "created"}
+	if err := dry.Create(&record).Error; err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	created = record.UpdatedAt
+	if err := dry.Model(&record).Update("name", "updated").Error; err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	return created, record.UpdatedAt, nil
+}
+
+// TestSelectWithUpdate has the name of the upstream test, which is how
+// oneSecondClock recognises its caller. The upstream test itself is not
+// referred to here: this file also compiles without the fetched suite.
+func (s slowServer) TestSelectWithUpdate(t *testing.T) {
+	created, updated, err := stamps(s.db)
+	if err != nil {
+		t.Fatalf("stamps: %v", err)
+	}
+	if !created.Truncate(time.Second).Equal(updated.Truncate(time.Second)) {
+		t.Errorf("both statements must be stamped within one second, got %v and %v", created, updated)
+	}
+	if !updated.After(created) {
+		t.Errorf("the second statement must have a later time, got %v and %v", created, updated)
+	}
+}
+
+// TestOneSecondClockOnASlowServer checks the clock OpenTestConnection gives a
+// connection: the statements of TestSelectWithUpdate are stamped within one
+// second however long they take, and any other test reads the wall clock.
+func TestOneSecondClockOnASlowServer(t *testing.T) {
 	var reads atomic.Int64
 	began := time.Now()
-	slow, err := OpenTestConnection(&gorm.Config{NowFunc: func() time.Time {
+	db, err := OpenTestConnection(&gorm.Config{NowFunc: func() time.Time {
 		return began.Add(time.Duration(reads.Add(1)) * 1100 * time.Millisecond)
 	}})
 	if err != nil {
 		t.Fatalf("OpenTestConnection: %v", err)
 	}
-	if sqlDB, err := slow.DB(); err == nil {
+	if sqlDB, err := db.DB(); err == nil {
 		defer func() { _ = sqlDB.Close() }()
 	}
 
-	first, second := slow.NowFunc(), slow.NowFunc()
-	if second.Sub(first) < time.Second {
-		t.Errorf("any other test must read the wall clock, got %v and then %v", first, second)
+	created, updated, err := stamps(db)
+	if err != nil {
+		t.Fatalf("stamps: %v", err)
+	}
+	if updated.Sub(created) < time.Second {
+		t.Errorf("any other test must read the wall clock, got %v and then %v", created, updated)
 	}
 
-	shared := DB
-	DB = slow
-	defer func() { DB = shared }()
-	t.Run("TestSelectWithUpdate", TestSelectWithUpdate)
+	t.Run("TestSelectWithUpdate", slowServer{db: db}.TestSelectWithUpdate)
 }
