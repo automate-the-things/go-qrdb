@@ -94,6 +94,22 @@ snapshots. A standalone server is composed without the backup service. See
 [api.md](api.md#raft-mode-only) for the answer on each transport and
 [../run-modes/](../run-modes/architecture.md) for the modes.
 
+`pkg/service` also holds the capture of a standalone node
+(`StandaloneUnitProvider`), which no backup verb calls yet. It takes the node's
+units and its audit trail at one point, inside one write fence. The trail part
+is **every rotated file the node still keeps, whole, then the active file up to
+its size at that point**, each framed with its name:
+
+- The chain spans the rotated files (see
+  [../audit/](../audit/architecture.md#the-chain-across-a-rotation)), so the
+  active file alone would verify only from the last rotation. Put back as
+  rotated files beside the active one, the trail verifies from its first
+  retained record.
+- The files are opened inside the fence and read after it. A rotation or a
+  prune in between changes nothing in the backup.
+- A trail file that cannot be opened or read refuses the backup, with an error
+  that names the file. No backup leaves part of the trail out silently.
+
 ## CA key material
 
 With the built-in `cakey.SoftwareProvider`, both CA keys are ordinary records in

@@ -83,7 +83,7 @@ func (b *dmlReturningBuilder) Build(ctx *sql.Context, n sql.Node, r sql.Row) (sq
 	if !ok || len(ins.Returning) == 0 {
 		return nil, nil
 	}
-	if !ins.Ignore && len(ins.OnDupExprs.AllExpressions()) == 0 {
+	if !ins.Ignore && ins.OnDup == nil {
 		// Plain INSERT ... RETURNING: upstream projects this correctly.
 		return nil, nil
 	}
