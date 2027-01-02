@@ -414,7 +414,13 @@ func (t *RelationalTable) indexedPartitionRows(ctx *sqle.Context, ip *indexedPar
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, row)
+		match, err := ip.matches(row)
+		if err != nil {
+			return nil, err
+		}
+		if match {
+			rows = append(rows, row)
+		}
 	}
 	return &indexedRowIter{rows: rows}, nil
 }
@@ -436,7 +442,9 @@ func (i *failedReadIter) Next(*sqle.Context) (sqle.Row, error) { return nil, i.e
 func (i *failedReadIter) Close(*sqle.Context) error { return nil }
 
 // lockedPartitionRows is indexedPartitionRows for a locking read: every
-// looked-up key is locked, then read at its latest committed version.
+// looked-up key is locked, then read at its latest committed version. A row
+// that stopped matching the lookup while its lock was awaited is not returned;
+// its lock is kept until the transaction ends.
 func (t *RelationalTable) lockedPartitionRows(ctx *sqle.Context, g *tableGeneration, ip *indexedPartition, req lockRequest) (sqle.RowIter, error) {
 	keys := make([]string, len(ip.keys))
 	for i, k := range ip.keys {
@@ -456,7 +464,13 @@ func (t *RelationalTable) lockedPartitionRows(ctx *sqle.Context, g *tableGenerat
 		if derr != nil {
 			return nil, derr
 		}
-		rows = append(rows, row)
+		match, merr := ip.matches(row)
+		if merr != nil {
+			return nil, merr
+		}
+		if match {
+			rows = append(rows, row)
+		}
 	}
 	return &indexedRowIter{rows: rows}, nil
 }
@@ -612,6 +626,10 @@ func (t *RelationalTable) PreciseMatch() bool { return true }
 // evaluating the same range bounds the planner computed, via each column's
 // own sql.Type.Compare (filteredScanRows), so the returned rows are always
 // exactly correct even though that path is not accelerated.
+//
+// A locking read (see readLock) finds its keys in the current data rather than
+// the transaction's snapshot; PartitionRows locks them and applies the
+// predicate again to each row as it is read under its lock.
 func (t *RelationalTable) LookupPartitions(ctx *sqle.Context, lookup sqle.IndexLookup) (sqle.PartitionIter, error) {
 	if lookup.IsEmpty() {
 		return t.Partitions(ctx)
@@ -623,12 +641,24 @@ func (t *RelationalTable) LookupPartitions(ctx *sqle.Context, lookup sqle.IndexL
 
 	ranges := lookup.Ranges.ToRanges()
 
-	ordinals, keys, exact, err := t.lookupKeys(ctx, qIdx, ranges)
+	req, err := t.readLock(ctx)
+	if err != nil {
+		return nil, lookupFailure(qIdx.id, err)
+	}
+	reads := t.transactionReads()
+	if req.mode != 0 {
+		reads = t.currentReads()
+	}
+	ordinals, keys, exact, err := t.lookupKeys(ctx, qIdx, ranges, reads)
 	if err != nil {
 		return nil, lookupFailure(qIdx.id, err)
 	}
 	if exact {
-		return sqle.PartitionsToPartitionIter(&indexedPartition{keys: keys}), nil
+		part := &indexedPartition{keys: keys}
+		if err := t.reconcileLockedRows(ctx, qIdx, ranges, req, part); err != nil {
+			return nil, lookupFailure(qIdx.id, err)
+		}
+		return sqle.PartitionsToPartitionIter(part), nil
 	}
 	if ordinals == nil {
 		// The lookup names an index this table cannot resolve, so there is
@@ -670,18 +700,167 @@ func lookupFailure(index string, err error) error {
 // returns the schema ordinals of the resolved index's columns (nil when the
 // index cannot be resolved at all), the derived primary keys, and whether
 // those keys answer ranges exactly. When exact is false the caller must fall
-// back to filteredScanRows over the returned ordinals.
-func (t *RelationalTable) lookupKeys(ctx *sqle.Context, qIdx *qrdbIndex, ranges []sqle.Range) (ordinals []int, keys [][]byte, exact bool, err error) {
+// back to filteredScanRows over the returned ordinals. reads says which state
+// of the store the keys are found in.
+func (t *RelationalTable) lookupKeys(ctx *sqle.Context, qIdx *qrdbIndex, ranges []sqle.Range, reads indexReads) (ordinals []int, keys [][]byte, exact bool, err error) {
 	if qIdx.id == primaryIndexName && t.hasPK {
-		keys, exact, err = t.primaryKeysFromRanges(ctx, ranges)
+		keys, exact, err = t.primaryKeysFromRanges(ctx, ranges, reads)
 		return t.pkSpec.ordinals(), keys, exact, err
 	}
 	spec, found := t.indexSpecByName(qIdx.id)
 	if !found {
 		return nil, nil, false, nil
 	}
-	keys, exact, err = t.secondaryIndexKeysFromRanges(ctx, spec, ranges)
+	keys, exact, err = t.secondaryIndexKeysFromRanges(ctx, spec, ranges, reads)
 	return spec.ordinals(), keys, exact, err
+}
+
+// indexReads is how an index lookup reads the store: one key, or every key
+// under a prefix.
+type indexReads struct {
+	get  func(ctx *sqle.Context, key string) ([]byte, error)
+	scan func(ctx *sqle.Context, prefix string) (map[string][]byte, error)
+}
+
+// transactionReads reads what the transaction sees: its snapshot, the rows it
+// locked and its own writes.
+func (t *RelationalTable) transactionReads() indexReads {
+	return indexReads{get: t.txGet, scan: t.txScan}
+}
+
+// currentReads reads what a locking read chooses from: the latest committed
+// data, the rows the transaction locked and its own writes.
+func (t *RelationalTable) currentReads() indexReads {
+	return indexReads{get: t.currentGet, scan: t.currentScan}
+}
+
+// indexMatch is the condition an exact secondary-index lookup answers: the
+// row's index entry begins with one of prefixes. It compares what the index
+// stores, so it accepts exactly the rows the index finds.
+type indexMatch struct {
+	spec     indexSpec
+	prefixes []string
+}
+
+// matches reports whether row satisfies the lookup.
+func (m *indexMatch) matches(row sqle.Row) (bool, error) {
+	encoded, ok, err := m.spec.encode(row)
+	if err != nil || !ok {
+		return false, err
+	}
+	for _, p := range m.prefixes {
+		if strings.HasPrefix(encoded, p) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// indexMatchOf returns the condition ranges put on spec's entries. Every range
+// must be one pointPrefix accepts.
+func indexMatchOf(ctx *sqle.Context, spec indexSpec, ranges []sqle.Range) (*indexMatch, error) {
+	m := &indexMatch{spec: spec, prefixes: make([]string, 0, len(ranges))}
+	for _, r := range ranges {
+		encoded, _, ok, err := spec.pointPrefix(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			m.prefixes = append(m.prefixes, encoded)
+		}
+	}
+	return m, nil
+}
+
+// reconcileLockedRows completes part, the answer of an exact lookup on qIdx,
+// for the rows whose state is the one read under their lock rather than the
+// one the index entries were read at.
+//
+// It sets the condition part's rows must still satisfy when they are read: a
+// row may change between its index entry and its lock, and a row the
+// transaction locked earlier may no longer hold the value its entry names. It
+// also adds the rows the transaction holds locked that satisfy the condition
+// without having been found, so that every read of the transaction sees a
+// locked row in the one state it was locked in. The primary key needs neither:
+// a row's key never changes, and a scan of row keys includes the locked rows.
+func (t *RelationalTable) reconcileLockedRows(ctx *sqle.Context, qIdx *qrdbIndex, ranges []sqle.Range, req lockRequest, part *indexedPartition) error {
+	if qIdx.id == primaryIndexName && t.hasPK {
+		return nil
+	}
+	_, ws := lockState(ctx)
+	holdsRows := ws != nil && !ws.implicit && len(ws.current) > 0
+	if req.mode == 0 && !holdsRows {
+		return nil
+	}
+	spec, found := t.indexSpecByName(qIdx.id)
+	if !found {
+		return nil
+	}
+	match, err := indexMatchOf(ctx, spec, ranges)
+	if err != nil {
+		return err
+	}
+	part.match = match
+	if !holdsRows {
+		return nil
+	}
+
+	g := t.gen()
+	seen := make(map[string]struct{}, len(part.keys))
+	for _, k := range part.keys {
+		seen[string(k)] = struct{}{}
+	}
+	var held []string
+	add := func(key string) {
+		if _, dup := seen[key]; !dup {
+			seen[key] = struct{}{}
+			held = append(held, key)
+		}
+	}
+	// A row that changed after the snapshot and was then locked.
+	for k, c := range ws.current {
+		if c.modRevision > ws.revision && strings.HasPrefix(k, g.dataPrefix) {
+			add(k[len(g.dataPrefix):])
+		}
+	}
+	// A row locked as the snapshot holds it, and changed since by a writer
+	// that takes no lock: the snapshot's index still names it. At
+	// IsolationWrittenReads such a change fails the commit, and a read of the
+	// snapshot's entry would be compared there as well.
+	if req.mode != 0 && ws.level != IsolationWrittenReads {
+		_, keys, _, kerr := t.lookupKeys(ctx, qIdx, ranges, t.transactionReads())
+		if kerr != nil {
+			return kerr
+		}
+		for _, k := range keys {
+			if _, locked := ws.currentState(g.dataPrefix + string(k)); locked {
+				add(string(k))
+			}
+		}
+	}
+
+	sort.Strings(held)
+	for _, k := range held {
+		raw, ok, lerr := ws.Lookup(ctx, g.dataPrefix+k)
+		if lerr != nil {
+			return lerr
+		}
+		if !ok {
+			continue
+		}
+		row, derr := t.decodeRow(k, raw)
+		if derr != nil {
+			return derr
+		}
+		ok, merr := match.matches(row)
+		if merr != nil {
+			return merr
+		}
+		if ok {
+			part.keys = append(part.keys, []byte(k))
+		}
+	}
+	return nil
 }
 
 // primaryKeysFromRanges returns the storage keys of every row matching one
@@ -697,7 +876,7 @@ func (t *RelationalTable) lookupKeys(ctx *sqle.Context, qIdx *qrdbIndex, ranges 
 // order-preserving. Anything else -- a genuine range bound, or a bound
 // column sitting after an unbound one -- reports exact false so the caller
 // falls back to filteredScanRows. See indexSpec.pointPrefix.
-func (t *RelationalTable) primaryKeysFromRanges(ctx *sqle.Context, ranges []sqle.Range) (keys [][]byte, exact bool, err error) {
+func (t *RelationalTable) primaryKeysFromRanges(ctx *sqle.Context, ranges []sqle.Range, reads indexReads) (keys [][]byte, exact bool, err error) {
 	g := t.gen()
 	seen := make(map[string]struct{}, len(ranges))
 	add := func(key string) {
@@ -721,7 +900,7 @@ func (t *RelationalTable) primaryKeysFromRanges(ctx *sqle.Context, ranges []sqle
 			continue
 		}
 
-		data, serr := t.txScan(ctx, g.dataPrefix+encoded)
+		data, serr := reads.scan(ctx, g.dataPrefix+encoded)
 		if serr != nil {
 			return nil, false, serr
 		}
@@ -764,7 +943,7 @@ func (t *RelationalTable) indexSpecByName(name string) (indexSpec, bool) {
 // columns (see indexSpec.pointPrefix for the exact conditions, including
 // why a nullable unbound column disqualifies the index); in that case keys
 // is always nil.
-func (t *RelationalTable) secondaryIndexKeysFromRanges(ctx *sqle.Context, spec indexSpec, ranges []sqle.Range) (keys [][]byte, exact bool, err error) {
+func (t *RelationalTable) secondaryIndexKeysFromRanges(ctx *sqle.Context, spec indexSpec, ranges []sqle.Range, reads indexReads) (keys [][]byte, exact bool, err error) {
 	seen := make(map[string]struct{}, len(ranges))
 	for _, r := range ranges {
 		encoded, bound, ok, perr := spec.pointPrefix(ctx, r)
@@ -775,7 +954,7 @@ func (t *RelationalTable) secondaryIndexKeysFromRanges(ctx *sqle.Context, spec i
 			return nil, false, nil
 		}
 
-		matched, merr := t.lookupIndexValue(ctx, spec, encoded, bound == len(spec.columns))
+		matched, merr := t.lookupIndexValue(ctx, spec, encoded, bound == len(spec.columns), reads)
 		if merr != nil {
 			return nil, false, merr
 		}
@@ -906,12 +1085,12 @@ func pointValue(ctx *sqle.Context, t sqle.Type, colExpr sqle.MySQLRangeColumnExp
 // map and so has no order of its own; returning its iteration order would
 // make the row order of every multi-row indexed lookup differ from one
 // execution of the same query to the next.
-func (t *RelationalTable) lookupIndexValue(ctx *sqle.Context, spec indexSpec, encodedVal string, wholeTuple bool) ([][]byte, error) {
+func (t *RelationalTable) lookupIndexValue(ctx *sqle.Context, spec indexSpec, encodedVal string, wholeTuple bool, reads indexReads) ([][]byte, error) {
 	g := t.gen()
 	prefix := service.TableIndexPrefix(t.def.Database, t.def.TableID, g.generation, spec.incarnation)
 
 	if spec.unique && wholeTuple {
-		raw, err := t.txGet(ctx, prefix+encodedVal)
+		raw, err := reads.get(ctx, prefix+encodedVal)
 		if err != nil {
 			if isNotFound(err) {
 				return nil, nil
@@ -921,7 +1100,7 @@ func (t *RelationalTable) lookupIndexValue(ctx *sqle.Context, spec indexSpec, en
 		return [][]byte{append([]byte(nil), raw...)}, nil
 	}
 
-	entries, err := t.txScan(ctx, prefix+encodedVal)
+	entries, err := reads.scan(ctx, prefix+encodedVal)
 	if err != nil {
 		return nil, err
 	}
@@ -996,14 +1175,47 @@ func (t *RelationalTable) filteredScanRows(ctx *sqle.Context, ordinals []int, ra
 	return rows, err
 }
 
-// currentScan returns the rows under prefix a locking read chooses from: the
-// latest committed version of each, with the rows the transaction already
+// currentGet returns the value of key a locking read chooses from: the
+// transaction's own buffered write, the state the transaction locked key in,
+// or else its latest committed version. It takes no lock. At
+// IsolationWrittenReads the version returned is compared at commit, like any
+// other point read.
+func (t *RelationalTable) currentGet(ctx *sqle.Context, key string) ([]byte, error) {
+	active, err := t.activeWriteSet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if active == nil || active.implicit {
+		return t.txGet(ctx, key) // no snapshot: it reads the latest version
+	}
+	_, written := active.entries[key]
+	if _, locked := active.currentState(key); written || locked {
+		return t.txGet(ctx, key)
+	}
+	c, err := t.latestState(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if err := active.recordRead(key, c.compare(key)); err != nil {
+		return nil, err
+	}
+	if err := t.confirmGenerationPin(ctx); err != nil {
+		return nil, err
+	}
+	if !c.found {
+		return nil, &service.KeyNotFoundError{Key: key}
+	}
+	return c.value, nil
+}
+
+// currentScan returns the keys under prefix a locking read chooses from: the
+// latest committed version of each, with the keys the transaction already
 // locked as it read them then, and its own buffered writes on top. It takes
 // no lock, so a row may still change before the caller locks it.
 //
-// Like a plain range read, it is refused at IsolationWrittenReads: the rows
-// outside the range are read here too, and neither locked nor compared at
-// commit.
+// Like a plain range read, it is refused at IsolationWrittenReads: the keys
+// it reads are not compared at commit, and a row added under prefix would go
+// unnoticed.
 func (t *RelationalTable) currentScan(ctx *sqle.Context, prefix string) (map[string][]byte, error) {
 	active, err := t.activeWriteSet(ctx)
 	if err != nil {

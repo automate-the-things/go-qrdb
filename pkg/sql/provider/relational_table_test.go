@@ -1018,19 +1018,19 @@ func TestRelationalTable_SecondaryIndexKeysFromRanges_NonEqualityShapes(t *testi
 	strType := tbl.schema[1].Type
 
 	// Not a MySQLRange at all.
-	_, exact, err := tbl.secondaryIndexKeysFromRanges(ctx, spec, []sqle.Range{})
+	_, exact, err := tbl.secondaryIndexKeysFromRanges(ctx, spec, []sqle.Range{}, tbl.transactionReads())
 	require.NoError(t, err)
 	assert.True(t, exact)
 
 	// A genuine (non-degenerate) closed range is not a point match.
 	rangeExpr := sqle.ClosedRangeColumnExpr("SKU-1", "SKU-9", strType)
-	_, exact, err = tbl.secondaryIndexKeysFromRanges(ctx, spec, []sqle.Range{sqle.MySQLRange{rangeExpr}})
+	_, exact, err = tbl.secondaryIndexKeysFromRanges(ctx, spec, []sqle.Range{sqle.MySQLRange{rangeExpr}}, tbl.transactionReads())
 	require.NoError(t, err)
 	assert.False(t, exact, "a genuine range must fall back to the filtered scan")
 
 	// An unbound (all rows) range.
 	allExpr := sqle.AllRangeColumnExpr(strType)
-	_, exact, err = tbl.secondaryIndexKeysFromRanges(ctx, spec, []sqle.Range{sqle.MySQLRange{allExpr}})
+	_, exact, err = tbl.secondaryIndexKeysFromRanges(ctx, spec, []sqle.Range{sqle.MySQLRange{allExpr}}, tbl.transactionReads())
 	require.NoError(t, err)
 	assert.False(t, exact)
 }
@@ -1049,7 +1049,7 @@ func TestRelationalTable_LookupIndexValue_NonUniqueScanError(t *testing.T) {
 	spec, found := tbl.indexSpecByName("idx_warehouse") // non-unique
 	require.True(t, found)
 
-	_, lerr := tbl.lookupIndexValue(newTestContext(), spec, "x", true)
+	_, lerr := tbl.lookupIndexValue(newTestContext(), spec, "x", true, tbl.transactionReads())
 	assert.ErrorIs(t, lerr, scanErr)
 }
 
@@ -1067,7 +1067,7 @@ func TestRelationalTable_LookupIndexValue_UniqueGetError(t *testing.T) {
 	spec, found := tbl.indexSpecByName("idx_sku") // unique
 	require.True(t, found)
 
-	_, lerr := tbl.lookupIndexValue(newTestContext(), spec, "x", true)
+	_, lerr := tbl.lookupIndexValue(newTestContext(), spec, "x", true, tbl.transactionReads())
 	assert.ErrorIs(t, lerr, getErr)
 }
 
@@ -1122,7 +1122,7 @@ func TestPrimaryKeysFromRanges_NonMySQLRange(t *testing.T) {
 	tbl, err := NewRelationalTable(def, &mockKVService{}, nil)
 	require.NoError(t, err)
 
-	_, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{fakeRange{}})
+	_, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{fakeRange{}}, tbl.transactionReads())
 	require.NoError(t, err)
 	assert.False(t, exact)
 }
@@ -1133,7 +1133,7 @@ func TestPrimaryKeysFromRanges_NonEqualBounds(t *testing.T) {
 	require.NoError(t, err)
 
 	expr := sqle.ClosedRangeColumnExpr(uint64(1), uint64(2), types.Uint64)
-	_, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{sqle.MySQLRange{expr}})
+	_, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{sqle.MySQLRange{expr}}, tbl.transactionReads())
 	require.NoError(t, err)
 	assert.False(t, exact)
 }
@@ -1144,7 +1144,7 @@ func TestPrimaryKeysFromRanges_NonBindingBound(t *testing.T) {
 	require.NoError(t, err)
 
 	expr := sqle.AllRangeColumnExpr(types.Uint64)
-	_, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{sqle.MySQLRange{expr}})
+	_, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{sqle.MySQLRange{expr}}, tbl.transactionReads())
 	require.NoError(t, err)
 	assert.False(t, exact)
 }
@@ -1155,7 +1155,7 @@ func TestPrimaryKeysFromRanges_MultiColumnRange(t *testing.T) {
 	require.NoError(t, err)
 
 	expr := sqle.ClosedRangeColumnExpr(uint64(1), uint64(1), types.Uint64)
-	_, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{sqle.MySQLRange{expr, expr}})
+	_, exact, err := tbl.primaryKeysFromRanges(newTestContext(), []sqle.Range{sqle.MySQLRange{expr, expr}}, tbl.transactionReads())
 	require.NoError(t, err)
 	assert.False(t, exact)
 }

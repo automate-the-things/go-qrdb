@@ -31,6 +31,19 @@ import (
 // chosen an index access path over a full table scan.
 type indexedPartition struct {
 	keys [][]byte
+
+	// match is the condition a row must still satisfy when it is read, set
+	// by RelationalTable when its rows can be newer than the index entries
+	// that named them. Nil accepts every row.
+	match *indexMatch
+}
+
+// matches reports whether row is part of the lookup's answer.
+func (p *indexedPartition) matches(row sqle.Row) (bool, error) {
+	if p.match == nil {
+		return true, nil
+	}
+	return p.match.matches(row)
 }
 
 // Key returns a fixed partition key; there is always exactly one indexed
