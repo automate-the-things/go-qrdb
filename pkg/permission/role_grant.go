@@ -160,7 +160,9 @@ func assertSOGrantable(p Permission) {
 // violations discovered before main() runs.
 //
 // Like Register, it panics on a permission inside the reserved "ext." prefix,
-// for every role.
+// for every role. It panics as well on a permission reserved for a service
+// principal (ReserveFor): no grant of one is in code. A refused call grants
+// nothing.
 func RegisterRoleGrant(role string, perms ...Permission) {
 	assertNotReserved(perms)
 
@@ -172,6 +174,7 @@ func RegisterRoleGrant(role string, perms ...Permission) {
 
 	roleGrantMu.Lock()
 	defer roleGrantMu.Unlock()
+	assertNotPrincipalReserved(role, perms)
 	for _, p := range perms {
 		set, ok := roleGrantRegistry[p]
 		if !ok {

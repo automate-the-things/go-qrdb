@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/vlogtest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
 )
 
@@ -61,7 +62,7 @@ func TestVlog_EveryMethodRoundTripsThroughTheService(t *testing.T) {
 		t.Fatalf("VlogList = %+v, %v; want [ledger]", list, err)
 	}
 
-	head, err := tr.VlogHead(ctx, &vlogwire.LogRequest{Log: "ledger"})
+	head, err := tr.VlogHead(ctx, &vlogwire.HeadRequest{Log: "ledger"})
 	if err != nil || head.Size != 3 || len(head.Root) == 0 {
 		t.Fatalf("VlogHead = %+v, %v; want size 3 with a root", head, err)
 	}
@@ -105,9 +106,16 @@ func TestVlog_EveryMethodRoundTripsThroughTheService(t *testing.T) {
 	}
 }
 
+// TestVlog_CosignaturesRoundTrip hands in cosignatures and reads them back in
+// the head, the round trip every remote transport runs.
+func TestVlog_CosignaturesRoundTrip(t *testing.T) {
+	tr, ctx := vlogTransport(t)
+	vlogtest.RunCosign(ctx, t, tr)
+}
+
 func TestVlog_ServiceErrorsKeepTheirType(t *testing.T) {
 	tr, ctx := vlogTransport(t)
-	_, err := tr.VlogHead(ctx, &vlogwire.LogRequest{Log: "absent"})
+	_, err := tr.VlogHead(ctx, &vlogwire.HeadRequest{Log: "absent"})
 	var nf *vlog.LogNotFoundError
 	if !errors.As(err, &nf) {
 		t.Fatalf("VlogHead of an absent log: err = %v (%T), want *vlog.LogNotFoundError", err, err)
