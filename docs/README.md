@@ -64,20 +64,20 @@ gets fixed.
 | [row-locking](row-locking/) | optimistic vs pessimistic SQL concurrency, `FOR UPDATE` / `FOR SHARE`, the replicated lock table, deadlock detection |
 | [vectors](vectors/) | vector namespaces, k-NN and hybrid search, index maintenance *(`qrdb_vector`)* |
 | [time-series](time-series/) | metrics, tags, aggregation, retention *(`qrdb_ts`)* |
-| [embeddings](embeddings/) | text→vector provider proxy with caching |
-| [rag](rag/) | chunking, ingestion, semantic retrieval |
-| [etcd-compatibility](etcd-compatibility/) | per-database etcd v3 endpoints: `Range`, `DeleteRange`, `Put`, `Txn`, leases, and what is tested of the Kubernetes request patterns *(`qrdb_etcd`)* |
+| [embeddings](embeddings/) | text→vector provider proxy with caching *(`qrdb_vector`)* |
+| [rag](rag/) | chunking, ingestion, semantic retrieval *(`qrdb_vector`)* |
+| [etcd-compatibility](etcd-compatibility/) | per-database etcd v3 endpoints: `Range`, `DeleteRange`, `Put`, `Txn`, `Compact`, leases, and what is tested of the Kubernetes request patterns *(`qrdb_etcd`)* |
 | [etcd-watch](etcd-watch/) | `Watch` semantics of the etcd listener: key ranges, previous values, filters, progress, replay *(`qrdb_etcd`)* |
-| [etcd-status](etcd-status/) | the `Status` RPC of the etcd listener *(`qrdb_etcd`)* |
+| [etcd-status](etcd-status/) | the `Status` and `MemberList` RPCs of the etcd listener *(`qrdb_etcd`)* |
 
 ### Storage and operations
 
 | Feature | What it covers |
 |---|---|
-| [databases](databases/) | multi-database lifecycle, per-database protocol, raft and barrier config |
+| [databases](databases/) | multi-database lifecycle, per-database protocol, raft and barrier config, verifiable logs (`qrdb vlog`, build tag `qrdb_vlog`) |
 | [storage-engines](storage-engines/) | the `Engine` interface, file/memory/pebble/namespace, objstore; the object-storage LSM design *(partly built, see [the decision record](decisions/object-storage-lsm.md))* |
 | [volume-pools](volume-pools/) | named volume pools: per-node mounts, tenant placement, entitlements and capacity, management, the `VolumeProvider` seam |
-| [sqlite-vfs](sqlite-vfs/) | *(partly built)* qrdb as a drop-in SQLite storage backend through a custom VFS: tier 1 (Go library on `modernc.org/sqlite`) and the restore hook are built, see [user.md](sqlite-vfs/user.md); the server constructing a Store for a remote caller is not; design in `architecture.md` |
+| [sqlite-vfs](sqlite-vfs/) | *(partly built)* qrdb as a drop-in SQLite storage backend through a custom VFS: tier 1 (Go library on `modernc.org/sqlite`), the SDK package `sdk/go/sqlitevfs` over a remote server, the `qrdb sqlite` verbs and the restore hook are built, see [user.md](sqlite-vfs/user.md); tiers 2 and 3 of the [design](sqlite-vfs/architecture.md) are not |
 | [backup-restore](backup-restore/) | shard snapshots, verification, selective restore |
 | [clustering](clustering/) | peer discovery, cluster formation, membership, node admin, rebalance |
 | [serving-set-placement](serving-set-placement/) | *(in progress)* a tenant's signed placement policy: which nodes may hold its Raft groups |
@@ -111,7 +111,7 @@ gets fixed.
 | [identity-rbac](identity-rbac/) | users, [roles and what each may do](identity-rbac/api.md#built-in-role-grants), the permission vocabulary, authentication, [self-registration](identity-rbac/user.md#letting-people-register-themselves), the RBAC PDP |
 | [auth-factors](auth-factors/) | the `Factor` framework, the N-factor model, PIN custody |
 | [audit](audit/) | compliance-grade audit logging and query |
-| [rate-limit](rate-limit/) | per-permission request throttling, enforced identically across every transport |
+| [rate-limit](rate-limit/) | per-permission request throttling, enforced identically across every transport; a limit per client address (`transport.client_rate_limit`) |
 | [attested-caller](attested-caller/) | the attested-caller gate: admit a gated operation only from a peer whose measured state is currently acceptable |
 | [multi-tenancy](multi-tenancy/) | the isolation ladder, quotas, entitlements, per-tenant barriers; a home store for every isolated tenant; strict tenant isolation *(in progress)* |
 
@@ -138,7 +138,7 @@ These folders hold only some of the files above. The others hold all five:
 
 Some documents are **companions**, not duplicates: they carry
 deeper reference material that the feature files point at rather than restate.
-They are listed below and are linked from the feature folder that owns them.
+They are listed below, each with the feature that owns it.
 
 ## Companion references
 
@@ -148,6 +148,7 @@ They are listed below and are linked from the feature folder that owns them.
 | [01-architecture.md](01-architecture.md) | [key-value](key-value/), [storage-engines](storage-engines/) |
 | [12-configuration.md](12-configuration.md) | [configuration](configuration/) — the full field-by-field reference |
 | [api-server/modules.md](api-server/modules.md) | [api-server](api-server/) — writing and mounting a `ServiceModule` |
+| [clustering/ephemeral-replica-join.md](clustering/ephemeral-replica-join.md) | [clustering](clustering/) — join attestation and rejoin from the group, for Go programs |
 | [databases/README.md](databases/README.md) | [databases](databases/) |
 | [sql/gorm.md](sql/gorm.md), [sql/upstream-gaps.md](sql/upstream-gaps.md) | [sql](sql/) |
 | [credentials/secret-resolution.md](credentials/secret-resolution.md) | [credentials](credentials/) |
