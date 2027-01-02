@@ -138,6 +138,67 @@ func TestWithDeleteReads_RESTSingleKeyDeleteIsPriced(t *testing.T) {
 	}
 }
 
+// TestTakeDeleteReads_TruncatedResponse pins that a response which ends
+// before the last get withDeleteReads placed credits nothing, and that the
+// answers to the gets it does hold, nested ones included, are still taken out
+// of it: no answer the caller did not ask for is left in the reply.
+func TestTakeDeleteReads_TruncatedResponse(t *testing.T) {
+	del := func(key string) service.Op { return service.Op{Type: service.OpDelete, Key: []byte(key)} }
+	read := func(key string, n int) service.OpResponse {
+		return service.OpResponse{Kvs: []*service.KeyValue{{Key: []byte(key), Value: make([]byte, n)}}}
+	}
+	ops := []service.Op{
+		del("a"),
+		{Type: service.OpTxn, Txn: &service.TxnOp{Success: []service.Op{del("b")}}},
+		del("c"),
+	}
+	full := func() []service.OpResponse {
+		return []service.OpResponse{
+			read("a", 10), {Deleted: 1},
+			{Txn: &service.TransactionResponse{Succeeded: true, Responses: []service.OpResponse{read("b", 20), {Deleted: 2}}}},
+			read("c", 40), {Deleted: 3},
+		}
+	}
+	for name, tc := range map[string]struct {
+		answers, kept int
+		credit        int64
+	}{
+		"whole":                  {answers: 5, kept: 3, credit: 70},
+		"ends before the get":    {answers: 3, kept: 2},
+		"ends before the nested": {answers: 2, kept: 1},
+		"empty":                  {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			placed, reads := withDeleteReads(ops)
+			if len(placed) != len(full()) {
+				t.Fatalf("withDeleteReads placed %d ops, want %d", len(placed), len(full()))
+			}
+			resp := &service.TransactionResponse{Succeeded: true, Responses: full()[:tc.answers]}
+			if got := takeDeleteReads(resp, reads); got != tc.credit {
+				t.Errorf("credit = %d, want %d", got, tc.credit)
+			}
+			if len(resp.Responses) != tc.kept {
+				t.Errorf("%d answers left, want %d", len(resp.Responses), tc.kept)
+			}
+			left := resp.Responses
+			for _, r := range resp.Responses {
+				if r.Txn == nil {
+					continue
+				}
+				if len(r.Txn.Responses) != 1 {
+					t.Errorf("%d nested answers left, want 1", len(r.Txn.Responses))
+				}
+				left = append(left[:len(left):len(left)], r.Txn.Responses...)
+			}
+			for _, r := range left {
+				if r.Kvs != nil {
+					t.Errorf("the answer to a placed get of %q is left in the response", r.Kvs[0].Key)
+				}
+			}
+		})
+	}
+}
+
 func (r readsRefusingTxn) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
 	if hasGet(successOps, failureOps) {
 		return r.refused.Execute(ctx, compares, successOps, failureOps)

@@ -7490,6 +7490,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DatabaseManager	field
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DefaultShardConfig	field github.com/jeremyhahn/go-quicraft/pkg/config.Config
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DefaultTenantEntitlements	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.DefaultTenantQuotas	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Quotas
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Dimensions	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.EmbeddingConfig	field github.com/jeremyhahn/go-qrdb/pkg/config.EmbeddingConfig
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Encryptor	field *github.com/jeremyhahn/go-qrdb/pkg/atrest.Encryptor
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.FactorRegistry	field *github.com/jeremyhahn/go-qrdb/pkg/authfactors.FactorRegistry
@@ -7553,6 +7554,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Credential	field githu
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.DEK	field github.com/jeremyhahn/go-qrdb/pkg/service.DEKServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Database	field github.com/jeremyhahn/go-qrdb/pkg/service.DatabaseServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.DatabaseServices	method (*T)(name string, shardID uint64) *github.com/jeremyhahn/go-qrdb/pkg/server.DatabaseServices
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Dimensions	field *github.com/jeremyhahn/go-qrdb/pkg/quota.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Embedding	field github.com/jeremyhahn/go-qrdb/pkg/service.EmbeddingServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Group	field github.com/jeremyhahn/go-qrdb/pkg/group.GroupServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Index	field github.com/jeremyhahn/go-qrdb/pkg/service.IndexServicer
@@ -11439,6 +11441,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionProvider	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionProvider.SessionClient	method() github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantEnrollmentRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantEnrollmentRequest.EKRequired	field *bool `json:"ek_required,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantEnrollmentRequest.EndorsementEnabled	field *bool `json:"endorsement_enabled,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantEnrollmentRequest.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SetTenantPlacementPolicyRequest.Policy	field []byte `json:"policy"`
@@ -11855,6 +11858,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantDatabaseClient.UpdateDataba
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.EKRequired	field bool `json:"ek_required"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.EKRequiredSet	field bool `json:"ek_required_set"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.EndorsementEnabled	field bool `json:"endorsement_enabled"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.EndorsementEnabledSet	field bool `json:"endorsement_enabled_set"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.UpdatedAt	field time.Time `json:"updated_at,omitzero"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEnrollment.UpdatedBy	field string `json:"updated_by,omitempty"`
