@@ -114,6 +114,21 @@ func (l Layout) Record(namespace, documentID string) string {
 	return members(namespace, documentID, recordMember)
 }
 
+// IsRecord reports whether key, a RAG key of this layout, is the key of a
+// document's record.
+func (l Layout) IsRecord(key string) bool {
+	if l == Colon {
+		return strings.HasSuffix(key, recordSuffix)
+	}
+	rest, ok := strings.CutPrefix(key, root)
+	if !ok {
+		return false
+	}
+	str := index.IndexValueTypeString
+	parts := index.DecodeCompoundValue([]byte(rest), []index.IndexValueType{str, str, str})
+	return len(parts) == 3 && l.Record(string(parts[0]), string(parts[1])) == key
+}
+
 // RecordDocument returns the ID of the document whose record key is stored
 // under, and false when key is not a record key of the namespace.
 func (l Layout) RecordDocument(key, namespace string) (string, bool) {

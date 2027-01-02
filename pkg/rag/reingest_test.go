@@ -157,7 +157,7 @@ func TestIngestor_ReingestShorterRemovesOldChunks(t *testing.T) {
 	assert.Empty(t, stale, "the old version's extra chunk text is removed")
 
 	var info DocumentInfo
-	require.NoError(t, json.Unmarshal(kv.store[ragkey.Members.Record("ns", "doc")], &info))
+	require.NoError(t, json.Unmarshal(kv.store[DocumentKey(t.Context(), "ns", "doc")], &info))
 	assert.Equal(t, 1, info.ChunkCount)
 }
 
@@ -233,7 +233,7 @@ func TestIngestor_ReingestRemovalErrorIsRetryable(t *testing.T) {
 	assert.ErrorIs(t, err, vec.deleteErr)
 
 	var info DocumentInfo
-	require.NoError(t, json.Unmarshal(kv.store[ragkey.Members.Record("ns", "doc")], &info))
+	require.NoError(t, json.Unmarshal(kv.store[DocumentKey(t.Context(), "ns", "doc")], &info))
 	assert.Equal(t, long.ChunkCount, info.ChunkCount, "the document record is not rewritten")
 
 	vec.deleteErr = nil
@@ -281,7 +281,7 @@ func TestIngestor_RemoveChunksLeavesNothingSearchable(t *testing.T) {
 	}
 	stale := leftoverChunks(t, ing, "doc", 0)
 	assert.Empty(t, stale, "every chunk's text is removed")
-	assert.Contains(t, kv.store, ragkey.Members.Record("ns", "doc"), "the record is the caller's to remove")
+	assert.Contains(t, kv.store, DocumentKey(t.Context(), "ns", "doc"), "the record is the caller's to remove")
 }
 
 func TestIngestor_RemoveChunksErrorIsRetryable(t *testing.T) {

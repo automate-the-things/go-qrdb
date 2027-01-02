@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/ragkey"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/rag"
 )
 
 // RAGServicer manages the RAG pipeline: document ingestion, semantic retrieval,
@@ -246,8 +247,8 @@ func (s *ragService) DeleteDocument(ctx context.Context, req *DeleteRAGDocumentR
 	}
 
 	// Look up the document metadata to determine chunk count.
-	ctx, keys := s.withKeyLayout(ctx)
-	metaKey := keys.Record(req.Namespace, req.DocumentID)
+	ctx, _ = s.withKeyLayout(ctx)
+	metaKey := rag.DocumentKey(ctx, req.Namespace, req.DocumentID)
 	metaBytes, err := s.kvSvc.Get(ctx, metaKey)
 	if err != nil {
 		if _, missing := errors.AsType[keyNotFoundErr](err); missing {
@@ -298,7 +299,7 @@ func (s *ragService) ListDocuments(ctx context.Context, req *ListRAGDocumentsReq
 	}
 
 	ctx, keys := s.withKeyLayout(ctx)
-	raw, err := s.kvSvc.Scan(ctx, keys.NamespacePrefix(req.Namespace))
+	raw, err := s.kvSvc.Scan(ctx, rag.NamespaceKeyPrefix(ctx, req.Namespace))
 	if err != nil {
 		return nil, &RAGQueryError{Cause: err}
 	}
