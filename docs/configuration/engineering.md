@@ -31,7 +31,7 @@ type DatabaseDefaultsError struct{ /* a database_defaults field */ }
 
 ## Load order
 
-1. `DefaultConfig()` — production-ready defaults for every field.
+1. `DefaultConfig()` — the built-in defaults.
 2. The YAML file (via `--config`) unmarshaled **on top of** the defaults; only
    fields present in the YAML override.
 3. `QRDB_`-prefixed environment variables, applied by Viper's `AutomaticEnv`
@@ -44,9 +44,7 @@ Then `Config.Validate()`.
 
 Layers 2 and 3 both live in `config.Load(path)`, which the daemon calls only
 for `--config`. Without a config file the daemon resolves from defaults and
-flags alone. The SPEC row stored-configuration replaces `Load`, the
-hand-written flags and the copy between them with one loader over one
-registry ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
+flags alone.
 
 ## Invariants
 
@@ -68,7 +66,7 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
 - **`Validate()` returns the first error**, as a `*ValidationError` naming the
   field path and the reason, a `*DatabaseConfigError` for a `databases` entry,
   or a `*DatabaseDefaultsError` for `database_defaults`. It does not
-  accumulate; the SPEC row stored-configuration makes it report every error.
+  accumulate.
 - **`ValidateCapabilities()` is separate and is called by the composition
   roots**, not by `Validate()`. This keeps pure config validation
   **build-independent**: the same file is valid or invalid regardless of which
@@ -118,10 +116,12 @@ registry ([architecture.md](architecture.md#what-the-spec-row-stored-configurati
 | etcd enabled on a database | requires the `raft` backend; any other is refused (`*database.EtcdRequiresRaftBackendError`) |
 | Objstore as `raft.sm_storage` | refused — snapshot/backup tier only |
 | Non-pebble `sm_storage` with a state machine that carries its own storage (anything but `disk`, `fast`) | refused |
+| `auth.enabled` with `seal.enabled: false` | `*ValidationError` on `seal.enabled` |
+| `cluster_join.enabled` with `seal.enabled: false` | `*ValidationError` on `cluster_join.enabled` |
 | `server.grpc_web.enabled` without `protocols.grpc` | `*ValidationError` on `server.grpc_web.enabled` |
 | `cors.allow_credentials` with the `*` origin | `*ValidationError` on `cors.allow_credentials` |
 | `bootstrap.join_token_file` together with `bootstrap.join_token_env` | `*ValidationError` on `bootstrap.join_token_file` |
-| A volume pool with an empty or duplicate name, a relative path, or a path that overlaps another pool | `*ValidationError` on `storage.volume_pools[...]` |
+| A volume pool with an empty or duplicate name, a relative path, or a path that overlaps another pool or `raft.data_dir` | `*ValidationError` on `storage.volume_pools[...]` |
 | Per-database barrier on a database sharing the default store | refused |
 | Multicast discovery with no secret | the method does not run |
 | `raft.shard_id` at or above `shard.UserMin` (1000) in raft mode | validation error -- the node's own group sits below the user range, whose IDs the cluster issues to databases |
