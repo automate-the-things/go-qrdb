@@ -285,7 +285,7 @@ func TestHostAdapter_AdmitReplica(t *testing.T) {
 
 func TestHostAdapter_AdmitReplicaAt(t *testing.T) {
 	ungated := NewWithInner(nil, &mockQuicraftHost{})
-	id, err := ungated.AdmitReplicaAt(7, "old:1")
+	id, err := ungated.AdmitReplicaAt(context.Background(), 7, "old:1")
 	require.NoError(t, err)
 	assert.Zero(t, id)
 
@@ -297,21 +297,27 @@ func TestHostAdapter_AdmitReplicaAt(t *testing.T) {
 	WithFeatureGate(gate)(a)
 
 	for _, shard := range []uint64{1, 7} {
-		wantID, wantErr := gate.AdmitReplicaAt(shard, "n1")
+		wantID, wantErr := gate.AdmitReplicaAt(context.Background(), shard, "n1")
 		require.NoError(t, wantErr)
-		id, err = a.AdmitReplicaAt(shard, "n1")
+		id, err = a.AdmitReplicaAt(context.Background(), shard, "n1")
 		require.NoError(t, err)
 		assert.Equal(t, wantID, id, "shard %d", shard)
 	}
 
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	id, err = a.AdmitReplicaAt(ended, 7, "n1")
+	require.ErrorIs(t, err, context.Canceled, "the adapter passes its caller's context")
+	assert.Zero(t, id)
+
 	var unannounced *featuregate.UnannouncedCandidateError
-	id, err = a.AdmitReplicaAt(7, "old:1")
+	id, err = a.AdmitReplicaAt(context.Background(), 7, "old:1")
 	require.ErrorAs(t, err, &unannounced)
 	assert.Equal(t, "old:1", unannounced.Address)
 	assert.Zero(t, id)
 
 	var refused *featuregate.UnsupportedReplicaError
-	id, err = a.AdmitReplicaAt(7, "old:2")
+	id, err = a.AdmitReplicaAt(context.Background(), 7, "old:2")
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, "old:2", refused.Address)
 	assert.Zero(t, id)

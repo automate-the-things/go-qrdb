@@ -32,8 +32,20 @@ type Endpoint = quiclink.Endpoint
 // Peer is one connection to another party.
 type Peer = quiclink.Peer
 
+// DatagramHandler takes one datagram of a peer.
+type DatagramHandler = quiclink.DatagramHandler
+
+// Stream is one bidirectional stream of a Peer.
+type Stream = quiclink.Stream
+
+// StreamHandler serves one stream the peer opened.
+type StreamHandler = quiclink.StreamHandler
+
 // ConfigError reports a configuration New refuses.
 type ConfigError = quiclink.ConfigError
+
+// DatagramTooLargeError reports a datagram larger than the connection carries.
+type DatagramTooLargeError = quiclink.DatagramTooLargeError
 
 // EndpointClosedError reports a call on an endpoint that was closed.
 type EndpointClosedError = quiclink.EndpointClosedError
@@ -43,6 +55,10 @@ type PeerRefusedError = quiclink.PeerRefusedError
 
 // PeerUnreachableError reports a dial that made no connection.
 type PeerUnreachableError = quiclink.PeerUnreachableError
+
+// UnknownProtocolError reports a stream whose protocol the far end does not
+// serve.
+type UnknownProtocolError = quiclink.UnknownProtocolError
 
 // New returns an endpoint on the socket of its configuration.
 var New = quiclink.New
