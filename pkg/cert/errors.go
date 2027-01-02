@@ -86,7 +86,7 @@ func (e *CertExportError) Unwrap() error {
 // format (OpenSSL, Java keytool, Windows CryptoAPI) matches a key to its cert.
 // That is an interoperability identifier, not a protection mechanism, so it is
 // not a compliance violation; but crypto/sha1 panics under strict enforcement,
-// so the export cannot be produced there. See docs/seal/fips140-mode.md.
+// so the export cannot be produced there.
 type PKCS12FIPSUnavailableError struct{}
 
 // Error returns a human-readable description.

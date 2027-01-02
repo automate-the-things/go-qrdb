@@ -15,6 +15,8 @@ package main
 
 import (
 	"errors"
+	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -73,6 +75,27 @@ func TestClusterJoinRequiresSealError_ErrorString(t *testing.T) {
 	err := &ClusterJoinRequiresSealError{}
 	if err.Error() == "" {
 		t.Fatal("ClusterJoinRequiresSealError.Error() is empty")
+	}
+}
+
+// TestClusterJoinRequiresSealError_NamesOnlyDefinedFlags holds the message to
+// settings an operator can set: every flag it names is one `qrdbd start`
+// defines, and the seal setting is named by its configuration key.
+func TestClusterJoinRequiresSealError_NamesOnlyDefinedFlags(t *testing.T) {
+	msg := (&ClusterJoinRequiresSealError{}).Error()
+	cmd, _ := newStartCmdWithFlags()
+
+	named := regexp.MustCompile(`--([a-z0-9][a-z0-9-]*)`).FindAllStringSubmatch(msg, -1)
+	if len(named) == 0 {
+		t.Fatalf("message names no flag: %q", msg)
+	}
+	for _, m := range named {
+		if cmd.Flags().Lookup(m[1]) == nil {
+			t.Errorf("message names --%s, which qrdbd start does not define: %q", m[1], msg)
+		}
+	}
+	if !strings.Contains(msg, "seal.enabled") {
+		t.Errorf("message does not name seal.enabled: %q", msg)
 	}
 }
 

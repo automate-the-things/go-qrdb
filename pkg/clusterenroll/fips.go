@@ -37,8 +37,8 @@ import "crypto/fips140"
 // here: the suite runs under GODEBUG=fips140=off in the ordinary CI job and
 // under fips140=only in the FIPS 140-3 job, so a test that read the real
 // runtime could assert only ONE of the two rulings in each job and the other
-// would have to be skipped. Skips are forbidden in this suite
-// (docs/seal/fips140-mode.md, "Handling a failure"), and a rule that is only
+// would have to be skipped. A test of this package does not skip because Noise
+// is unavailable, it asserts the ruling that applies: a rule that is only
 // ever exercised in one direction is how a selector regresses unnoticed.
 // Overriding this lets a test assert the FIPS ruling in a non-FIPS runtime and
 // the ordinary ruling in a FIPS one, wherever the assertion does not need a
