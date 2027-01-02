@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -95,6 +96,7 @@ type Server struct {
 	certEnroll        service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
 	registration      service.RegistrationServicer
+	enrollment        *enrollpolicy.Service
 	onboarding        service.TenantOnboardingServicer
 	placementPolicies placementpolicy.Servicer
 	collectionSvc     service.CollectionServicer
@@ -243,6 +245,16 @@ type Server struct {
 	acceptClosingMu sync.Mutex
 	acceptClosing   bool
 
+	// started is set, under acceptClosingMu, once Start has the listener
+	// serving: what Start writes is then visible to ServeLinkStream, which an
+	// embedder's endpoint may call at any time.
+	started bool
+
+	// linkStreams holds the streams ServeLinkStream is serving (key), mapped
+	// to struct{}{}. Their connections are the embedder's and not in conns, so
+	// Stop's close pass resets the streams themselves.
+	linkStreams sync.Map
+
 	// stopping is closed when Stop begins (once, via stopOnce), and ends every
 	// watch stream then in progress. A watch is the one handler that does not
 	// finish on its own -- it runs until its client goes away -- so without
@@ -297,6 +309,11 @@ type Server struct {
 	// clientLimit admits each request by client address before anything
 	// else runs on its behalf (go-qrdb#1197); nil admits every request.
 	clientLimit *clientlimit.Limiter
+
+	// admission decides, before the TLS handshake starts, whether a remote
+	// address may open a connection; nil admits every address. See
+	// WithPreHandshakeAdmission.
+	admission func(remote net.Addr) error
 }
 
 // DefaultMaxPayloadBytes is the per-request-frame payload cap applied when
@@ -358,6 +375,16 @@ func WithMaxConnsPerPeer(n int) ServerOption {
 // shares the same Limiter. Nil, the default, applies no limit.
 func WithClientLimiter(l *clientlimit.Limiter) ServerOption {
 	return func(s *Server) { s.clientLimit = l }
+}
+
+// WithPreHandshakeAdmission makes the listener ask check for every new QUIC
+// connection before the TLS handshake starts. An error refuses the
+// connection: no handshake runs and no certificate is sent. The listener
+// waits for check before it handles its next new connection, so check must
+// return quickly and never block, and it must be safe for concurrent use.
+// Nil, the default, admits every address.
+func WithPreHandshakeAdmission(check func(remote net.Addr) error) ServerOption {
+	return func(s *Server) { s.admission = check }
 }
 
 // resolveMaxPayloadBytes returns n if positive, else DefaultMaxPayloadBytes.
@@ -481,6 +508,12 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // user.Invite and the PUBLIC invitation.Redeem.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithTenantEnrollment configures the service behind the reads and changes of
+// a tenant's enrollment settings (enrollment.ek_required).
+func WithTenantEnrollment(svc *enrollpolicy.Service) ServerOption {
+	return func(s *Server) { s.enrollment = svc }
 }
 
 // WithRegistration configures the account registration service: the
@@ -842,6 +875,16 @@ func (s *Server) Start() error {
 		return &StartError{Addr: s.addr, Err: err}
 	}
 	tr := &quicgo.Transport{Conn: udpConn}
+	if admit := s.admission; admit != nil {
+		// quic-go asks this for a connection's first packet, before it
+		// creates the connection or reads the ClientHello.
+		tr.ConnContext = func(ctx context.Context, info *quicgo.ClientInfo) (context.Context, error) {
+			if err := admit(info.RemoteAddr); err != nil {
+				return nil, err
+			}
+			return ctx, nil
+		}
+	}
 	ln, err := tr.Listen(tlsCfg, quicCfg)
 	if err != nil {
 		_ = tr.Close()
@@ -870,6 +913,10 @@ func (s *Server) Start() error {
 	s.wg.Add(1)
 	go s.acceptLoop()
 
+	s.acceptClosingMu.Lock()
+	s.started = true
+	s.acceptClosingMu.Unlock()
+
 	return nil
 }
 
@@ -885,10 +932,19 @@ const quicStopGracePeriod = 5 * time.Second
 
 // quicResponseAckTimeout bounds how long a handler waits, after writing its
 // response, for the client's acknowledgement before giving up and returning
-// anyway. See awaitStreamAck.
-const quicResponseAckTimeout = 2 * time.Second
+// anyway. See awaitStreamAck. It is the whole of quicStopGracePeriod: a client
+// that has not read its answer when Stop closes the connection loses it, and
+// an answer such as a finished init's cannot be asked for again, so Stop's own
+// bound is the only one that may cut the wait short.
+const quicResponseAckTimeout = quicStopGracePeriod
 
-// awaitStreamAck blocks, up to quicResponseAckTimeout, until the client closes
+// quicStreamEndAckTimeout is the same bound for the frame that ends a watch or
+// a module stream. Such a stream is open whenever its client is, so a client
+// that does not acknowledge costs every Stop this wait, and what it can lose
+// is notice of the end, never the result of a request.
+const quicStreamEndAckTimeout = 2 * time.Second
+
+// awaitStreamAck blocks, up to bound, until the client closes
 // its write side of stream -- io.EOF on Read -- or the stream fails.
 //
 // quic-go v0.62 has no public API for "has the peer received this data":
@@ -910,8 +966,8 @@ const quicResponseAckTimeout = 2 * time.Second
 // wait. Bounded rather than indefinite: a client that never closes its stream
 // (a hung process, or a hostile one) must not be able to stall a handler, and
 // by extension Stop's streamWG drain, forever.
-func awaitStreamAck(stream servedStream) {
-	_ = stream.SetReadDeadline(time.Now().Add(quicResponseAckTimeout))
+func awaitStreamAck(stream servedStream, bound time.Duration) {
+	_ = stream.SetReadDeadline(time.Now().Add(bound))
 	var buf [16]byte
 	for {
 		if _, err := stream.Read(buf[:]); err != nil {
@@ -936,7 +992,7 @@ func (s *Server) writeResponse(stream servedStream, requestID uint64, status uin
 		return err
 	}
 	_ = stream.Close()
-	awaitStreamAck(stream)
+	awaitStreamAck(stream, quicResponseAckTimeout)
 	return nil
 }
 
@@ -1048,6 +1104,13 @@ func (s *Server) Stop() {
 	s.conns.Range(func(key, _ any) bool {
 		if conn, ok := key.(*quicgo.Conn); ok {
 			_ = conn.CloseWithError(stopCloseCode, stopCloseReason)
+		}
+		return true
+	})
+	s.linkStreams.Range(func(key, _ any) bool {
+		if stream, ok := key.(servedStream); ok {
+			stream.CancelWrite(uint64(stopCloseCode))
+			stream.CancelRead(uint64(stopCloseCode))
 		}
 		return true
 	})

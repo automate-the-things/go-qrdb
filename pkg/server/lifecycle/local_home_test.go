@@ -125,6 +125,26 @@ func openHome(t *testing.T, homes *LocalTenantHomes, tb *seal.TenantBarrier) *Lo
 	return h
 }
 
+// openHomeErr returns the error of an OpenHome the test expects to be
+// refused. A lease it is given after all is returned at once, so the test
+// fails instead of hanging in the fixture's Close.
+func openHomeErr(ctx context.Context, homes *LocalTenantHomes, tb *seal.TenantBarrier) error {
+	_, release, err := homes.OpenHome(ctx, tb)
+	if err == nil {
+		release()
+	}
+	return err
+}
+
+// leaseErr is openHomeErr for a lease taken on h itself.
+func leaseErr(h *LocalTenantHome) error {
+	release, err := h.lease()
+	if err == nil {
+		release()
+	}
+	return err
+}
+
 // teamIndex is a member entity's index on its team field.
 var teamIndex = []kvstore.EntityIndex{{FieldName: "Team", JSONFieldName: "team", CaseSensitive: true}}
 

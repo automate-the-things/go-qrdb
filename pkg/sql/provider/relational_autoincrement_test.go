@@ -456,7 +456,7 @@ func TestRelationalTable_Truncate_PostgreSQLDialect_RestartIdentity_ResetsSequen
 	)
 	require.NoError(t, err)
 
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	sess.SetStatementRestartIdentity(true)
 
@@ -491,7 +491,7 @@ func TestRelationalTable_Truncate_MySQLDialect_IgnoresSessionRestartFlag(t *test
 	)
 	require.NoError(t, err)
 
-	sess := NewSession(sqle.NewBaseSession(), nil)
+	sess := NewSession(sqle.NewBaseSessionWithVariables(engineVariables()), nil)
 	ctx := sqle.NewContext(context.Background(), sqle.WithSession(sess))
 	sess.SetStatementRestartIdentity(false)
 

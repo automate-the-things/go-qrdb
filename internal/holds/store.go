@@ -16,9 +16,17 @@ package holds
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
+
+// maxRemoveAttempts bounds how often Remove reads a record again that changed
+// under it.
+const maxRemoveAttempts = 8
+
+// errRecordChanging is why Remove gave up.
+var errRecordChanging = errors.New("the record changed at every attempt")
 
 // Store keeps the hold records in the system tenant's replicated store. They
 // are there whatever the target is, and never in a tenant's own store: every
@@ -76,13 +84,14 @@ func (s *Store) Get(ctx context.Context, id ID) (Record, bool, error) {
 // Remove deletes the hold id names, and no other source's hold on the target.
 // It reports whether it deleted one: of two concurrent calls, one does. The
 // record is not decoded, so its source can lift a hold that no longer reads.
-// After a *StoreError it is not known whether the hold was deleted.
+// After a *StoreError it is not known whether the hold was deleted. A record
+// that changes at every one of a fixed number of attempts is one.
 func (s *Store) Remove(ctx context.Context, id ID) (bool, error) {
 	key, err := id.Key()
 	if err != nil {
 		return false, err
 	}
-	for {
+	for range maxRemoveAttempts {
 		current, err := s.kv.Get(ctx, key)
 		if err != nil {
 			return false, &StoreError{Op: "get", Key: key, Err: err}
@@ -102,6 +111,7 @@ func (s *Store) Remove(ctx context.Context, id ID) (bool, error) {
 			return false, &StoreError{Op: "delete", Key: key, Err: err}
 		}
 	}
+	return false, &StoreError{Op: "delete", Key: key, Err: errRecordChanging}
 }
 
 // StoreRequiredError reports a Store built without the store it keeps its

@@ -149,6 +149,20 @@ at most 64 entries; a key is 1 to 63 lowercase letters, digits, `.`, `_` or
 bytes. A value over a limit or a key outside that form is refused and nothing changes. A tenant's own Admin can
 set both on its tenant.
 
+## Enrollment settings
+
+A tenant decides whether its devices must have a TPM endorsement key (EK) to
+enroll. They must, until the tenant says otherwise:
+
+```bash
+qrdb tenant enrollment get acme
+qrdb tenant enrollment set acme --ek-required=false
+```
+
+A tenant's own Admin can do both. Each change is audited with the value it
+replaced. qrdb stores the setting; the service that enrolls the devices
+enforces it.
+
 ## Granting the plan
 
 Nothing above `prefix` is available until you grant it. Entitlements are the
@@ -230,7 +244,8 @@ err = v.Complete(tenantID, r.TLS, proof, func() (string, error) {
 **Self-managed is the default and it is the secure one.** `--barrier-auto-unseal`
 at creation wraps the tenant's key under the *system* barrier so the node can
 unseal without the tenant present. Convenient; strictly weaker; entitlement-gated
-for that reason.
+for that reason. Under SPEC row `system-barrier-tenant-keys` (planned), it also needs
+`tenant.allow_system_barrier_keys: true` in the node's configuration.
 
 ## Working as a tenant
 
@@ -409,7 +424,9 @@ Design: [architecture.md](architecture.md#strict-tenant-isolation--design).
 store, under a barrier the platform manages: **its data is readable by the
 platform.** A tenant that needs its data kept from the platform operator
 chooses an isolated type (`barrier`, `volume` or `raft`). Whether an isolated
-tenant's key auto-unseals is the tenant's own choice, never refused.
+tenant's key auto-unseals is the tenant's own choice, which no isolation policy
+refuses; under SPEC row `system-barrier-tenant-keys` (planned), a key under the
+system barrier exists only where the node's configuration sets `tenant.allow_system_barrier_keys`.
 
 **The cluster floor.** Set it at start with the configuration key
 `tenant.isolation_policy` (`strict` or `operator-access`; environment
