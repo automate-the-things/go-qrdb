@@ -42,9 +42,8 @@ semantics as raft mode:
 Plus the **always-on security core** (below). What stays raft-only is
 cluster-shaped — membership, rebalance, shard backup/restore, IsolationRaft
 tenancy — and the etcd compatibility listener. The etcd listener is refused
-with a typed error whose text names the remedy, `requires mode: raft`; a
-membership or snapshot call fails in `LocalBackend` with
-`backend.ClusterOperationError`, naming the operation.
+with a typed error whose text names the remedy, `requires mode: raft`; so is
+every cluster and rebalance verb, on every transport.
 
 Every backend — memory, file, pebble and objstore — composes the MVCC engine
 (`lifecycle.NewLocalEngine`), so the backend does not narrow the data plane.
@@ -255,6 +254,12 @@ Reaching zero is a package split, one feature at a time. The splits so far:
   and stop, leadership transfer, drain and node-host info. `service.AdminHost`
   is both, for the admin, rebalance and lifecycle consumers that drive both.
   `LocalBackend` and the Raft `HostAdapter` implement both.
+- **The anonymous-request mark is its own package.** `pkg/auth` and
+  `pkg/ceremony` need one thing from the sealed-window contract: whether the
+  boot-time sealed-window listener admitted a request without authentication.
+  That context mark is `internal/anonreq`, so neither package imports the
+  per-transport verb tables in `pkg/api/sealedwindow`. `WithAnonymous` and
+  `Anonymous` there set and read the same mark.
 
 ## Component boundaries
 

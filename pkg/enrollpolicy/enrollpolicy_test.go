@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -138,7 +139,7 @@ func newSvc(t *testing.T, stores map[string]kvstore.KVStore, rec *recorder) *Ser
 	for id := range stores {
 		known[id] = true
 	}
-	svc, err := NewService(&mapResolver{stores: stores}, known, WithAuditLogger(rec), WithClock(func() time.Time { return fixed }))
+	svc, err := NewService(&mapResolver{stores: stores}, known, nil, WithAuditLogger(rec), WithClock(func() time.Time { return fixed }))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -155,8 +156,189 @@ func TestGet_DefaultIsRequired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if !got.EKRequired || got.Set || got.TenantID != "acme" {
-		t.Fatalf("default setting = %+v, want ek_required true, not set", got)
+	if got != (Setting{TenantID: "acme", EKRequired: true}) {
+		t.Fatalf("default settings = %+v, want ek_required true and endorsement_enabled false, neither set", got)
+	}
+}
+
+// Every record that names a setting reads: the one it does not name is its
+// default and not set. The first is the form stored before
+// endorsement_enabled existed.
+func TestGet_StoredRecords(t *testing.T) {
+	mem := kvstore.NewMemoryKVStore()
+	svc := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, &recorder{})
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, raw string
+		want      Setting
+	}{
+		{"older record", `{"ek_required":false,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`,
+			Setting{TenantID: "acme", Set: true, UpdatedAt: fixed, UpdatedBy: "admin-1"}},
+		{"only endorsement_enabled", `{"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z"}`,
+			Setting{TenantID: "acme", EKRequired: true, EndorsementEnabled: true, EndorsementEnabledSet: true, UpdatedAt: fixed}},
+		{"endorsement_enabled stored false", `{"endorsement_enabled":false,"updated_at":"2026-12-22T10:00:00Z"}`,
+			Setting{TenantID: "acme", EKRequired: true, EndorsementEnabledSet: true, UpdatedAt: fixed}},
+		{"both", `{"ek_required":false,"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z"}`,
+			Setting{TenantID: "acme", Set: true, EndorsementEnabled: true, EndorsementEnabledSet: true, UpdatedAt: fixed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := mem.Put(ctx, key("acme"), []byte(tc.raw)); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := svc.Get(ctx, "acme"); err != nil || got != tc.want {
+				t.Fatalf("Get over %s = %+v, %v, want %+v", tc.raw, got, err, tc.want)
+			}
+		})
+	}
+}
+
+// auditedChange is what one audit record says of a change.
+type auditedChange struct {
+	outcome, setting             string
+	previous, previousSet, value any
+}
+
+func (r *recorder) changes() []auditedChange {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]auditedChange, len(r.events))
+	for i, ev := range r.events {
+		setting, _ := ev.Attributes["setting"].(string)
+		out[i] = auditedChange{ev.Outcome, setting, ev.Attributes["previous"], ev.Attributes["previous_set"], ev.Attributes["value"]}
+	}
+	return out
+}
+
+// A change stores the settings it names, audits each of them, and leaves the
+// other, and whether it was set, as it is.
+func TestSet_ChangesOnlyTheNamedSettings(t *testing.T) {
+	rec := &recorder{}
+	mem := kvstore.NewMemoryKVStore()
+	svc := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, rec)
+	ctx := adminCtx("acme")
+	yes, no := true, false
+	const ek, endorse = SettingEKRequired, SettingEndorsementEnabled
+	for _, step := range []struct {
+		name    string
+		change  Change
+		want    Setting
+		audited []auditedChange // each recorded as permitted, then as a success
+		stored  string
+	}{
+		{"endorsement_enabled first", Change{EndorsementEnabled: &yes},
+			Setting{EKRequired: true, EndorsementEnabled: true, EndorsementEnabledSet: true},
+			[]auditedChange{{setting: endorse, previous: false, previousSet: false, value: true}},
+			`{"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`},
+		{"then ek_required", Change{EKRequired: &no},
+			Setting{Set: true, EndorsementEnabled: true, EndorsementEnabledSet: true},
+			[]auditedChange{{setting: ek, previous: true, previousSet: false, value: false}},
+			`{"ek_required":false,"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`},
+		{"endorsement_enabled off again", Change{EndorsementEnabled: &no},
+			Setting{Set: true, EndorsementEnabledSet: true},
+			[]auditedChange{{setting: endorse, previous: true, previousSet: true, value: false}},
+			`{"ek_required":false,"endorsement_enabled":false,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`},
+		{"both at once", Change{EKRequired: &yes, EndorsementEnabled: &yes},
+			Setting{EKRequired: true, Set: true, EndorsementEnabled: true, EndorsementEnabledSet: true},
+			[]auditedChange{
+				{setting: ek, previous: false, previousSet: true, value: true},
+				{setting: endorse, previous: false, previousSet: true, value: true},
+			},
+			`{"ek_required":true,"endorsement_enabled":true,"updated_at":"2026-12-22T10:00:00Z","updated_by":"admin-1"}`},
+	} {
+		rec.events = nil
+		step.want.TenantID, step.want.UpdatedAt, step.want.UpdatedBy = "acme", fixed, "admin-1"
+		if got, err := svc.Set(ctx, "acme", step.change); err != nil || got != step.want {
+			t.Fatalf("%s: Set = %+v, %v, want %+v", step.name, got, err, step.want)
+		}
+		if got, err := svc.Get(ctx, "acme"); err != nil || got != step.want {
+			t.Fatalf("%s: read back %+v, %v, want %+v", step.name, got, err, step.want)
+		}
+		if raw, err := mem.Get(ctx, key("acme")); err != nil || string(raw) != step.stored {
+			t.Fatalf("%s: stored %s, %v, want %s", step.name, raw, err, step.stored)
+		}
+		var want []auditedChange
+		for _, outcome := range []string{audit.OutcomePermitted, audit.OutcomeSuccess} {
+			for _, c := range step.audited {
+				c.outcome = outcome
+				want = append(want, c)
+			}
+		}
+		if got := rec.changes(); !slices.Equal(got, want) {
+			t.Fatalf("%s: audited %+v, want %+v", step.name, got, want)
+		}
+		for _, ev := range rec.events {
+			if ev.Actor != "admin-1" || ev.TenantID != "acme" || ev.Action != AuditActionSet || ev.Resource != AuditResource {
+				t.Fatalf("%s: audit event = %+v", step.name, ev)
+			}
+		}
+	}
+}
+
+// A change that names no setting is refused before the tenant is looked up,
+// and nothing is written or recorded.
+func TestSet_NoSettingRefused(t *testing.T) {
+	rec := &recorder{}
+	mem := kvstore.NewMemoryKVStore()
+	svc := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, rec)
+	if _, err := svc.Set(adminCtx("acme"), "acme", Change{}); !errors.Is(err, ErrNoSetting) {
+		t.Fatalf("Set err = %v, want ErrNoSetting", err)
+	}
+	if ok, err := mem.Exists(context.Background(), key("acme")); err != nil || ok || len(rec.events) != 0 {
+		t.Fatalf("a refused set left a record: ok=%v err=%v events=%+v", ok, err, rec.events)
+	}
+}
+
+// While a member of the cluster may still drop endorsement_enabled from the
+// record, a change that names it is refused whole: the record stays as it was
+// and nothing is audited. Reads and changes of ek_required go on, and the
+// setting is stored once every member supports it.
+func TestSet_EndorsementWaitsForEveryMember(t *testing.T) {
+	active := false
+	rec := &recorder{}
+	mem := kvstore.NewMemoryKVStore()
+	svc, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": mem}}, lookup{"acme": true},
+		func() error {
+			if active {
+				return nil
+			}
+			return &feature.NotActiveError{Feature: "endorsement"}
+		}, WithAuditLogger(rec), WithClock(func() time.Time { return fixed }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := adminCtx("acme")
+	yes, no := true, false
+	want, err := svc.Set(ctx, "acme", Change{EKRequired: &no})
+	if err != nil || want.EKRequired || !want.Set {
+		t.Fatalf("a change of ek_required alone = %+v, %v, want it stored", want, err)
+	}
+	stored, err := mem.Get(ctx, key("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.events = nil
+	for name, change := range map[string]Change{
+		"on":   {EndorsementEnabled: &yes},
+		"off":  {EndorsementEnabled: &no},
+		"both": {EKRequired: &yes, EndorsementEnabled: &yes},
+	} {
+		var notActive *feature.NotActiveError
+		if _, err := svc.Set(ctx, "acme", change); !errors.As(err, &notActive) {
+			t.Fatalf("%s: Set err = %v, want a *feature.NotActiveError", name, err)
+		}
+		if raw, err := mem.Get(ctx, key("acme")); err != nil || !slices.Equal(raw, stored) {
+			t.Fatalf("%s: a refused set left %s, %v, want %s", name, raw, err, stored)
+		}
+		if got, err := svc.Get(ctx, "acme"); err != nil || got != want {
+			t.Fatalf("%s: read back %+v, %v, want %+v", name, got, err, want)
+		}
+	}
+	if len(rec.events) != 0 {
+		t.Fatalf("a refused set was audited: %+v", rec.events)
+	}
+	active = true
+	if got, err := svc.Set(ctx, "acme", Change{EndorsementEnabled: &yes}); err != nil || !got.EndorsementEnabled || !got.EndorsementEnabledSet {
+		t.Fatalf("Set once every member supports the setting = %+v, %v, want it stored", got, err)
 	}
 }
 
@@ -257,7 +439,7 @@ func TestRefusals(t *testing.T) {
 		}
 	})
 	t.Run("sealed tenant", func(t *testing.T) {
-		sealed, err := NewService(&mapResolver{err: tenant.ErrTenantSealed}, lookup{"acme": true})
+		sealed, err := NewService(&mapResolver{err: tenant.ErrTenantSealed}, lookup{"acme": true}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -281,9 +463,9 @@ func TestRefusals(t *testing.T) {
 			t.Fatal("Set over an unreadable record succeeded")
 		}
 	})
-	t.Run("record without ek_required", func(t *testing.T) {
+	t.Run("record without a setting", func(t *testing.T) {
 		t.Cleanup(func() { _ = acme.Delete(ctx, key("acme")) })
-		for _, raw := range []string{`{}`, `null`, `{"ek_required":null}`, `{"updated_by":"admin-1"}`} {
+		for _, raw := range []string{`{}`, `null`, `{"ek_required":null}`, `{"endorsement_enabled":null}`, `{"updated_by":"admin-1"}`} {
 			if err := acme.Put(ctx, key("acme"), []byte(raw)); err != nil {
 				t.Fatal(err)
 			}
@@ -337,7 +519,7 @@ func TestRefusals(t *testing.T) {
 		}
 	})
 	t.Run("resolver returns no store", func(t *testing.T) {
-		none, err := NewService(nilStore{}, lookup{"acme": true})
+		none, err := NewService(nilStore{}, lookup{"acme": true}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,7 +532,7 @@ func TestRefusals(t *testing.T) {
 		}
 	})
 	t.Run("lookup returns no tenant", func(t *testing.T) {
-		blank, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": acme}}, nilInfo{})
+		blank, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": acme}}, nilInfo{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -378,6 +560,83 @@ func TestSetEKRequired_AuditFailureRefuses(t *testing.T) {
 	}
 	if got, err := svc.Get(ctx, "acme"); err != nil || got.Set || !got.EKRequired {
 		t.Fatalf("after a refused set Get = %+v, %v, want the default", got, err)
+	}
+}
+
+// Without an audit logger a change that names endorsement_enabled is refused
+// whole and the stored record stays as it was. ek_required alone is stored.
+func TestSet_EndorsementNeedsAnAuditLogger(t *testing.T) {
+	mem := kvstore.NewMemoryKVStore()
+	svc, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": mem}}, lookup{"acme": true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := adminCtx("acme")
+	yes, no := true, false
+	if got, err := svc.Set(ctx, "acme", Change{EKRequired: &no}); err != nil || got.EKRequired || !got.Set {
+		t.Fatalf("a change of ek_required alone = %+v, %v, want it stored", got, err)
+	}
+	stored, err := mem.Get(ctx, key("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]Change{
+		"alone": {EndorsementEnabled: &yes},
+		"both":  {EKRequired: &yes, EndorsementEnabled: &yes},
+	} {
+		var gate *audit.GateError
+		if _, err := svc.Set(ctx, "acme", change); !errors.As(err, &gate) {
+			t.Errorf("%s: Set err = %v, want an *audit.GateError", name, err)
+		}
+		if raw, err := mem.Get(ctx, key("acme")); err != nil || !slices.Equal(raw, stored) {
+			t.Errorf("%s: a refused set left %s, %v, want %s", name, raw, err, stored)
+		}
+	}
+}
+
+// failAfter fails every Emit of a permitted change after the first n.
+type failAfter struct {
+	*recorder
+	n   int
+	err error
+}
+
+func (f *failAfter) Emit(ctx context.Context, ev audit.AuditEvent) error {
+	if ev.Outcome == audit.OutcomePermitted {
+		if f.n == 0 {
+			return f.err
+		}
+		f.n--
+	}
+	return f.recorder.Emit(ctx, ev)
+}
+
+// A change of both settings is refused, and neither is written, when the
+// second cannot be recorded; the first is settled as not written.
+func TestSet_SecondAuditFailureRefusesBoth(t *testing.T) {
+	down := errors.New("audit sink down")
+	mem := kvstore.NewMemoryKVStore()
+	rec := &recorder{}
+	svc, err := NewService(&mapResolver{stores: map[string]kvstore.KVStore{"acme": mem}}, lookup{"acme": true}, nil,
+		WithAuditLogger(&failAfter{recorder: rec, n: 1, err: down}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := adminCtx("acme")
+	required, enabled := false, true
+	var gate *audit.GateError
+	if _, err := svc.Set(ctx, "acme", Change{EKRequired: &required, EndorsementEnabled: &enabled}); !errors.As(err, &gate) || !errors.Is(err, down) {
+		t.Fatalf("Set err = %v, want an *audit.GateError over the sink's error", err)
+	}
+	if ok, err := mem.Exists(ctx, key("acme")); err != nil || ok {
+		t.Fatalf("a refused set wrote a record: ok=%v err=%v", ok, err)
+	}
+	want := []auditedChange{
+		{audit.OutcomePermitted, SettingEKRequired, true, false, false},
+		{audit.OutcomeFailure + ":not-written", SettingEKRequired, true, false, false},
+	}
+	if got := rec.changes(); !slices.Equal(got, want) {
+		t.Fatalf("audited %+v, want %+v", got, want)
 	}
 }
 
@@ -424,6 +683,57 @@ func TestSetEKRequired_LostRaceAuditsCommittedPrevious(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Two administrators change one setting each at the same time: the one that
+// loses its write is decided again on what the other stored, so both succeed
+// and both values are stored.
+func TestSet_TwoWritersOneSettingEach(t *testing.T) {
+	ctx := adminCtx("acme")
+	required, enabled := false, true
+	ek, endorse := Change{EKRequired: &required}, Change{EndorsementEnabled: &enabled}
+	want := Setting{TenantID: "acme", Set: true, EndorsementEnabled: true, EndorsementEnabledSet: true, UpdatedAt: fixed, UpdatedBy: "admin-1"}
+	for _, tc := range []struct {
+		name          string
+		first, second Change // first commits between second's read and write
+	}{{"ek_required first", ek, endorse}, {"endorsement_enabled first", endorse, ek}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := kvstore.NewMemoryKVStore()
+			other := newSvc(t, map[string]kvstore.KVStore{"acme": mem}, &recorder{})
+			var once sync.Once
+			raced := &racedStore{AtomicKVStore: mem, race: func() {
+				once.Do(func() {
+					if _, err := other.Set(ctx, "acme", tc.first); err != nil {
+						t.Errorf("racing set: %v", err)
+					}
+				})
+			}}
+			svc := newSvc(t, map[string]kvstore.KVStore{"acme": raced}, &recorder{})
+			if got, err := svc.Set(ctx, "acme", tc.second); err != nil || got != want {
+				t.Fatalf("Set = %+v, %v, want %+v", got, err, want)
+			}
+			if got, err := other.Get(ctx, "acme"); err != nil || got != want {
+				t.Fatalf("read back %+v, %v, want %+v", got, err, want)
+			}
+		})
+	}
+	t.Run("at once", func(t *testing.T) {
+		for range 50 {
+			svc := newSvc(t, map[string]kvstore.KVStore{"acme": kvstore.NewMemoryKVStore()}, &recorder{})
+			var wg sync.WaitGroup
+			for _, change := range []Change{ek, endorse} {
+				wg.Go(func() {
+					if _, err := svc.Set(ctx, "acme", change); err != nil {
+						t.Errorf("Set: %v", err)
+					}
+				})
+			}
+			wg.Wait()
+			if got, err := svc.Get(ctx, "acme"); err != nil || got != want {
+				t.Fatalf("read back %+v, %v, want %+v", got, err, want)
+			}
+		}
+	})
 }
 
 // Under endless contention the setter gives up with an error, not a blind
@@ -526,7 +836,7 @@ func TestServingNodesReadOneValue(t *testing.T) {
 	nodeB := newSvc(t, map[string]kvstore.KVStore{"strict": home}, &recorder{})
 	outside, err := NewService(&mapResolver{err: &tenant.TenantHomeUnavailableError{
 		TenantID: "strict", Err: tenant.ErrTenantHomeNotAttached,
-	}}, lookup{"strict": true})
+	}}, lookup{"strict": true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,10 +860,10 @@ func TestServingNodesReadOneValue(t *testing.T) {
 }
 
 func TestNewService_RequiresDependencies(t *testing.T) {
-	if _, err := NewService(nil, lookup{}); err == nil {
+	if _, err := NewService(nil, lookup{}, nil); err == nil {
 		t.Fatal("nil resolver accepted")
 	}
-	if _, err := NewService(&mapResolver{}, nil); err == nil {
+	if _, err := NewService(&mapResolver{}, nil, nil); err == nil {
 		t.Fatal("nil lookup accepted")
 	}
 }

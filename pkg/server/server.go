@@ -234,6 +234,9 @@ type Server struct {
 	// listener on the stopped server (go-qrdb#2015).
 	etcdMu      sync.Mutex
 	etcdStopped bool
+	// etcdApplied is what each listener applyEtcdConfig started serves,
+	// guarded by etcdMu.
+	etcdApplied map[etcdServerKey]etcdApplied
 	wg          sync.WaitGroup
 	logger      *slog.Logger
 	opts        serverOptions
@@ -241,6 +244,10 @@ type Server struct {
 	// sweeperCancel stops the collection sweeper (see collection_sweeper.go);
 	// nil when none is running.
 	sweeperCancel context.CancelFunc
+
+	// homeWork is which standalone tenant homes may hold collection work
+	// (see collection_sweeper.go).
+	homeWork *homeWork
 
 	// compactorCancel stops the compaction scheduler (see
 	// compaction_scheduler.go); nil when none is running.
@@ -1748,6 +1755,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		kvSvc:    kvSvc,
 		adminSvc: adminSvc,
 		logger:   slog.Default(),
+		homeWork: newHomeWork(),
 	}
 
 	s.opts.gatherer = MetricsGatherer()
@@ -1774,6 +1782,9 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 	}
 	if s.opts.adminSvc != nil {
 		s.adminSvc = s.opts.adminSvc
+	}
+	if s.opts.standaloneMode {
+		s.opts.rebalanceSvc = standaloneRebalance{}
 	}
 
 	s.wireTenantHostShards()
@@ -1832,7 +1843,7 @@ func (s *Server) wireSQLiteDropRelease() {
 		hook = sqliteDropRelease{adm: reg.sqliteAdm, mvcc: reg.MVCCService}
 	}
 	if reg.collectionMeter != nil {
-		hook = collectionDropRelease{meter: reg.collectionMeter, kv: reg.KVService, next: hook}
+		hook = collectionDropRelease{meter: reg.collectionMeter, records: reg.collectionRecordsOf, next: hook}
 	}
 	if hook != nil {
 		db.SetDropHook(hook)
@@ -1960,20 +1971,25 @@ func (s *Server) wireTenantHostShards() {
 //   - a raft-isolated tenant's database has a shard of its own, so its drop
 //     fence goes into that shard -- the Raft group its writes are guarded
 //     in;
-//   - a barrier-isolated tenant's logs are proposed to its home group, so
-//     the drop fence of each of its databases goes there.
+//   - a barrier-isolated tenant's collections and logs are in its home, so
+//     the drop fence of each of its databases goes there, and its
+//     collections are reclaimed from there.
 //
 // It is a no-op without the reclaim service, because then there is nothing to
-// attach it to, and without either registry, because then every database's
+// attach it to, and without any of those stores, because then every database's
 // data is in the system store the reclaim service already targets.
 func (s *Server) wireStoreResolver() {
-	if s.opts.keyspaceReclaim == nil || (s.opts.tenantHosts == nil && s.opts.raftBackend == nil) {
+	dataStores := s.opts.tenantHosts != nil || s.opts.raftBackend != nil
+	if s.opts.keyspaceReclaim == nil || (!dataStores && homeSourceOf(s.opts.barrierRegistry) == nil) {
 		return
 	}
 	resolver := &storeResolver{
+		homes:        s.opts.barrierRegistry,
+		homesOnly:    !dataStores,
 		tenantSvc:    s.opts.tenantSvc,
 		systemTenant: tenantid.System,
 		objstore:     catalogObjstoreLookup(s.opts.dbManager),
+		ownStore:     catalogLookup(s.opts.dbManager, recordHasOwnStore),
 	}
 	if s.opts.tenantHosts != nil {
 		resolver.hosts = s.opts.tenantHosts
@@ -1985,12 +2001,22 @@ func (s *Server) wireStoreResolver() {
 	s.opts.keyspaceReclaim.SetStoreResolver(resolver)
 }
 
-// catalogObjstoreLookup answers storeResolver.objstore from mgr's catalog
-// record of the database, not from the databases open on this node: create
-// unfences before the database is opened, and a drop can fence a database
-// this node never opened. A database the catalog does not record is not
-// objstore. Nil without a manager.
+// catalogObjstoreLookup answers storeResolver.objstore (catalogLookup).
 func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tenantID, db string) (bool, error) {
+	return catalogLookup(mgr, func(meta *database.DatabaseMeta) bool { return meta.Backend == database.BackendObjstore })
+}
+
+// recordHasOwnStore is servesFromNodeLocalStore for a catalog record.
+func recordHasOwnStore(meta *database.DatabaseMeta) bool {
+	return servesFromNodeLocalStore(&database.DatabaseConfig{Backend: meta.Backend, DataDir: meta.DataDir, Barrier: meta.Barrier})
+}
+
+// catalogLookup returns a function reporting whether match holds for mgr's
+// catalog record of a database, not for the databases open on this node:
+// create unfences before the database is opened, and a drop can fence a
+// database this node never opened. A database the catalog does not record
+// matches nothing. Nil without a manager.
+func catalogLookup(mgr *database.Manager, match func(*database.DatabaseMeta) bool) func(ctx context.Context, tenantID, db string) (bool, error) {
 	if mgr == nil {
 		return nil
 	}
@@ -1999,9 +2025,9 @@ func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tena
 		if err != nil {
 			return false, err
 		}
-		for _, meta := range records {
-			if meta.Name == db {
-				return meta.Backend == database.BackendObjstore, nil
+		for i := range records {
+			if records[i].Name == db {
+				return match(&records[i]), nil
 			}
 		}
 		return false, nil
@@ -2351,13 +2377,14 @@ func (s *Server) start() error {
 // protobuf file declares is refused with *ratelimit.BuiltinMethodRuleError, naming the permission a
 // rule for it takes, whether or not a module registers the same name; any
 // other name with *ratelimit.UnknownMethodError. A valid rule on a node with
-// a listener that does not yet admit through AuthMiddleware.Admit is refused
+// a listener that does not admit through AuthMiddleware.Admit is refused
 // with *ratelimit.UnenforcedMethodRuleError, and so is one on a middleware
 // with no rate limiter, whose admission charges no rule at all
 // (unlimitedMethodRuleError). With authentication disabled
-// there are no rules to check. A method rule on the middleware the MCP
-// listener admits through is refused when the MCP server is built
-// (buildMCP), also before any listener opens.
+// there are no rules to check. The rules on the middleware the MCP listener
+// admits through, which an option may replace, are checked against the
+// modules that listener serves when the MCP server is built (buildMCP), also
+// before any listener opens.
 //
 // The rules are frozen and pinned to the middleware in one step, before they
 // are checked: admission reads the middleware's registry on every call, so
@@ -2427,15 +2454,16 @@ func (s *Server) methodRuleRefusal(rules map[string]ratelimit.Policy, limited bo
 }
 
 // methodRuleTransports are the transports whose adapter admits every call
-// through AuthMiddleware.Admit, and so charges a method rule's bucket. Each
-// adapter joins this set in the slice that wires it (plan 2357, slices 3 to
-// 6); until then a method rule on a node with that listener enabled is
-// refused at start rather than accepted and ignored (#2612).
+// through AuthMiddleware.Admit, and so charges a method rule's bucket: every
+// listener a node has (plan 2357, slices 3 to 6). A method rule on a node with
+// an enabled listener missing here is refused at start rather than accepted
+// and ignored (#2612).
 var methodRuleTransports = map[authmw.Transport]bool{
 	authmw.TransportREST: true,
 	authmw.TransportGRPC: true,
 	authmw.TransportQUIC: true,
 	authmw.TransportUnix: true,
+	authmw.TransportMCP:  true,
 }
 
 // methodRuleUnenforcedTransport names the first enabled listener, in start
@@ -2968,7 +2996,7 @@ func (s *Server) buildServiceRegistry() service.Registry {
 // server builds is configured with -- the transports' per-call registries
 // and the reclaim-store resolver's long-lived one alike.
 func (s *Server) restRegistryOptions() []RESTRegistryOption {
-	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin())}
+	regOpts := []RESTRegistryOption{withReclaimOrigin(s.reclaimOrigin()), withHomeWork(s.homeWork)}
 	if s.opts.tenantSvc != nil {
 		regOpts = append(regOpts, WithTenantServicer(s.opts.tenantSvc))
 	}
@@ -3592,7 +3620,7 @@ func (s *Server) startUnix() error {
 // buildMCP builds the MCP server with its configured options, the embedder's
 // (WithMCPServerOptions) last, once per Start and before any listener opens,
 // and refuses a method rate-limit rule on the middleware it will admit
-// through: MCP never charges one. On that refusal the server releases the
+// through that names no method the MCP server's modules register. On that refusal the server releases the
 // listener it was handed and the node starts nothing (#2632). It also refuses
 // a listener handed through WithMCPServerOptions that an MCP server this
 // Server stopped has closed (refuseClosedMCPListener). startMCP starts the
@@ -3974,9 +4002,11 @@ var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the s
 
 // applyEtcdConfig brings tenantID's database dbName's etcd listener in line
 // with its etcd setting after cfg was applied: a disabled (or absent)
-// setting stops a running listener; an enabled one replaces any running
-// listener with one on its ListenAddr, so an address change moves the
-// listener and never leaves two serving the one database.
+// setting stops a running listener; an enabled one replaces a running
+// listener of another setting with one on its ListenAddr, so an address change
+// moves the listener and never leaves two serving the one database. A listener
+// that already serves the setting is left alone: stopping it could only lose
+// it, to a start that fails.
 //
 // It is the manager's EtcdObserver, and the manager calls it on paths that
 // are themselves reached from here: resolving the database (GetOwned)
@@ -3991,15 +4021,32 @@ var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the s
 // goroutines can reach etcdMu in either order. Under etcdMu, then, the
 // setting applied is the one the database holds on this node now, not the
 // one this notification carried; cfg decides only whether the database is
-// resolved first. A database no longer open on this node (dropped,
-// released, dropping) gets no listener.
+// resolved first, and whose failure it answers: a notification that turns
+// etcd off does not return the failure to serve an enabled setting written
+// around it, which that setting's own notification returns (go-qrdb#3830).
+// It is logged. A database no longer open on this node (dropped, released,
+// dropping) gets no listener.
 func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {
-	mgr := s.opts.dbManager
+	enabling := cfg != nil && cfg.Enabled
 	var resolveErr error
-	if mgr != nil && cfg != nil && cfg.Enabled {
+	if mgr := s.opts.dbManager; mgr != nil && enabling {
 		_, resolveErr = mgr.GetOwned(dbName, tenantID)
 	}
+	err := s.applyHeldEtcdConfig(tenantID, dbName, cfg, resolveErr)
+	if err != nil && !enabling {
+		s.logger.Warn("etcd listener not started for the setting that followed a disabled one",
+			"database", dbName, "tenant", tenantID, "error", err)
+		return nil
+	}
+	return err
+}
 
+// applyHeldEtcdConfig is applyEtcdConfig's step under etcdMu: it applies the
+// etcd setting the database holds on this node, or cfg on a server without a
+// database manager. resolveErr is the failure to resolve the database, which
+// leaves it without a listener.
+func (s *Server) applyHeldEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig, resolveErr error) error {
+	mgr := s.opts.dbManager
 	s.etcdMu.Lock()
 	defer s.etcdMu.Unlock()
 	var db *database.Database
@@ -4018,9 +4065,14 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 		}
 		return errEtcdServerStopped
 	}
+	key := newEtcdServerKey(tenantID, dbName)
+	if resolveErr == nil && s.servesEtcd(key, db, cfg) {
+		return nil
+	}
 	// A running listener holds its address: it stops before the new one
 	// binds, whether the address changed or not.
 	s.StopEtcd(tenantID, dbName)
+	delete(s.etcdApplied, key)
 	if resolveErr != nil {
 		return resolveErr
 	}
@@ -4030,8 +4082,38 @@ func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConf
 	if startEtcdServerFn == nil {
 		return notImplemented("etcd", "requires build tag qrdb_etcd")
 	}
-	_, err := startEtcdServerFn(s, tenantID, dbName, db, cfg)
-	return err
+	srv, err := startEtcdServerFn(s, tenantID, dbName, db, cfg)
+	if err != nil {
+		return err
+	}
+	if s.etcdApplied == nil {
+		s.etcdApplied = make(map[etcdServerKey]etcdApplied)
+	}
+	s.etcdApplied[key] = etcdApplied{srv: srv, db: db, cfg: cfg}
+	return nil
+}
+
+// etcdApplied is a listener applyEtcdConfig started, with the database and
+// the etcd setting it serves.
+type etcdApplied struct {
+	srv EtcdProtocolServer
+	db  *database.Database
+	cfg *database.EtcdConfig
+}
+
+// servesEtcd reports whether the listener running under key already serves
+// db with the enabled setting cfg. A listener started or stopped other than by
+// applyEtcdConfig is not one it knows the setting of, and does not. The caller
+// holds etcdMu.
+func (s *Server) servesEtcd(key etcdServerKey, db *database.Database, cfg *database.EtcdConfig) bool {
+	applied, ok := s.etcdApplied[key]
+	if !ok || cfg == nil || !cfg.Enabled {
+		return false
+	}
+	running, ok := s.etcdServers.Load(key)
+	return ok && running == applied.srv && applied.db == db &&
+		applied.cfg.ListenAddr == cfg.ListenAddr &&
+		slices.Equal(applied.cfg.AdvertiseClientURLs, cfg.AdvertiseClientURLs)
 }
 
 // stopMySQL stops the MySQL server if it was started.
@@ -4054,6 +4136,7 @@ func (s *Server) stopAllEtcd() {
 	s.etcdMu.Lock()
 	defer s.etcdMu.Unlock()
 	s.etcdStopped = true
+	s.etcdApplied = nil
 	if stopEtcdServerFn == nil {
 		return
 	}

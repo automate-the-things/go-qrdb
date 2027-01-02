@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterca"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustermig"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -75,6 +76,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
@@ -315,6 +317,15 @@ type Infra struct {
 	// trustanchor.Registry adapter.
 	TrustAnchors trustanchor.Registry
 
+	// NodeAttributeSource and NodeAdmission are the seams a tenant's signed
+	// placement policy is evaluated with, resolved by
+	// server.ResolveCryptoOptions (server.WithNodeAttributeSource,
+	// server.WithNodeAdmission) and forwarded here by the SDK node builders.
+	// Nil is a seam not set: a policy that needs it refuses every node. A
+	// NodeAdmission is asked for every tenant group, one with no policy too.
+	NodeAttributeSource placementpolicy.NodeAttributeSource
+	NodeAdmission       placementpolicy.NodeAdmission
+
 	// MTLSBindingPolicy is the operator's auth.mtls_binding_policy, as
 	// configured. Under "required" the user service refuses every change that
 	// would leave the bootstrap admin unable to log in by certificate
@@ -440,6 +451,12 @@ type Infra struct {
 	// nil, nil-entitlement tenants fall back to the conservative built-in
 	// defaults (prefix-only isolation; dedicated raft/volume denied).
 	DefaultTenantEntitlements *quota.Entitlements
+
+	// Dimensions is the registry in which the layers above go-qrdb declared
+	// their quotas and entitlements. BuildServices closes it, and a refused
+	// declaration stops the start. When nil, the node has go-qrdb's own
+	// dimensions only.
+	Dimensions *quota.Registry
 
 	// SignedInitTTL is tenant.signed_init_ttl, parsed: how long a signed
 	// barrier-init reference stays redeemable. Zero is tenant.SignedInitTTL.
@@ -652,6 +669,11 @@ type Node struct {
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
 	hostRoleSeeder *BuiltInRoleSeeder
+
+	// Dimensions is every quota and entitlement of the deployment, go-qrdb's
+	// own and those of the layers above it. It is closed: nothing is declared
+	// after the start. Nil on a node of BuildSealServicesOnly.
+	Dimensions *quota.Registry
 
 	// Core data-plane services.
 	KV          service.KVServicer
@@ -1008,13 +1030,21 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if infra.CertProvider != nil && infra.CertKeyProviderFactory != nil {
 		return nil, &CertProviderConflictError{}
 	}
+	// Before anything is built: a refused declaration leaves nothing open.
+	dimensions := infra.Dimensions
+	if dimensions == nil {
+		dimensions = quota.NewRegistry(false)
+	}
+	if err := dimensions.Close(); err != nil {
+		return nil, err
+	}
 
 	log := infra.Logger
 	if log == nil {
 		log = slog.Default()
 	}
 
-	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host)}
+	n := &Node{sqlDateMicroseconds: sqlDateGate(infra.Host), Dimensions: dimensions}
 
 	// Wire the cluster-wide replicated audit sink (phase 2,
 	// docs/audit/architecture.md#cluster-wide-replicated-trail). The
@@ -1112,8 +1142,8 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// Cluster operations. Rebalance inspects shard stats and moves shards via
 	// the host. Backup snapshots/restores shards via the host's snapshot/export
 	// APIs through a host-backed ShardSnapshotProvider. Both are functional only
-	// on a clustered Raft host; on the single-node LocalBackend, Rebalance has
-	// no peers to balance and Backup reports BackupUnsupportedError per shard.
+	// on a clustered Raft host; on the single-node LocalBackend, Rebalance
+	// refuses every verb and Backup reports BackupUnsupportedError per shard.
 	// Every replica-set change of a tenant mid volume pool move is refused:
 	// the scheduler's filter (below), the rebalancer's MOVE and scale-up
 	// read the same move journal through one fence.
@@ -1314,9 +1344,19 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// volume catalog's transaction, so a scale-up or rebalance that passed
 	// its early MoveFence read before MoveTenant admitted the move either
 	// commits first (and the move's resync reads it) or is refused here.
-	if store, perr := placement.NewStore(authStore, placement.WithReplicaAddFence(volume.MoveKey, moveJournalReplicaRefusal)); perr == nil {
+	// The same batch compares the tenant's signed placement policy with the
+	// record the evaluator was asked under, so no write adds a replica
+	// against a policy that changed since it was read.
+	if store, perr := placement.NewStore(authStore,
+		placement.WithReplicaAddFence(volume.MoveKey, moveJournalReplicaRefusal),
+		placement.WithReplicaAdmission(newReplicaAdmission(n, infra))); perr == nil {
 		n.PlacementStore = store
-		var schedOpts []placement.SchedulerOption
+		// A tenant's replica is only ever placed on a node its placement
+		// policy admits; the filters below are ANDed with it.
+		schedOpts := []placement.SchedulerOption{placement.WithReplicaFilter(
+			func(tenantID string, _ uint64, raftAddr string) error {
+				return store.AdmitReplica(context.Background(), tenantID, raftAddr)
+			})}
 		// A host whose groups gate features never has a group placed on a
 		// node that cannot apply what the group uses.
 		if admitter, ok := infra.Host.(service.ReplicaAdmitter); ok {
@@ -1692,9 +1732,12 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	}
 
 	// The tenants' enrollment settings ride the same StoreResolver: each
-	// tenant's record is in the store that holds its other records.
+	// tenant's record is in the store that holds its other records. A member
+	// that predates enrollment.endorsement_enabled drops it when it writes the
+	// record, so the setting waits for featuregate.EnrollmentEndorsement.
 	if n.StoreResolver != nil {
-		enrollment, err := enrollpolicy.NewService(n.StoreResolver, n.Tenant, enrollpolicy.WithAuditLogger(infra.AuditLogger))
+		enrollment, err := enrollpolicy.NewService(n.StoreResolver, n.Tenant,
+			clusterFeatureRequired(infra.Host, featuregate.EnrollmentEndorsement), enrollpolicy.WithAuditLogger(infra.AuditLogger))
 		if err != nil {
 			return nil, &UserServiceError{Err: err}
 		}
@@ -3012,6 +3055,48 @@ func moveJournalReplicaRefusal(tenantID string, journal []byte) error {
 		refusal.FromPool, refusal.ToPool, refusal.State = m.FromPool, m.ToPool, m.State
 	}
 	return refusal
+}
+
+// newReplicaAdmission returns the placement store's admission: the node at a
+// Raft address may hold a tenant's replica only while the evaluator over the
+// tenant's stored policy admits the member identity committed for it. This
+// node is asked about by the identity it presents itself. A node whose
+// identity cannot be settled is asked about without one, which refuses it
+// wherever a policy or the NodeAdmission decides.
+func newReplicaAdmission(n *Node, infra Infra) placement.ReplicaAdmission {
+	policies := placementpolicy.NewBook(server.NewBarrierInitKV(n.KV), nil).Policies()
+	evaluator := server.CryptoOptions{
+		NodeAttributeSource: infra.NodeAttributeSource,
+		NodeAdmission:       infra.NodeAdmission,
+	}.PlacementEvaluator(policies, nodePolicyTrust{n})
+	return placement.ReplicaAdmission{
+		RecordKey: func(tenantID string) string { return placementpolicy.Prefix + tenantID },
+		Admit: func(ctx context.Context, tenantID, raftAddr string) error {
+			member := placementpolicy.Member{Address: raftAddr}
+			if infra.Host != nil {
+				if raftAddr == infra.Host.RaftAddress() {
+					member.Identity = infra.Host.NodeIdentity()
+				} else if identity, err := service.ResolveMemberIdentity(ctx, infra.Host, shard.ShardKV, 0, raftAddr, ""); err == nil {
+					member.Identity = identity
+				}
+			}
+			return evaluator.Admit(ctx, tenantID, member)
+		},
+		AnswersJoins: infra.NodeAdmission != nil,
+	}
+}
+
+// nodePolicyTrust is the statementTrust of the barrier init n holds when it is
+// asked: the placement store is built before n's barrier init.
+type nodePolicyTrust struct{ n *Node }
+
+// PolicyTrust implements placementpolicy.TrustSource. A node that holds no
+// barrier init records trusts no policy (placementpolicy.ErrNoTrustSource).
+func (t nodePolicyTrust) PolicyTrust(ctx context.Context, tenantID string) (placementpolicy.Trust, error) {
+	if t.n.BarrierInit == nil {
+		return placementpolicy.Trust{}, placementpolicy.ErrNoTrustSource
+	}
+	return statementTrust{t.n.BarrierInit}.PolicyTrust(ctx, tenantID)
 }
 
 // buildTenantServiceOpts returns the TenantServiceOptions derived from the
