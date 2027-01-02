@@ -24,6 +24,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollmentsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantconv"
@@ -386,6 +387,51 @@ func (t *Transport) callRegistration(ctx context.Context, method, wireMethod str
 		return nil, &transport.RequestError{Method: method, Err: err}
 	}
 	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
+}
+
+// SetTenantEnrollment sets the enrollment settings req names.
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	// Both settings go only to a server that lists enrollment-endorsement as
+	// active: another would store ek_required alone.
+	if err := enrollmentsend.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
+	}
+
+	payload, err := proto.Marshal(&pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired, EndorsementEnabled: req.EndorsementEnabled})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: err}
+	}
+	return t.callEnrollment(ctx, "SetTenantEnrollment", "tenant.SetEnrollment", payload)
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings.
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	payload, err := proto.Marshal(&pb.TenantGetEnrollmentRequest{Id: tenantID})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "GetTenantEnrollment", Err: err}
+	}
+	return t.callEnrollment(ctx, "GetTenantEnrollment", "tenant.GetEnrollment", payload)
+}
+
+func (t *Transport) callEnrollment(ctx context.Context, method, wireMethod string, payload []byte) (*transport.TenantEnrollment, error) {
+	respBytes, err := t.call(ctx, wireMethod, payload)
+	if err != nil {
+		return nil, err
+	}
+	var resp pb.TenantEnrollmentResponse
+	if err := proto.Unmarshal(respBytes, &resp); err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	return tenantconv.ToTenantEnrollment(&resp), nil
 }
 
 // ---------------------------------------------------------------------------

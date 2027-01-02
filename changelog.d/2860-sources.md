@@ -1,0 +1,3 @@
+Added:
+
+- The registry of who may ask for a lifecycle action (`internal/lifecyclerequest`, #2860). A source names the one service principal that may act as it, the actions it may ask on each kind of target, the reasons it may give and, for a plugin's source, a limit, without which it is refused. The sources `tenant` (a tenant's own Admin, about that tenant) and `manual` (a person who holds the permission, off by default) are built in; a deployment's sources are replaced as one set while requests are answered. Every refusal is a typed error. Nothing uses the registry yet: no transport serves a lifecycle request, and how a tenant is suspended or deleted is unchanged.

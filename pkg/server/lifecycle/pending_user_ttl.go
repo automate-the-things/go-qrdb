@@ -24,20 +24,24 @@ import (
 // cluster, gets nil: the TTL is active from the first start. A clustered node
 // waits for featuregate.PendingUserTTL, judged cluster-wide, because a member
 // that predates it drops PendingExpiresAt and ExpiryClaim when it rewrites a
-// user record. A clustered host that gates no features cannot tell, so the
-// TTL stays refused on it.
+// user record.
 func PendingUserTTLRequired(host service.Host) func() error {
+	return clusterFeatureRequired(host, featuregate.PendingUserTTL)
+}
+
+// clusterFeatureRequired returns host's activation check of f, judged
+// cluster-wide: nil, always active, for a nil host and for a standalone node.
+// Unlike featureRequired it always refuses on a clustered host that gates no
+// features: such a host cannot tell whether every member supports f.
+func clusterFeatureRequired(host service.Host, f feature.Feature) func() error {
 	if host == nil || standaloneHost(host) {
 		return nil
 	}
 	gated, ok := host.(service.FeatureGatedHost)
-	if !ok {
-		return func() error { return &feature.NotActiveError{Feature: featuregate.PendingUserTTL} }
-	}
 	return func() error {
-		if gated.FeatureEnabled(0, featuregate.PendingUserTTL) {
+		if ok && gated.FeatureEnabled(0, f) {
 			return nil
 		}
-		return &feature.NotActiveError{Feature: featuregate.PendingUserTTL}
+		return &feature.NotActiveError{Feature: f}
 	}
 }

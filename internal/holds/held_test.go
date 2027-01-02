@@ -264,6 +264,41 @@ func TestView_FailedReadIsAnError(t *testing.T) {
 	}
 }
 
+// A hold whose reason does not read still holds: every question about it is an
+// error, also when another source's hold on the target reads.
+func TestView_RecordWithoutAReasonIsAnError(t *testing.T) {
+	ctx := context.Background()
+	hold := testRecord("tenant", "acme", "billing")
+	refused := func(err error) bool {
+		var invalid *InvalidFieldError
+		return errors.As(err, new(*MalformedRecordError)) && errors.As(err, &invalid) && invalid.Field == "reason"
+	}
+	for name, reason := range malformedReasons {
+		t.Run(name, func(t *testing.T) {
+			m, s, v := newMember(t)
+			follow(t, v, newHub(t))
+			if err := m.kv.Put(ctx, mustKey(t, hold.ID), withReason(t, hold, reason)); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			ask := func() {
+				t.Helper()
+				if held, sources, err := v.IsHeld(ctx, "tenant", "acme"); !refused(err) {
+					t.Errorf("IsHeld = %v, %q, %v, want the malformed record", held, sources, err)
+				}
+				if got, err := v.ByTarget(ctx, "tenant", "acme"); !refused(err) {
+					t.Errorf("ByTarget = %+v, %v, want the malformed record", got, err)
+				}
+				if got, err := v.BySource(ctx, "billing"); !refused(err) {
+					t.Errorf("BySource = %+v, %v, want the malformed record", got, err)
+				}
+			}
+			ask()
+			mustPut(t, s, testRecord("tenant", "acme", "abuse"))
+			ask()
+		})
+	}
+}
+
 func TestView_RefusesAnEmptyName(t *testing.T) {
 	ctx := context.Background()
 	_, _, v := newMember(t)

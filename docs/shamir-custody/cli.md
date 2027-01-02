@@ -51,7 +51,7 @@ the holder being enrolled. No share is produced.
 | `--username` | string | holder username; becomes the certificate CN |
 | `--role` | string | `so` (default) or `custodian` |
 | `--csr-file` | path | PEM CSR supplying the holder's public key; its subject and SANs are ignored |
-| `--encryption-kem` | string | HPKE suite of a separate envelope key: `dhkem-p256`, `dhkem-p384`, `dhkem-x25519`, `mlkem768-x25519` |
+| `--encryption-kem` | string | HPKE suite of a separate envelope key, by its name in [HPKE suites](#hpke-suites) |
 | `--encryption-key-file` | path | the separate envelope public key, raw, in the suite's encoding |
 | `--factor` | stringArray | an additional factor: `name` or `name=<json params>`; repeatable |
 | `--designated` | string | the factor fixed at enrolment for the `designated` policy (default `mtls`) |
@@ -59,11 +59,30 @@ the holder being enrolled. No share is produced.
 ```bash
 qrdb barrier officer register --username alice --role so --csr-file alice.csr
 qrdb barrier officer register --username carol --role custodian --csr-file carol.csr \
-     --encryption-kem mlkem768-x25519 --encryption-key-file carol-kem.pub \
+     --encryption-kem DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM \
+     --encryption-key-file carol-kem.pub \
      --factor "fido2=$(cat carol-fido2-enrol.json)" --designated fido2
 ```
 
 The command prints the CA-issued certificate; deliver it to the holder.
+
+#### HPKE suites
+
+A suite is named `<KEM>/<KDF>/<AEAD>`, and the name is matched exactly:
+
+| Suite | Class | In FIPS mode |
+|---|---|---|
+| `DHKEM-P-256/HKDF-SHA-256/AES-256-GCM` | classical | yes |
+| `DHKEM-P-384/HKDF-SHA-384/AES-256-GCM` | classical | yes |
+| `DHKEM-X25519/HKDF-SHA-256/AES-256-GCM` | classical | refused |
+| `DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM` | hybrid | refused |
+| `DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM` | hybrid | yes |
+| `DHKEM-P-384+ML-KEM-1024/HKDF-SHA-384/AES-256-GCM` | hybrid | yes |
+| `ML-KEM-768/HKDF-SHA-256/AES-256-GCM` | post-quantum | yes |
+| `ML-KEM-1024/HKDF-SHA-384/AES-256-GCM` | post-quantum | yes |
+
+An envelope sealed under a hybrid suite stays confidential unless both of its
+halves are broken.
 
 ### `qrdb barrier officer list`
 
@@ -120,12 +139,23 @@ certificate (the root `--cert-file`/`--key-file` flags).
 |---|---|---|
 | `--username` | string | the holder |
 | `--key` | path | PEM private key of the holder's certificate, used to sign the nonce |
-| `--out` | path | where to write the envelope (mode 0600) |
+| `--out` | path | new file for the envelope (mode 0600); an existing file or symlink is refused |
 
 ```bash
 qrdb --cert-file alice.crt --key-file alice.key \
      barrier officer claim --username alice --key alice.key --out alice.env
 ```
+
+The envelope is handed over once, so `--out` is created before the claim is
+sent: a path that cannot be written, or that already exists, is refused and the
+envelope stays claimable. After a rekey, claim the new envelope to a new path. A
+refused claim leaves the empty file it created: remove it, or name another path,
+before the next claim. If writing the envelope fails after the claim, or `--out`
+names another file by then, the command prints the envelope to stdout
+(`EnvelopeBase64`, or `envelope` in JSON and YAML) and exits with an error;
+decode that base64 into a file to use it. If stdout cannot be written, the
+envelope goes to stderr. The command never removes a file, neither its own nor
+one that replaced it at `--out`; the error says what is left there.
 
 ### `qrdb barrier officer claim-begin` / `claim-complete`
 
@@ -133,7 +163,8 @@ The same claim, split for keys that sign outside the CLI (a smart card, an
 HSM). `claim-begin --username` prints the nonce and `SignMessageHex`
 (`sign_message_hex` in JSON). That is the exact share-claim message to sign
 ([api.md](api.md#schemas)): sign those bytes, not the bare nonce.
-`claim-complete --username --nonce-hex --sig-file --out` delivers the envelope.
+`claim-complete --username --nonce-hex --sig-file --out` delivers the envelope,
+with `--out` treated as in `claim`.
 
 ```bash
 qrdb barrier officer claim-begin --username bob --output json   # -> nonce_hex, sign_message_hex

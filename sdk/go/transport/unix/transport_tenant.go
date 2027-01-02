@@ -25,6 +25,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollmentsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/holderconv"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/peertls"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
@@ -290,6 +291,39 @@ func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) 
 		return nil, mapGRPCError("GetTenantRegistration", err)
 	}
 	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
+}
+
+// SetTenantEnrollment sets the enrollment settings req names.
+func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
+	}
+	// Both settings go only to a server that lists enrollment-endorsement as
+	// active: another would store ek_required alone.
+	if err := enrollmentsend.Require(ctx, req, t.Capabilities, int(codes.PermissionDenied)); err != nil {
+		return nil, err
+	}
+
+	resp, err := t.client.TenantSetEnrollment(ctx, &pb.TenantSetEnrollmentRequest{Id: req.TenantID, EkRequired: req.EKRequired, EndorsementEnabled: req.EndorsementEnabled})
+	if err != nil {
+		return nil, mapGRPCError("SetTenantEnrollment", err)
+	}
+	return tenantconv.ToTenantEnrollment(resp), nil
+}
+
+// GetTenantEnrollment reads a tenant's enrollment settings.
+func (t *Transport) GetTenantEnrollment(ctx context.Context, tenantID string) (*transport.TenantEnrollment, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	resp, err := t.client.TenantGetEnrollment(ctx, &pb.TenantGetEnrollmentRequest{Id: tenantID})
+	if err != nil {
+		return nil, mapGRPCError("GetTenantEnrollment", err)
+	}
+	return tenantconv.ToTenantEnrollment(resp), nil
 }
 
 // ---------------------------------------------------------------------------

@@ -50,12 +50,12 @@ func activateTenantUndo(t *testing.T, kv *memKV) {
 // it until an enrolment tells it.
 func TestAdmitReplicaAt_RefusesACandidateNotToldOfAnActivation(t *testing.T) {
 	g, kv := toldCluster(t)
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err, "nothing activated: nothing to be told")
 
 	activateTenantUndo(t, kv)
 	for _, shard := range []uint64{systemShard, dedicatedShard} {
-		_, err = g.AdmitReplicaAt(shard, "n5:7000")
+		_, err = g.AdmitReplicaAt(context.Background(), shard, "n5:7000")
 		var untold *UntoldCandidateError
 		require.ErrorAs(t, err, &untold, "shard %d", shard)
 		assert.Equal(t, UntoldCandidateError{ShardID: shard, Address: "n5:7000", Feature: TenantUndo}, *untold)
@@ -65,7 +65,7 @@ func TestAdmitReplicaAt_RefusesACandidateNotToldOfAnActivation(t *testing.T) {
 
 	// A second enrolment tells it.
 	require.NoError(t, RecordTold(context.Background(), memTellKV{kv}, 5, []feature.Feature{TenantUndo}))
-	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	assert.NoError(t, err)
 }
 
@@ -88,18 +88,18 @@ func TestAdmitReplicaAt_DecidedActivationBindsBeforeItsRecord(t *testing.T) {
 	require.NotNil(t, store)
 
 	decideTenantUndo(t, kv, DecisionWithdrawn)
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err, "a withdrawn decision binds nothing")
 
 	decideTenantUndo(t, kv, DecisionActivated)
 	require.False(t, g.Activated(TenantUndo), "the round is open: no activation yet")
-	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	var untold *UntoldCandidateError
 	require.ErrorAs(t, err, &untold, "a candidate not told of a decided feature is refused")
 	assert.Equal(t, TenantUndo, untold.Feature)
 
 	require.NoError(t, RecordTold(context.Background(), memTellKV{kv}, 5, []feature.Feature{TenantUndo}))
-	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	assert.NoError(t, err, "told, and its release supports the feature")
 }
 
@@ -115,11 +115,11 @@ func TestAdmitReplicaAt_DecidedActivationRefusesACandidateWithoutTheFeature(t *t
 	require.NoError(t, g.StartAdmission(context.Background(), kv, store))
 	store.advertise(t, 9, "n9:7000") // the previous release: no features
 	require.NoError(t, RecordTold(context.Background(), memTellKV{kv}, 9, []feature.Feature{TenantUndo}))
-	_, err := g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n9:7000")
 	require.NoError(t, err, "nothing decided: the candidate is not bound to the feature")
 
 	decideTenantUndo(t, kv, DecisionActivated)
-	_, err = g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+	_, err = g.AdmitReplicaAt(context.Background(), dedicatedShard, "n9:7000")
 	var refused *UnsupportedReplicaError
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, UnsupportedReplicaError{ShardID: dedicatedShard, Address: "n9:7000", Feature: TenantUndo}, *refused)
@@ -130,7 +130,7 @@ func TestAdmitReplicaAt_DecidedActivationRefusesACandidateWithoutTheFeature(t *t
 func TestAdmitReplicaAt_UnreadableDecisionRefuses(t *testing.T) {
 	g, kv := toldCluster(t)
 	require.NoError(t, memTellKV{kv}.Put(context.Background(), decisionKey(TenantUndo), []byte("not json")))
-	_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n5:7000")
 	require.Error(t, err)
 }
 
@@ -141,7 +141,7 @@ func TestAdmitReplicaAt_LedgerRecordStandsForTold(t *testing.T) {
 	g, kv := toldCluster(t)
 	activateTenantUndo(t, kv)
 	markRecorded(t, kv, TenantUndo, 5)
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	assert.NoError(t, err)
 }
 
@@ -150,7 +150,7 @@ func TestAdmitReplicaAt_LedgerRecordStandsForTold(t *testing.T) {
 // between admission and the add is not missed.
 func TestCheckConfigBinding_RefusesAnActivationSinceAdmission(t *testing.T) {
 	g, kv := toldCluster(t)
-	b, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	b, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 	require.NoError(t, g.CheckConfigBinding(systemShard, b))
 
@@ -171,7 +171,7 @@ func TestAdmitReplicaAt_UntoldStoreUnreadableRefuses(t *testing.T) {
 	kv.mu.Lock()
 	kv.listErr = errors.New("store unavailable")
 	kv.mu.Unlock()
-	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	var storeErr *StoreError
 	require.ErrorAs(t, err, &storeErr)
 }

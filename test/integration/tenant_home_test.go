@@ -16,8 +16,9 @@
 package integration_test
 
 // TestTenantHome_RecordsLiveOnlyInTheHomeStore proves, on a real node in each
-// mode, that every isolated tenant keeps its identity records in its home
-// store and none in the system shard, whatever its isolation policy:
+// mode, that every isolated tenant keeps its identity records and its
+// enrollment settings in its home store and none in the system shard, whatever
+// its isolation policy:
 //
 //   - Standalone, a barrier and a volume tenant; in raft mode, a raft, a
 //     barrier and a volume tenant. Raft mode is a one-member cluster, so its
@@ -28,11 +29,12 @@ package integration_test
 //     its home store too.
 //   - The volume and raft tenants are created and written under an
 //     operator-access floor; the barrier tenant under a strict floor.
-//   - Each tenant's user and role are read back through the node's store
-//     resolver -- the home store -- and probed by exact key in the system
-//     shard under every form it could hold a tenant's record in. A shared
-//     tenant's user, written the same way, IS found by the same probe, so
-//     the probe can fail.
+//   - Each tenant's user, role and enrollment settings are read back through
+//     the node's store resolver -- the home store -- and probed by exact key
+//     in the system shard, the one store a node outside the tenant's home
+//     group holds, under every form it could hold a tenant's record in. A
+//     shared tenant's records, written the same way, ARE found by the same
+//     probe, so the probe can fail.
 //   - The node is closed and reopened on the same data directory: every
 //     record is still in its home store and still absent from the system
 //     shard.
@@ -42,16 +44,24 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -77,7 +87,8 @@ var homeCases = []homeCase{
 	{id: "safe", isolation: tenant.IsolationBarrier, floor: tenant.ClusterIsolationPolicyStrict},
 }
 
-// homeRecords are the exact keys one tenant's user and role occupy.
+// homeRecords are the exact keys one tenant's user, role and enrollment
+// settings occupy.
 type homeRecords struct {
 	tenantID string
 	keys     []string
@@ -99,7 +110,7 @@ func TestTenantHome_RecordsLiveOnlyInTheHomeStore(t *testing.T) {
 			name:   "standalone",
 			config: homeNodeConfig,
 			open: func(ctx context.Context, cfg *qrdbconfig.Config) (*qrdbnode.Node, error) {
-				return qrdbnode.NewStandaloneNode(ctx, cfg, nil, homeNodeOptions()...)
+				return qrdbnode.NewStandaloneNode(ctx, cfg, homeServerOptions(), homeNodeOptions()...)
 			},
 		},
 		{
@@ -119,7 +130,7 @@ func TestTenantHome_RecordsLiveOnlyInTheHomeStore(t *testing.T) {
 			},
 			open: func(ctx context.Context, cfg *qrdbconfig.Config) (*qrdbnode.Node, error) {
 				members := map[uint64]string{1: cfg.Raft.RaftAddress}
-				return qrdbnode.NewClusteredNode(ctx, cfg, members, nil, homeNodeOptions()...)
+				return qrdbnode.NewClusteredNode(ctx, cfg, members, homeServerOptions(), homeNodeOptions()...)
 			},
 		},
 	}
@@ -143,12 +154,14 @@ func TestTenantHome_RecordsLiveOnlyInTheHomeStore(t *testing.T) {
 				t.Fatalf("tenant service %T cannot set the cluster floor", svc.Tenant)
 			}
 
-			// The control: a shared tenant's user is in the system shard,
-			// found by the same exact-key probe the isolated tenants must fail.
+			// The control: a shared tenant's enrollment settings are in the
+			// system shard, in the tenant's identity namespace, found by the
+			// same exact-key probe the isolated tenants must fail.
 			onboardHomeTenant(t, n, "shared", tenant.IsolationPrefix)
 			shared := writeHomeRecords(t, n, "shared")
-			if found := systemShardHolds(t, n, shared); len(found) == 0 {
-				t.Fatalf("the probe found none of the shared tenant's records %v in the system shard; it cannot fail", shared.keys)
+			control := tenant.IdentityNamespace("shared") + enrollmentRecordKey("shared")
+			if found := systemShardHolds(t, n, shared); !slices.Contains(found, control) {
+				t.Fatalf("the probe found %q in the system shard, not the shared tenant's enrollment settings %q; it cannot fail for them", found, control)
 			}
 
 			// The node starts with no floor; each case sets the one it runs
@@ -205,6 +218,12 @@ func homeNodeConfig(t *testing.T) *qrdbconfig.Config {
 	return cfg
 }
 
+// homeServerOptions gives a node an audit logger, which a change of
+// enrollment.endorsement_enabled needs.
+func homeServerOptions() []server.ServerOption {
+	return []server.ServerOption{server.WithAuditLogger(audit.NewRingBuffer(256))}
+}
+
 // homeNodeOptions entitles tenants to every isolation type.
 func homeNodeOptions() []qrdbnode.NodeOption {
 	return []qrdbnode.NodeOption{
@@ -253,6 +272,9 @@ func onboardHomeTenant(t *testing.T, n *qrdbnode.Node, tenantID string, isolatio
 	if err != nil {
 		t.Fatalf("NewCSR: %v", err)
 	}
+	if isolation == tenant.IsolationRaft {
+		waitForEmbeddedRaftTenantFeatures(t, n)
+	}
 	if _, err := n.Services().TenantOnboarding.OnboardTenant(context.Background(), &service.OnboardTenantRequest{
 		ID:                tenantID,
 		Name:              tenantID,
@@ -265,8 +287,37 @@ func onboardHomeTenant(t *testing.T, n *qrdbnode.Node, tenantID string, isolatio
 	}
 }
 
-// writeHomeRecords creates a role and a user bound to it in tenantID, through
-// the node's own IAM services, and returns the keys they occupy.
+// waitForEmbeddedRaftTenantFeatures is waitForRaftTenantFeatures for a node in
+// this process with every listener off.
+func waitForEmbeddedRaftTenantFeatures(t *testing.T, n *qrdbnode.Node) {
+	t.Helper()
+	waitForEmbeddedFeatures(t, n, raftTenantFeatures...)
+}
+
+// waitForEmbeddedFeatures waits until a node in this process with every
+// listener off reports each of features active: it reads the node's capability
+// report from its admin service.
+func waitForEmbeddedFeatures(t *testing.T, n *qrdbnode.Node, features ...feature.Feature) {
+	t.Helper()
+	var active []string
+	var err error
+	if !pollUntil(90*time.Second, 200*time.Millisecond, func() bool {
+		caps, capErr := n.AdminService().Capabilities(context.Background())
+		if err = capErr; err != nil {
+			return false
+		}
+		active = caps.ActiveFeatures
+		return !slices.ContainsFunc(features, func(f feature.Feature) bool {
+			return !slices.Contains(active, string(f))
+		})
+	}) {
+		t.Fatalf("the node did not report %v active: active %v, err %v", features, active, err)
+	}
+}
+
+// writeHomeRecords creates a role and a user bound to it in tenantID and sets
+// the tenant's enrollment settings, through the node's own services, and
+// returns the keys they occupy.
 func writeHomeRecords(t *testing.T, n *qrdbnode.Node, tenantID string) homeRecords {
 	t.Helper()
 	ctx := tenant.WithTenantID(context.Background(), tenantID)
@@ -283,18 +334,33 @@ func writeHomeRecords(t *testing.T, n *qrdbnode.Node, tenantID string) homeRecor
 	if err != nil {
 		t.Fatalf("CreateUser(%s): %v", tenantID, err)
 	}
+	waitForEmbeddedFeatures(t, n, featuregate.EnrollmentEndorsement)
+	ekRequired, endorsementEnabled := false, true
+	if _, err := svc.TenantEnrollment.Set(ctx, tenantID, enrollpolicy.Change{
+		EKRequired: &ekRequired, EndorsementEnabled: &endorsementEnabled,
+	}); err != nil {
+		t.Fatalf("set the enrollment settings of %s: %v", tenantID, err)
+	}
 	return homeRecords{tenantID: tenantID, keys: []string{
 		user.PrimaryRecordKey(u.ID),
 		"__sys:user_idx/username/" + tenantID + "/alice",
 		"__sys:roles/id/" + r.ID,
 		"__sys:role_idx/name/" + tenantID + "/reader",
+		enrollmentRecordKey(tenantID),
 	}}
+}
+
+// enrollmentRecordKey is the key of tenantID's enrollment settings in the
+// store its identity records are in.
+func enrollmentRecordKey(tenantID string) string {
+	return "__sys:enrollment/" + tenantID
 }
 
 // systemShardHolds returns every form of recs' keys the system shard holds:
 // as is, in the tenant's prefix keyspace, or in the tenant's or the system
-// tenant's identity namespace. Each probe is
-// one exact-key read.
+// tenant's identity namespace. Each probe is one exact-key read, and a read
+// that fails other than by key not found fails the test: it says nothing about
+// the key.
 func systemShardHolds(t *testing.T, n *qrdbnode.Node, recs homeRecords) []string {
 	t.Helper()
 	kv := n.Services().KV
@@ -306,9 +372,13 @@ func systemShardHolds(t *testing.T, n *qrdbnode.Node, recs homeRecords) []string
 			tenant.IdentityNamespace(recs.tenantID) + key,
 			tenant.IdentityNamespace("system") + key,
 		} {
-			v, err := kv.Get(context.Background(), form)
-			if err == nil && v != nil {
+			_, err := kv.Get(context.Background(), form)
+			var absent *service.KeyNotFoundError
+			switch {
+			case err == nil:
 				found = append(found, form)
+			case !errors.As(err, &absent):
+				t.Fatalf("%s: read %q from the system shard: %v", recs.tenantID, form, err)
 			}
 		}
 	}
