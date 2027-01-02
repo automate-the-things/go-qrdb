@@ -1403,7 +1403,7 @@ func TestLogService_KeyWrites_RefusedBeforeKeyFeatureActive(t *testing.T) {
 	inner, cmds := rotateHost(desc)
 	device := newHSMProvider()
 	svc, err := NewLogService(LogServiceConfig{
-		Resolver:  &fixedShardResolver{host: &featureHost{mockHost: inner, active: map[feature.Feature]bool{featuregate.VerifiableLog: true}}, shardID: 4},
+		Resolver:  &fixedShardResolver{host: &featureHost{mockHost: inner, active: map[feature.Feature]bool{featuregate.VerifiableLog: true, featuregate.VerifiableLogData: true}}, shardID: 4},
 		Databases: noDatabases(t),
 		Signers:   device,
 	})
@@ -1654,7 +1654,7 @@ func TestLogService_ProveConsistency_Refusals(t *testing.T) {
 
 func TestLogService_Head_ReadsTheHead(t *testing.T) {
 	svc := newTestLogService(t, readHost(func(interface{}) (interface{}, error) {
-		return &vlog.Head{Size: 6, Root: []byte{9}}, nil
+		return &vlog.CosignedHead{Head: vlog.Head{Size: 6, Root: []byte{9}}}, nil
 	}), nil)
 	resp, err := svc.Head(acmeCtx(), &HeadRequest{LogRef: testLogRef})
 	if err != nil || resp.Head.Size != 6 || !bytes.Equal(resp.Head.Root, []byte{9}) {
@@ -3005,7 +3005,7 @@ func TestLogService_IncarnationWritesWaitForDropFeature(t *testing.T) {
 		}
 		return svc
 	}
-	mixed := newSvc(&featureHost{mockHost: g.host(t), active: map[feature.Feature]bool{featuregate.VerifiableLog: true, featuregate.VerifiableLogKeys: true}})
+	mixed := newSvc(&featureHost{mockHost: g.host(t), active: map[feature.Feature]bool{featuregate.VerifiableLog: true, featuregate.VerifiableLogKeys: true, featuregate.VerifiableLogData: true}})
 	upgraded := newSvc(&gatedHost{mockHost: g.host(t), enabled: map[uint64]bool{1: true}})
 	ctx := acmeCtx()
 	live := createAcmeLedger(t, mgr)

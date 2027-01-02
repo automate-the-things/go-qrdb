@@ -107,6 +107,7 @@ var operationPermissions = map[string]permission.Permission{
 	"IndexDrop":   permission.IndexDrop,
 	"IndexQuery":  permission.IndexQuery,
 	"IndexScan":   permission.IndexScan,
+	"IndexPage":   permission.IndexScan,
 	"IndexList":   permission.IndexList,
 
 	// Timeseries
@@ -189,6 +190,7 @@ var operationPermissions = map[string]permission.Permission{
 	"VlogProveConsistency": permission.VlogProof,
 	"VlogHead":             permission.VlogHead,
 	"VlogSignHead":         permission.VlogSignHead,
+	"VlogAddCosignatures":  permission.VlogCosign,
 	"VlogRotateKey":        permission.VlogSignHead,
 	"VlogExpireBodies":     permission.VlogExpire,
 

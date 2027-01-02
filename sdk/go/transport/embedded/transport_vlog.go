@@ -71,6 +71,8 @@ func (t *Transport) VlogCreate(ctx context.Context, req *vlogwire.CreateRequest)
 		VerifierKeys:      req.VerifierKeys,
 		AllowExpireBodies: req.AllowExpireBodies,
 		SigningKeyType:    req.SigningKeyType,
+		Cosigners:         req.Cosigners,
+		CosignThreshold:   req.CosignThreshold,
 	})
 	if err != nil {
 		return nil, translateError(err)
@@ -144,17 +146,18 @@ func (t *Transport) VlogProveConsistency(ctx context.Context, req *vlogwire.Cons
 	return &vlogwire.ConsistencyProof{Size1: resp.Size1, Size2: resp.Size2, Hashes: resp.Hashes}, nil
 }
 
-// VlogHead returns a log's current head and latest checkpoint.
-func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+// VlogHead returns a log's current head, the checkpoint asked for and the
+// report on its cosignatures.
+func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	ctx, svc, err := t.vlogAdmit(ctx, "VlogHead", nilIfNil(req))
 	if err != nil {
 		return nil, err
 	}
-	resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: t.vlogRef(req.Log)})
+	resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: t.vlogRef(req.Log), Cosigned: req.Cosigned})
 	if err != nil {
 		return nil, translateError(err)
 	}
-	return vlogwire.HeadOf(resp.Head), nil
+	return vlogwire.HeadOf(resp.Head, resp.Report), nil
 }
 
 // VlogSignHead signs a log's current head.
@@ -168,6 +171,19 @@ func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) 
 		return nil, translateError(err)
 	}
 	return &vlogwire.SignHeadResult{Head: resp.Head, Checkpoint: resp.Checkpoint}, nil
+}
+
+// VlogAddCosignatures stores cosignatures with the checkpoint they cover.
+func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	ctx, svc, err := t.vlogAdmit(ctx, "VlogAddCosignatures", nilIfNil(req))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.AddCosignatures(ctx, &service.AddCosignaturesRequest{LogRef: t.vlogRef(req.Log), Checkpoint: req.Checkpoint})
+	if err != nil {
+		return nil, translateError(err)
+	}
+	return &vlogwire.AddCosignaturesResult{Checkpoint: resp.Checkpoint, Report: vlogwire.Report(resp.Report)}, nil
 }
 
 // VlogRotateKey rotates a log's head-signing key.

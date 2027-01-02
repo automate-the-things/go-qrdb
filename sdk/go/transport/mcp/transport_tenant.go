@@ -24,6 +24,7 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollmentsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/placementsend"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantinit"
 )
@@ -369,22 +370,24 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 	}
 
 	args := map[string]any{
-		"id":                      req.TenantID,
-		"max_databases":           req.Quotas.MaxDatabases,
-		"max_raft_groups":         req.Quotas.MaxRaftGroups,
-		"max_replicas_per_group":  req.Quotas.MaxReplicasPerGroup,
-		"max_total_replicas":      req.Quotas.MaxTotalReplicas,
-		"max_collections":         req.Quotas.MaxCollections,
-		"max_keys":                req.Quotas.MaxKeys,
-		"max_storage_bytes":       req.Quotas.MaxStorageBytes,
-		"max_database_size_bytes": req.Quotas.MaxDatabaseSizeBytes,
-		"max_users":               req.Quotas.MaxUsers,
-		"max_roles":               req.Quotas.MaxRoles,
-		"max_certificates":        req.Quotas.MaxCertificates,
-		"max_backups":             req.Quotas.MaxBackups,
-		"max_vector_dims":         req.Quotas.MaxVectorDims,
-		"max_ts_metrics":          req.Quotas.MaxTSMetrics,
-		"max_sqlite_databases":    req.Quotas.MaxSQLiteDatabases,
+		"id":                       req.TenantID,
+		"max_databases":            req.Quotas.MaxDatabases,
+		"max_raft_groups":          req.Quotas.MaxRaftGroups,
+		"max_replicas_per_group":   req.Quotas.MaxReplicasPerGroup,
+		"max_total_replicas":       req.Quotas.MaxTotalReplicas,
+		"max_collections":          req.Quotas.MaxCollections,
+		"max_keys":                 req.Quotas.MaxKeys,
+		"max_storage_bytes":        req.Quotas.MaxStorageBytes,
+		"max_database_size_bytes":  req.Quotas.MaxDatabaseSizeBytes,
+		"max_users":                req.Quotas.MaxUsers,
+		"max_roles":                req.Quotas.MaxRoles,
+		"max_certificates":         req.Quotas.MaxCertificates,
+		"max_backups":              req.Quotas.MaxBackups,
+		"max_vector_dims":          req.Quotas.MaxVectorDims,
+		"max_ts_metrics":           req.Quotas.MaxTSMetrics,
+		"system_barrier_quota":     req.Quotas.SystemBarrierQuota,
+		"max_dedicated_wal_groups": req.Quotas.MaxDedicatedWALGroups,
+		"max_sqlite_databases":     req.Quotas.MaxSQLiteDatabases,
 	}
 
 	text, err := t.callTool(ctx, "qrdb_tenant_update_quotas", args)
@@ -464,9 +467,18 @@ func (t *Transport) SetTenantEnrollment(ctx context.Context, req *transport.SetT
 	if req == nil {
 		return nil, &transport.RequestError{Method: "SetTenantEnrollment", Err: &transport.NilRequestError{}}
 	}
+	// Both settings go only to a server that lists enrollment-endorsement as
+	// active: another would store ek_required alone.
+	if err := enrollmentsend.Require(ctx, req, t.Capabilities, permissionDeniedStatus); err != nil {
+		return nil, err
+	}
+
 	args := map[string]any{"id": req.TenantID}
 	if req.EKRequired != nil {
 		args["ek_required"] = *req.EKRequired
+	}
+	if req.EndorsementEnabled != nil {
+		args["endorsement_enabled"] = *req.EndorsementEnabled
 	}
 	var out transport.TenantEnrollment
 	if err := t.callTenantSetting(ctx, "SetTenantEnrollment", "qrdb_tenant_set_enrollment", args, &out); err != nil {

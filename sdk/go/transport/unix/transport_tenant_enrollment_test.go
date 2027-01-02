@@ -23,9 +23,11 @@ import (
 )
 
 func TestTenantEnrollment(t *testing.T) {
-	enrollmenttest.Run(t, func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service) enrollmenttest.Client {
+	enrollmenttest.RunRemote(t, func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service, active []string) enrollmenttest.Client {
 		t.Helper()
-		tr, cleanup := startAuthServer(t, unixserver.WithTenantService(tenants), unixserver.WithTenantEnrollment(svc))
+		admin := newMockAdminService()
+		admin.activeFeatures = active
+		tr, cleanup := startAuthServer(t, unixserver.WithAdminService(admin), unixserver.WithTenantService(tenants), unixserver.WithTenantEnrollment(svc))
 		t.Cleanup(cleanup)
 		return tr
 	})

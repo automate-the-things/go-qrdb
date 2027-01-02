@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/transparency-dev/merkle/proof"
@@ -96,6 +97,131 @@ func ReadHead(r storage.Reader, id LogID) (*Head, error) {
 		return nil, &TableReadError{Err: err}
 	}
 	return head, nil
+}
+
+// MaxCosignedHeadScan caps how many checkpoints a read of the newest cosigned
+// one looks at, from the latest down: cosigners that fell silent long ago must
+// not make one read walk every checkpoint of the log.
+const MaxCosignedHeadScan = 1000
+
+// CosignedHead is a log's head and what the cosignatures stored with its
+// checkpoint amount to.
+type CosignedHead struct {
+	Head
+
+	// Report is the report on Head.Checkpoint, nil when the log has no
+	// cosigners. Without a checkpoint it names only the threshold.
+	Report *CosignReport
+}
+
+// ReadCosignedHead returns id's head and the report on its latest checkpoint,
+// or, when cosigned is set, on the newest checkpoint that meets the log's
+// threshold. No checkpoint is returned when none of the latest
+// MaxCosignedHeadScan does.
+func ReadCosignedHead(r storage.Reader, id LogID, cosigned bool) (*CosignedHead, error) {
+	head, err := ReadHead(r, id)
+	if err != nil {
+		return nil, err
+	}
+	desc, err := readDescriptor(r.Get, id)
+	if err != nil {
+		return nil, err
+	}
+	out := &CosignedHead{Head: *head}
+	if len(desc.Cosigners) > 0 {
+		out.Report = &CosignReport{Threshold: desc.CosignThreshold}
+	}
+	if !cosigned {
+		if out.Report != nil && head.Checkpoint != nil {
+			out.Report, err = desc.storedReport(checkpointKey(id, head.CheckpointSize), head.Checkpoint)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	out.Checkpoint, out.CheckpointSize = nil, 0
+	if out.Report == nil {
+		return out, nil
+	}
+	if err := desc.newestCosigned(r, id, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// newestCosigned sets out's checkpoint and report to the newest checkpoint of
+// id that meets the threshold, leaving both when there is none to find.
+func (d Descriptor) newestCosigned(r storage.Reader, id LogID, out *CosignedHead) (err error) {
+	prefix := checkpointPrefix(id)
+	it := r.NewIterator(&storage.IteratorOptions{LowerBound: prefix, UpperBound: prefixEnd(prefix)})
+	defer func() {
+		if cerr := it.Close(); err == nil && cerr != nil {
+			err = &TableReadError{Err: cerr}
+		}
+	}()
+	ok := it.SeekToLast()
+	for n := 0; ok && it.Valid() && n < MaxCosignedHeadScan; n++ {
+		key := bytes.Clone(it.Key())
+		size, wellFormed := uint64Suffix(key, prefix)
+		if !wellFormed {
+			return &CorruptTableError{Key: string(key), Reason: "malformed checkpoint key"}
+		}
+		note := bytes.Clone(it.Value())
+		c, err := ParseCheckpoint(note)
+		if err != nil {
+			return &CorruptTableError{Key: string(key), Reason: err.Error()}
+		}
+		// Only a note with enough lines is worth verifying.
+		if d.holdsThreshold(c) {
+			report, err := d.storedReport(key, note)
+			if err != nil {
+				return err
+			}
+			if report.Cosigned {
+				out.Checkpoint, out.CheckpointSize, out.Report = note, size, report
+				return nil
+			}
+		}
+		ok = it.Prev()
+	}
+	if err := it.Error(); err != nil {
+		return &TableReadError{Err: err}
+	}
+	return nil
+}
+
+// holdsThreshold reports whether c holds a line of every key of at least
+// CosignThreshold parties. It verifies none of them.
+func (d Descriptor) holdsThreshold(c *Checkpoint) bool {
+	parties := make(map[string]bool, len(d.Cosigners))
+	for _, k := range d.Cosigners {
+		alg := cosignAlgorithms[k.Type]
+		hash := cosignatureKeyID(k.Name, alg.typeByte, k.PublicKey)
+		held := slices.ContainsFunc(c.Signatures, func(s NoteSignature) bool {
+			return s.KeyName == k.Name && s.KeyHash == hash
+		})
+		if all, seen := parties[k.Party]; !seen || all {
+			parties[k.Party] = held
+		}
+	}
+	met := 0
+	for _, all := range parties {
+		if all {
+			met++
+		}
+	}
+	return met >= d.CosignThreshold
+}
+
+// storedReport is Cosigned on a note read from key. Every line was verified
+// before it was stored, so one that fails now is damage to the table.
+func (d Descriptor) storedReport(key, note []byte) (*CosignReport, error) {
+	report, err := d.Cosigned(note)
+	if err != nil {
+		return nil, &CorruptTableError{Key: string(key), Reason: err.Error()}
+	}
+	return &report, nil
 }
 
 // ReadCheckpoint returns id's signed checkpoint for a tree of size, nil when

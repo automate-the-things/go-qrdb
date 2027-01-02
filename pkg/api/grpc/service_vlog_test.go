@@ -149,6 +149,13 @@ func (f *recordingLogService) SignHead(ctx context.Context, req *service.SignHea
 	}, nil
 }
 
+func (f *recordingLogService) AddCosignatures(ctx context.Context, req *service.AddCosignaturesRequest) (*service.AddCosignaturesResponse, error) {
+	if err := f.record(ctx, "AddCosignatures", req.LogRef); err != nil {
+		return nil, err
+	}
+	return &service.AddCosignaturesResponse{Checkpoint: req.Checkpoint}, nil
+}
+
 func (f *recordingLogService) RotateKey(ctx context.Context, req *service.RotateKeyRequest) (*service.RotateKeyResponse, error) {
 	if err := f.record(ctx, "RotateKey", req.LogRef); err != nil {
 		return nil, err
@@ -211,6 +218,10 @@ func vlogMethods() []vlogMethod {
 			func(s *qrdbServiceServer, ctx context.Context, r any) (any, error) {
 				return s.VlogExpireBodies(ctx, r.(*pb.VlogExpireBodiesRequest))
 			}},
+		{"VlogAddCosignatures", pb.QRDBService_VlogAddCosignatures_FullMethodName, &pb.VlogAddCosignaturesRequest{Log: "audit", Checkpoint: []byte("note")}, "AddCosignatures",
+			func(s *qrdbServiceServer, ctx context.Context, r any) (any, error) {
+				return s.VlogAddCosignatures(ctx, r.(*pb.VlogAddCosignaturesRequest))
+			}},
 		{"VlogRotateKey", pb.QRDBService_VlogRotateKey_FullMethodName,
 			&pb.VlogRotateKeyRequest{Log: "audit", SigningKeyType: pb.VlogSignatureType_VLOG_SIGNATURE_TYPE_ED25519}, "RotateKey",
 			func(s *qrdbServiceServer, ctx context.Context, r any) (any, error) {
@@ -245,11 +256,12 @@ var vlogRoleGrants = map[string]map[string]bool{
 	role.RoleNameAdmin: {
 		"VlogCreate": true, "VlogList": true, "VlogAppend": true, "VlogGet": true,
 		"VlogProveInclusion": true, "VlogProveConsistency": true, "VlogHead": true, "VlogExpireBodies": true,
+		"VlogAddCosignatures": true,
 	},
 	role.RoleNameOperator: {
 		"VlogList": true, "VlogAppend": true, "VlogGet": true,
 		"VlogProveInclusion": true, "VlogProveConsistency": true, "VlogHead": true, "VlogSignHead": true,
-		"VlogRotateKey": true,
+		"VlogRotateKey": true, "VlogAddCosignatures": true,
 	},
 	role.RoleNameUser: {
 		"VlogList": true, "VlogAppend": true, "VlogGet": true,

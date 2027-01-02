@@ -81,7 +81,7 @@ func (r *RegularStateMachine) lookupIndex(query interface{}) (interface{}, bool,
 		if r.indexManager == nil {
 			return nil, true, &ServiceNotConfiguredError{Service: "index"}
 		}
-		return nil, true, &index.PageUnsupportedError{IndexName: q.IndexName, Reason: indexPageUnsupportedReason}
+		return nil, true, refuseIndexPage(r.indexManager, q.IndexName)
 
 	case index.IndexListRequest:
 		if r.indexManager == nil {

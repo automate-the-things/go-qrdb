@@ -31,7 +31,11 @@ var _ transport.DatabaseClient = (*Transport)(nil)
 // ---------------------------------------------------------------------------
 
 // CreateDatabase creates a new database with the specified engine and storage
-// backend. Maps to POST /v1/databases with a JSON request body.
+// backend. Maps to POST /v1/databases with a JSON request body, which has no
+// mode and no connection: a request that sets either is refused with a
+// *transport.ConfigError naming the field, and nothing is sent. A barrier
+// passphrase over plain HTTP is refused before that, with a
+// *transport.BarrierSecretRequiresTLSError.
 func (t *Transport) CreateDatabase(ctx context.Context, req transport.CreateDatabaseRequest) (*transport.DatabaseInfo, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
@@ -39,6 +43,12 @@ func (t *Transport) CreateDatabase(ctx context.Context, req transport.CreateData
 	ctx, err := t.guardSecret(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if req.Mode != "" {
+		return nil, &transport.ConfigError{Field: "mode", Reason: "the REST create request does not carry it"}
+	}
+	if req.Connection != nil {
+		return nil, &transport.ConfigError{Field: "connection", Reason: "the REST create request does not carry it"}
 	}
 
 	var info transport.DatabaseInfo
@@ -48,15 +58,26 @@ func (t *Transport) CreateDatabase(ctx context.Context, req transport.CreateData
 	return &info, nil
 }
 
+// listedDatabaseName is the one database name GET /v1/databases/{name} does not
+// reach: GET /v1/databases/list is the listing. Its database is read at
+// GET /v1/databases/{name}/info.
+const listedDatabaseName = "list"
+
 // GetDatabase returns information about a specific database by name.
 // Maps to GET /v1/databases/{name}. Returns DatabaseNotFoundError when
 // the server responds with 404.
+//
+// A database named list is read at GET /v1/databases/{name}/info, which answers
+// the same: GET /v1/databases/list is the listing.
 func (t *Transport) GetDatabase(ctx context.Context, name string) (*transport.DatabaseInfo, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
 
 	reqURL := t.baseURL + "/v1/databases/" + url.PathEscape(name)
+	if name == listedDatabaseName {
+		reqURL += "/info"
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, &transport.RequestError{Method: "GetDatabase", Err: err}

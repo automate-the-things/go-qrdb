@@ -542,22 +542,23 @@ database_defaults:
   backend: raft
   replicas: 3
   raft:
-    clusterMode: distributed
+    cluster_mode: distributed
     state_storage: pebble
 ```
 
 | Field                | Type   | Default | Required | Description |
 |----------------------|--------|---------|----------|-------------|
 | `backend`            | string | `""`    | no       | Backend of a database created without one; empty selects the run mode's default (raft in raft mode, pebble in standalone mode) |
-| `replicas`           | int    | `0`     | no       | Replication factor of a raft database created without one; zero selects one |
-| `raft.clusterMode`   | string | `""`    | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` in a block the request did not carry |
-| `raft.state_storage` | string | `""`    | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty selects `pebble` at binding |
+| `replicas`           | int    | `1`     | no       | Replication factor of a raft database created without one; zero selects one |
+| `raft.cluster_mode`  | string | `none`  | no       | Cluster mode recorded in a raft database's `raft` block when it names none; empty records `none` in a block the request did not carry |
+| `raft.state_storage` | string | `pebble` | no       | State storage recorded in a raft database's `raft` block (`raft.state_storage`) when it names none; empty selects `pebble` at binding |
 
 **Validation rules:**
 
 - `backend`, when non-empty, must be one of: `memory`, `file`, `pebble`, `raft`, `objstore`.
 - `replicas` must not be negative (>= 0).
-- `raft.clusterMode`, when non-empty, must be one of: `none`, `local`, `distributed`.
+- `raft.cluster_mode`, when non-empty, must be one of: `none`, `local`, `distributed`.
+- `raft.clusterMode`, the spelling of earlier alpha releases, is refused as an unknown key.
 - `raft.state_storage`, when non-empty, must be one of: `pebble`, `file`, `memory`.
 - `replicas` and `raft.*` apply only to a database whose backend is `raft`.
 
@@ -573,7 +574,7 @@ Configures the underlying storage backend.
 | `cache_size`     | int64  | `0`      | no       | PebbleDB block cache size in bytes                |
 | `wal_dir`        | string | `""`     | no       | Separate directory for the PebbleDB WAL           |
 | `max_open_files` | int    | `0`      | no       | Maximum number of open files for PebbleDB         |
-| `max_open_homes` | int    | `0`      | no       | Most tenant homes a standalone node keeps open    |
+| `max_open_homes` | int    | `128`    | no       | Most tenant homes a standalone node keeps open    |
 | `volume_pools`   | []VolumePoolConfig | `[]` | no | Map of this node's local mounts to catalog pool names; see [volume-pools](volume-pools/user.md#2-map-it-on-each-node) |
 | `allow_degraded_volume_boot` | bool | `false` | no | Start even when a `volume_pools` entry fails to open, skipping only that pool's databases (`--allow-degraded-volume-boot`) |
 | `objstore`       | ObjstoreConfig | — | no | Object-storage backend settings, used when a backend is `objstore`; see [storage-engines](storage-engines/engineering.md#configuration) |
@@ -1001,7 +1002,7 @@ such a tenant ID before the tenant exists. The value itself must be a bare host 
 - `separation_of_duties` selects the RBAC posture:
   - **`false` (default, standard):** the bootstrap `admin` is also granted the `owner` role (full operational authority — `permission.All()`), so a single identity runs the entire database. This is the convenient posture for commercial deployments with no regulatory separation-of-duties requirement.
   - **`true` (strict):** the canonical six-role FIPS 140-3 / PCI-DSS least-privilege model is enforced — `admin` is control-plane only, the data plane requires the `operator` role, governance requires the `SO` role, and the SO→crypto deny-list applies. The `owner` role is neither seeded nor assigned.
-  - This setting only **raises** strictness. A binary built in FIPS 140-3 mode (`GOFIPS140=latest`, i.e. `crypto/fips140.Enabled()` is true) — or run with `GODEBUG=fips140=on` — is **always** strict regardless of this flag, so a FIPS deployment cannot be relaxed into the standard posture. The `owner` role is additionally voided by the RBAC authorizer under strict mode as defense-in-depth.
+  - This setting only **raises** strictness. A binary built in FIPS 140-3 mode (with a `GOFIPS140` module, i.e. `crypto/fips140.Enabled()` is true) — or run with `GODEBUG=fips140=on` — is **always** strict regardless of this flag, so a FIPS deployment cannot be relaxed into the standard posture. The `owner` role is additionally voided by the RBAC authorizer under strict mode as defense-in-depth.
 
 ---
 
@@ -1339,6 +1340,12 @@ unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 `allowed_barrier_modes`, `allowed_volume_pools`, `allow_replicated_audit`,
 `allow_sqlite_vfs` (the tenant may create sqlite-vfs databases)
 (the booleans default `false`, the lists empty).
+
+Planned (SPEC row `system-barrier-tenant-keys`): the node key
+`tenant.allow_system_barrier_keys`, default `false`, read from the file or from
+`QRDB_TENANT_ALLOW_SYSTEM_BARRIER_KEYS`, with or without a file. While it is `false`,
+`allow_system_managed_barrier` and a `system_barrier_quota` other than `0` are
+refused here and in every grant.
 
 **Vector namespace creation and the cluster isolation-policy floor**
 ([docs/multi-tenancy/architecture.md#the-isolation-policy](multi-tenancy/architecture.md#the-isolation-policy)):

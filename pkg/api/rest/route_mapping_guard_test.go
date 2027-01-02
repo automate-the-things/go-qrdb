@@ -251,7 +251,7 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/index/create", permission.IndexCreate},
 		{"POST", "/index/drop", permission.IndexDrop},
 		{"GET", "/index/query", permission.IndexQuery},
-		{"GET", "/index/scan", permission.IndexScan},
+		{"POST", "/index/scan", permission.IndexScan},
 		{"GET", "/index/list", permission.IndexList},
 
 		// TimeSeries, including the per-metric family.
@@ -315,6 +315,7 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"GET", "/vlog/proof/consistency", permission.VlogProof},
 		{"GET", "/vlog/head", permission.VlogHead},
 		{"POST", "/vlog/head/sign", permission.VlogSignHead},
+		{"POST", "/vlog/cosignatures", permission.VlogCosign},
 		{"POST", "/vlog/key/rotate", permission.VlogSignHead},
 		{"POST", "/vlog/expire", permission.VlogExpire},
 
@@ -438,6 +439,7 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/v1/databases", permission.DatabasesCreate},
 		{"GET", "/v1/databases/list", permission.DatabasesList},
 		{"GET", "/v1/databases/mydb", permission.DatabasesRead},
+		{"GET", "/v1/databases/mydb/info", permission.DatabasesRead},
 		{"DELETE", "/v1/databases/mydb", permission.DatabasesDelete},
 		{"PATCH", "/v1/databases/mydb/barrier", permission.DatabasesUpdate},
 		{"PATCH", "/v1/databases/mydb/connection", permission.DatabasesUpdate},

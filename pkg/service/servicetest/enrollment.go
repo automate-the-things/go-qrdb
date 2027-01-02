@@ -24,15 +24,18 @@ import (
 
 // NewTenantEnrollment builds the real enrollment-settings service for the
 // tenants tenants knows, each with its own in-memory store. l receives its
-// audit events. Every change of a tenant named in contended loses to another
+// audit events; for a nil l they go to a ring buffer of its own. Every change of a tenant named in contended loses to another
 // writer.
 func NewTenantEnrollment(t testing.TB, tenants enrollpolicy.TenantLookup, l audit.AuditLogger, contended ...string) *enrollpolicy.Service {
 	t.Helper()
+	if l == nil {
+		l = audit.NewRingBuffer(64)
+	}
 	resolver := &memoryResolver{stores: map[string]kvstore.KVStore{}}
 	for _, id := range contended {
 		resolver.stores[id] = losingStore{kvstore.NewMemoryKVStore()}
 	}
-	svc, err := enrollpolicy.NewService(resolver, tenants, enrollpolicy.WithAuditLogger(l))
+	svc, err := enrollpolicy.NewService(resolver, tenants, nil, enrollpolicy.WithAuditLogger(l))
 	if err != nil {
 		t.Fatalf("NewTenantEnrollment: %v", err)
 	}

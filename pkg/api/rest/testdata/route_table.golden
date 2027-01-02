@@ -39,7 +39,6 @@ GET /groups/{id}
 GET /health
 GET /index/list
 GET /index/query
-GET /index/scan
 GET /kv
 GET /kv/*
 GET /kv/range
@@ -99,6 +98,7 @@ GET /v1/databases/list
 GET /v1/databases/{name}
 GET /v1/databases/{name}/barrier/officers
 GET /v1/databases/{name}/barrier/status
+GET /v1/databases/{name}/info
 GET /v1/dek/keys
 GET /v1/dek/status
 GET /v1/embedding/models
@@ -161,6 +161,7 @@ POST /groups/members/add
 POST /groups/members/remove
 POST /index/create
 POST /index/drop
+POST /index/scan
 POST /invitations/redeem
 POST /kv/compact
 POST /kv/compare-and-delete
@@ -315,6 +316,7 @@ POST /vector/search/metadata
 POST /vector/search/similar
 POST /vector/upsert
 POST /vlog/append
+POST /vlog/cosignatures
 POST /vlog/expire
 POST /vlog/head/sign
 POST /vlog/key/rotate

@@ -107,11 +107,15 @@ func restJSONVerbs(rt *Transport) map[string]jsonVerb {
 			return r != nil, err
 		}},
 		"VlogHead": {http.MethodGet, "/vlog/head", func() (bool, error) {
-			r, err := rt.VlogHead(ctx, &vlogwire.LogRequest{Log: "audit"})
+			r, err := rt.VlogHead(ctx, &vlogwire.HeadRequest{Log: "audit", Cosigned: true})
 			return r != nil, err
 		}},
 		"VlogSignHead": {http.MethodPost, "/vlog/head/sign", func() (bool, error) {
 			r, err := rt.VlogSignHead(ctx, &vlogwire.LogRequest{Log: "audit"})
+			return r != nil, err
+		}},
+		"VlogAddCosignatures": {http.MethodPost, "/vlog/cosignatures", func() (bool, error) {
+			r, err := rt.VlogAddCosignatures(ctx, &vlogwire.AddCosignaturesRequest{})
 			return r != nil, err
 		}},
 		"VlogRotateKey": {http.MethodPost, "/vlog/key/rotate", func() (bool, error) {
@@ -153,6 +157,9 @@ func TestRESTJSONVerbs_RouteAndDecode(t *testing.T) {
 		}
 		if name == "VlogGet" && last.query != "from=2&limit=5&log=audit" {
 			t.Errorf("VlogGet query = %q, want from=2&limit=5&log=audit", last.query)
+		}
+		if name == "VlogHead" && last.query != "cosigned=true&log=audit" {
+			t.Errorf("VlogHead query = %q, want cosigned=true&log=audit", last.query)
 		}
 	}
 	if rt.PermissionClient() == nil {
@@ -214,6 +221,7 @@ func TestRESTVlog_RefusesANilRequest(t *testing.T) {
 		"VlogProveConsistency": func() error { _, err := rt.VlogProveConsistency(ctx, nil); return err },
 		"VlogHead":             func() error { _, err := rt.VlogHead(ctx, nil); return err },
 		"VlogSignHead":         func() error { _, err := rt.VlogSignHead(ctx, nil); return err },
+		"VlogAddCosignatures":  func() error { _, err := rt.VlogAddCosignatures(ctx, nil); return err },
 		"VlogRotateKey":        func() error { _, err := rt.VlogRotateKey(ctx, nil); return err },
 		"VlogExpireBodies":     func() error { _, err := rt.VlogExpireBodies(ctx, nil); return err },
 	}

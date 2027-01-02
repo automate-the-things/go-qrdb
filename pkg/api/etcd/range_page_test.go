@@ -17,13 +17,18 @@ package etcd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // valueCountingMVCC is the production MVCC service with a count of the
@@ -201,6 +206,149 @@ func TestRange_PageSortsAndBoundsFromMetadata(t *testing.T) {
 				kv.ModRevision != w.ModRevision || kv.CreateRevision != w.CreateRevision || kv.Version != w.Version {
 				t.Fatalf("req %d key %d = %v; want %v", i, j, kv, w)
 			}
+		}
+	}
+}
+
+// valueCountingStorage is a storage whose reads count the MVCC data-entry
+// values they read -- an iterator's Value at a data key, or a Get of one --
+// through the storage or a snapshot of it: the values the store loaded,
+// whether or not it returned them.
+type valueCountingStorage struct {
+	storage.Storage
+	values *atomic.Int64
+	// revIndexFault, when set and true, fails every Get of a revision-index
+	// record with errRevIndexFault.
+	revIndexFault *atomic.Bool
+}
+
+var errRevIndexFault = errors.New("injected revision-index read fault")
+
+func isDataKey(key []byte) bool {
+	_, _, err := mvcc.DecodeDataKey(key)
+	return err == nil
+}
+
+func countGet(r storage.Reader, values *atomic.Int64, revIndexFault *atomic.Bool, key []byte) ([]byte, error) {
+	if isDataKey(key) {
+		values.Add(1)
+	}
+	if revIndexFault != nil && revIndexFault.Load() {
+		if _, _, err := mvcc.DecodeRevIndexKey(key); err == nil {
+			return nil, errRevIndexFault
+		}
+	}
+	return r.Get(key)
+}
+
+func (s *valueCountingStorage) Get(key []byte) ([]byte, error) {
+	return countGet(s.Storage, s.values, s.revIndexFault, key)
+}
+
+func (s *valueCountingStorage) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return &valueCountingIterator{Iterator: s.Storage.NewIterator(opts), values: s.values}
+}
+
+func (s *valueCountingStorage) Snapshot() (storage.Snapshot, error) {
+	snap, err := s.Storage.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	return &valueCountingSnapshot{Snapshot: snap, values: s.values, revIndexFault: s.revIndexFault}, nil
+}
+
+type valueCountingSnapshot struct {
+	storage.Snapshot
+	values        *atomic.Int64
+	revIndexFault *atomic.Bool
+}
+
+func (s *valueCountingSnapshot) Get(key []byte) ([]byte, error) {
+	return countGet(s.Snapshot, s.values, s.revIndexFault, key)
+}
+
+func (s *valueCountingSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	return &valueCountingIterator{Iterator: s.Snapshot.NewIterator(opts), values: s.values}
+}
+
+type valueCountingIterator struct {
+	storage.Iterator
+	values *atomic.Int64
+}
+
+func (it *valueCountingIterator) Value() []byte {
+	if isDataKey(it.Key()) {
+		it.values.Add(1)
+	}
+	return it.Iterator.Value()
+}
+
+// TestRange_PageReadsThePageValuesFromStorage counts, at the storage
+// reader under the production engine, the values a limited Range through
+// the listener loads: a page of L keys out of N, in etcd's default
+// ascending key order, at the current and at a past revision, loads the
+// values of its L keys alone; and a limited count-only Range at a past
+// revision, of a range or of one key, loads no value and fails on a
+// revision-index read fault (#2620, #2786 review).
+func TestRange_PageReadsThePageValuesFromStorage(t *testing.T) {
+	const n, limit = 40, 6
+	stg := &valueCountingStorage{Storage: memory.NewStorage(), values: new(atomic.Int64), revIndexFault: new(atomic.Bool)}
+	st := newTxnStackOver(t, stg)
+	for i := 0; i < n; i++ {
+		st.put(t, fmt.Sprintf("page/k%03d", i), fmt.Sprintf("value-%03d", i))
+	}
+	past := st.get(t, "page/k000").Header.Revision
+	for i := 0; i < n; i += 4 {
+		st.put(t, fmt.Sprintf("page/k%03d", i), "rewritten")
+	}
+	ctx := context.Background()
+	key, end := []byte("page/"), []byte("page0")
+
+	for _, rev := range []int64{0, past} {
+		for _, serializable := range []bool{false, true} {
+			before := stg.values.Load()
+			resp, err := st.kv.Range(ctx, &pb.RangeRequest{
+				Key: key, RangeEnd: end, Limit: limit, Revision: rev, Serializable: serializable,
+			})
+			if err != nil {
+				t.Fatalf("rev %d serializable %t: %v", rev, serializable, err)
+			}
+			if len(resp.Kvs) != limit || !resp.More || resp.Count != n {
+				t.Fatalf("rev %d serializable %t: %d keys more %t count %d; want %d, true, %d",
+					rev, serializable, len(resp.Kvs), resp.More, resp.Count, limit, n)
+			}
+			if read := stg.values.Load() - before; read != limit {
+				t.Fatalf("rev %d serializable %t: storage read %d values for a page of %d", rev, serializable, read, limit)
+			}
+		}
+	}
+
+	// A limited count-only Range counts from the keys' metadata: it loads
+	// no value, of a range or of one key, and a fault reading the revision
+	// index, where a past revision's metadata is, fails it.
+	for _, req := range []*pb.RangeRequest{
+		{Key: key, RangeEnd: end, Limit: limit, CountOnly: true, Revision: past},
+		{Key: []byte("page/k001"), Limit: limit, CountOnly: true, Revision: past},
+	} {
+		want := int64(n)
+		if req.RangeEnd == nil {
+			want = 1
+		}
+		before := stg.values.Load()
+		resp, err := st.kv.Range(ctx, req)
+		if err != nil || resp.Count != want {
+			t.Fatalf("limited count-only of %q at %d: %v, count %d; want %d", req.Key, past, err, resp.GetCount(), want)
+		}
+		if read := stg.values.Load() - before; read != 0 {
+			t.Fatalf("limited count-only Range of %q at a past revision read %d values; want none", req.Key, read)
+		}
+
+		stg.revIndexFault.Store(true)
+		resp, err = st.kv.Range(ctx, req)
+		stg.revIndexFault.Store(false)
+		if err == nil {
+			t.Fatalf("limited count-only of %q at %d with the revision index failing = count %d; want the fault",
+				req.Key, past, resp.GetCount())
 		}
 	}
 }

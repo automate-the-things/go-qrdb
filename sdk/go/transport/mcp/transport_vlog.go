@@ -85,13 +85,18 @@ func (t *Transport) VlogProveConsistency(ctx context.Context, req *vlogwire.Cons
 }
 
 // VlogHead returns a log's head. Calls the qrdb_vlog_head tool.
-func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	return vlogTool[vlogwire.Head](t, ctx, "VlogHead", "qrdb_vlog_head", req, req == nil)
 }
 
 // VlogSignHead signs a log's head. Calls the qrdb_vlog_sign_head tool.
 func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.SignHeadResult, error) {
 	return vlogTool[vlogwire.SignHeadResult](t, ctx, "VlogSignHead", "qrdb_vlog_sign_head", req, req == nil)
+}
+
+// VlogAddCosignatures stores cosignatures with the checkpoint they cover. Calls the qrdb_vlog_add_cosignatures tool.
+func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	return vlogTool[vlogwire.AddCosignaturesResult](t, ctx, "VlogAddCosignatures", "qrdb_vlog_add_cosignatures", req, req == nil)
 }
 
 // VlogRotateKey rotates a log's head-signing key. Calls the qrdb_vlog_rotate_key tool.

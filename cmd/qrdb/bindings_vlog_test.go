@@ -44,8 +44,12 @@ func TestVlogBinding_NotConnected(t *testing.T) {
 			_, err := b.ProveConsistency("", &vlogwire.ConsistencyRequest{Log: "l"})
 			return err
 		},
-		"Head":      func() error { _, err := b.Head("", &vlogwire.LogRequest{Log: "l"}); return err },
-		"SignHead":  func() error { _, err := b.SignHead("", &vlogwire.LogRequest{Log: "l"}); return err },
+		"Head":     func() error { _, err := b.Head("", &vlogwire.HeadRequest{Log: "l"}); return err },
+		"SignHead": func() error { _, err := b.SignHead("", &vlogwire.LogRequest{Log: "l"}); return err },
+		"AddCosignatures": func() error {
+			_, err := b.AddCosignatures("", &vlogwire.AddCosignaturesRequest{Log: "l"})
+			return err
+		},
 		"RotateKey": func() error { _, err := b.RotateKey("", &vlogwire.RotateKeyRequest{Log: "l"}); return err },
 		"ExpireBodies": func() error {
 			_, err := b.ExpireBodies("", &vlogwire.ExpireRequest{Log: "l"})

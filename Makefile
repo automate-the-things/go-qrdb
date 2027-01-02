@@ -102,7 +102,7 @@ WITH_QRDB_ETCD   ?= 1
 WITH_QRDB_FTS    ?= 0
 WITH_QRDB_GPU      ?= 0
 WITH_QRDB_EMBEDDED ?= 1
-WITH_QRDBD_WEBUI   ?= 0
+WITH_WEBUI         ?= 0
 
 # Object-storage cloud backends for the objstore backend and backup/restore; off by default, tag names match go-objstore.
 WITH_AWS_S3        ?= 0
@@ -174,10 +174,10 @@ endif
 ifeq ($(WITH_QRDB_EMBEDDED),1)
   BUILD_TAGS += qrdb_embedded
 endif
-# WITH_QRDBD_WEBUI joins the composed set only: an explicit GO_BUILD_TAGS
+# WITH_WEBUI joins the composed set only: an explicit GO_BUILD_TAGS
 # replaces it, so a headless GO_BUILD_TAGS stays headless.
-ifeq ($(WITH_QRDBD_WEBUI),1)
-  BUILD_TAGS += qrdbd_webui
+ifeq ($(WITH_WEBUI),1)
+  BUILD_TAGS += webui
 endif
 # Object-storage (go-objstore) cloud backends.
 ifeq ($(WITH_AWS_S3),1)
@@ -196,9 +196,9 @@ ifeq ($(WITH_AZURE_ARCHIVE),1)
   BUILD_TAGS += azurearchive
 endif
 # Go accepts a comma-separated -tags list as well as a space-separated one, so
-# a GO_BUILD_TAGS or BUILD_TAGS given as codec_json,raft,qrdbd_webui is split
-# into words before any filter-out below: a filter-out of qrdbd_webui must see
-# qrdbd_webui as a word of its own. tag_comma/tag_space are defined here,
+# a GO_BUILD_TAGS or BUILD_TAGS given as codec_json,raft,webui is split
+# into words before any filter-out below: a filter-out of webui must see
+# webui as a word of its own. tag_comma/tag_space are defined here,
 # before their first use, because a := expands at once.
 tag_comma := ,
 tag_empty :=
@@ -214,10 +214,10 @@ ifeq ($(WITH_QRDB_FTS),1)
   BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAG_LIST)) qrdb_fts)
 endif
 # WEBUI_BUILD_TAGS are qrdbd's tags in build-server-webui: the tag set above, GO_BUILD_TAGS included, plus
-# qrdbd_webui and qrdb_console (the tag that embeds a staged bundle, cmd/qrdbd/webui_embed.go).
-WEBUI_BUILD_TAGS := $(strip $(filter-out qrdbd_webui qrdb_console,$(BUILD_TAG_LIST)) qrdbd_webui qrdb_console)
+# webui, the tag that embeds the staged bundle (cmd/qrdbd/webui_embed.go).
+WEBUI_BUILD_TAGS := $(strip $(filter-out webui,$(BUILD_TAG_LIST)) webui)
 # HEADLESS_TAGS are build-headless's tags: the tag set above, GO_BUILD_TAGS included, without any UI tag.
-HEADLESS_TAGS := $(strip $(filter-out qrdbd_webui qrdb_console desktop production webkit2_41,$(BUILD_TAG_LIST)))
+HEADLESS_TAGS := $(strip $(filter-out webui desktop production webkit2_41,$(BUILD_TAG_LIST)))
 
 # Build tag flags for go commands
 TAG_FLAG         := $(if $(strip $(BUILD_TAGS)),-tags "$(strip $(BUILD_TAGS))",)
@@ -332,7 +332,9 @@ build-server-webui:
 # Release artifacts: qrdbd and the qrdb CLI per platform, plain and FIPS, static with CGO_ENABLED=0 and gms_pure_go.
 RELEASE_DIR         := dist
 RELEASE_PLATFORMS   ?= linux/amd64 linux/arm64
-RELEASE_FIPS_MODULE := latest
+# The -fips artifacts' module: Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+# scripts/check-release-artifacts.sh holds the same pin as its own literal, so changing this line alone fails the release.
+RELEASE_FIPS_MODULE := v1.26.0
 RELEASE_TAGS        := $(strip $(BUILD_TAGS) gms_pure_go)
 
 # release-build builds qrdbd and qrdb for $(1)=GOOS $(2)=GOARCH with suffix $(3) and GOFIPS140=$(4).
@@ -413,7 +415,7 @@ RELEASE_ASSETS_SH := ./scripts/release-assets.sh
 # built in a job of its own.
 IMAGE_SBOM_DIR ?= bin
 
-.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image
+.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check sbom sbom-image sbom-image-standin
 release-assets:
 	@$(MAKE) --no-print-directory release-artifacts
 	@$(MAKE) --no-print-directory release-server-tarballs
@@ -443,6 +445,13 @@ sbom-image:
 	@$(stage-gomodauth) \
 	eval "$${GOMODAUTH:-}"; \
 	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' qrdbd:$(BUILD_VERSION)
+
+# sbom-image-standin writes that file from the first platform's server tarball in RELEASE_DIR, for a job that compares
+# builds, publishes nothing and has no image (ci.yml's reproducible-a and reproducible-b).
+sbom-image-standin:
+	@$(stage-gomodauth) \
+	eval "$${GOMODAUTH:-}"; \
+	GO='$(GO)' $(RELEASE_ASSETS_SH) image-sbom-standin $(IMAGE_SBOM_DIR) $(BUILD_VERSION) '$(SOURCE_DATE_EPOCH)' $(RELEASE_DIR) $(firstword $(RELEASE_PLATFORMS))
 
 # release-sums writes a sha256sum-format .sha256 beside each binary, tarball and SBOM.
 release-sums:
@@ -753,14 +762,14 @@ test-fips-leg:
 
 # The FIPS tier on the packages a range touches (#2489), so a lane can run before it pushes what the
 # merge queue's FIPS 140-3 shards would run on its change. FIPS_TOUCHED_ENV is the FIPS job's environment,
-# ci.yml's FIPS_ENV (fips_touched_test.go holds the two equal). FIPS_TOUCHED_GIT is the git that reads the
-# range, a seam for that test. BASE has a default of its own (check-changelog-fragments), and a calling
-# make exports its own, so both BASE and TIP must come from the command line. A revision is text another
+# ci.yml's FIPS_ENV, on the release's pinned module alone (fips_touched_test.go holds the two equal; the
+# merge queue also runs latest). FIPS_TOUCHED_GIT is the git that reads the range, a seam for that test.
+# BASE has a default of its own (check-changelog-fragments), and a calling make exports its own, so both BASE and TIP must come from the command line. A revision is text another
 # contributor may have chosen, so neither reaches the shell's source: both targets export them unexpanded
 # (as check-changelog-fragments does) as FIPS_TOUCHED_BASE and FIPS_TOUCHED_TIP, and fips-touched-resolve
 # turns them, as quoted shell variables, into the commit IDs base and tip that every later step uses. The
 # packages and their tests are the work tree's, so TIP must be HEAD (as in scripts/touched-packages.sh).
-FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
+FIPS_TOUCHED_ENV := GOFIPS140=$(RELEASE_FIPS_MODULE) GODEBUG=fips140=only
 FIPS_TOUCHED_GIT ?= git
 fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || \
 	[ -z "$$FIPS_TOUCHED_BASE" ] || [ -z "$$FIPS_TOUCHED_TIP" ]; then \
@@ -2134,11 +2143,10 @@ vet-sdk:
 # check-no-deprecated-credential-retrieve, check-no-alias-language and check-lean-standalone each run
 # a subset of those tests under the same $(GOTEST), so lint-gates runs them through check-action-pins
 # alone and never twice. CI runs lint-gates in the legs LINT_GATES_LEGS, one job each (ci.yml's
-# lint-gates matrix), split by measured time: `buildgates` is check-action-pins, `analyzer` the
-# secure-analyzer self-test, `gates` the rest.
-LINT_GATES_LEGS       := gates buildgates analyzer
-LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace
-LINT_GATES_analyzer   := test-secure-analyzer
+# lint-gates matrix), split by measured time: `buildgates` is check-action-pins, its prebuild trace
+# and the secure-analyzer self-test, `gates` the rest.
+LINT_GATES_LEGS       := gates buildgates
+LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace test-secure-analyzer
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking \
 	check-licence-headers test-licence-headers test-deps-check test-trivy-db \
@@ -2291,10 +2299,10 @@ test-compose-targets: ## Test the compose-target guard
 test-cluster-cpus: ## Test the cluster stage's host-bounded CPU cap
 	@./scripts/cluster-cpus_test.sh
 
-# Tests that the default build embeds the web UI and the headless targets stay headless.
+# Tests that make build and the headless targets embed no web UI and build-server-webui embeds the staged one.
 .PHONY: test-build-webui
 test-build-webui: ## Test make build stays headless and build-server-webui embeds a staged bundle or names the console repo
-	@WEBUI_TEST_TAGS="$(WEBUI_BUILD_TAGS)" WEBUI_NONE_TAGS="$(filter-out qrdb_console,$(WEBUI_BUILD_TAGS))" ./scripts/build-webui_test.sh
+	@WEBUI_TEST_TAGS="$(WEBUI_BUILD_TAGS)" ./scripts/build-webui_test.sh
 
 # Tests for scripts/ci-image.sh against a stub docker.
 .PHONY: test-ci-image
@@ -2455,8 +2463,9 @@ TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
 # TEST_TAGS_FULL_LEGS already run with -race and no -run or -skip filter
 # (coverage-leg's TAG_FLAG is BUILD_TAGS, LINT_TAGS joined by commas), so
 # test-tags runs it only over TEST_TAGS_FULL_PKGS: the TEST_TAGS_PKGS packages
-# those legs do not run. ./cmd/qrdbd is one, coverage-merge-subprocess.sh
-# --list takes it out of the auth leg. test/buildgates' TestTestTagsFullRung
+# those legs do not run. ./cmd/qrdbd and ./cmd/qrdb have a test that starts the
+# test binary again, so coverage-merge-subprocess.sh --list takes them out of
+# the auth leg. test/buildgates' TestTestTagsFullRung
 # fails if a package left out of TEST_TAGS_FULL_PKGS is not in those legs.
 #
 # The narrowing is off unless TEST_TAGS_NARROW=1, which ci.yml may set only on
@@ -2468,7 +2477,7 @@ TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
 # a reduced rung equal to it (etcd off under WITH_QRDB_ETCD=0) runs every
 # TEST_TAGS_PKGS package.
 TEST_TAGS_FULL_SET  := $(LINT_TAGS)
-TEST_TAGS_FULL_PKGS := ./cmd/qrdbd/...
+TEST_TAGS_FULL_PKGS := ./cmd/qrdbd/... ./cmd/qrdb
 TEST_TAGS_FULL_LEGS := auth service
 TEST_TAGS_FULL_LEG  := 1
 TEST_TAGS_FULL_AT   := 1
@@ -2499,8 +2508,8 @@ vet-tags:
 .PHONY: test-tags
 test-tags:
 	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
-	$(if $(TEST_TAGS_LEG_SETS),GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_LEG_SETS)" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS),@echo "test-tags: leg $(TEST_TAGS_LEG) runs no tag set: its sets are in the other legs")
-	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
+	$(if $(TEST_TAGS_LEG_SETS),GOTEST="$(GO) test -timeout=$(GOTEST_TIMEOUT)" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_LEG_SETS)" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS),@echo "test-tags: leg $(TEST_TAGS_LEG) runs no tag set: its sets are in the other legs")
+	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -timeout=$(GOTEST_TIMEOUT) -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
 	$(if $(filter-out $(TEST_TAGS_PROBE_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_PROBE_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
 
 # print-test-tags-legs prints the legs of test-tags, the names ci.yml's test-tags matrix runs.
@@ -2855,7 +2864,7 @@ DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof \
 	test/performance/cmd/kvcompare test/performance/etcd-benchmark \
 	test/performance/qrdb test/performance/tikv test/vanguardprobe \
-	test/integration/testdata/released
+	test/integration/testdata/released test/integration/testdata/released-lean
 TOOLCHAIN_TAG   = $(shell cat $(DEVCONTAINER_DIR)/Dockerfile $(TOOL_PINS) $(foreach m,$(DEVCONTAINER_MODULES),$(m)/go.mod $(m)/go.sum) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = qrdb-toolchain:$(TOOLCHAIN_TAG)
 
