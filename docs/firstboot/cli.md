@@ -45,7 +45,7 @@ alone. (A tenant's own barrier has no equivalent dual-control pair; see
 | `--custodians` | stringArray | none | key custodian share holder, `username=path/to/csr.pem`, repeatable; mutually exclusive with `--officers-file` |
 | `--officers-file` | string | none | JSON file naming every initial share holder with the full holder shape `--officers`/`--custodians` cannot express ([../ceremony/cli.md](../ceremony/cli.md)); mutually exclusive with `--officers`/`--custodians` |
 | `--policy` | string | empty (means `designated`) | factor policy of the initial share set: `designated` or `any-enrolled` |
-| `--hostname` | string | none | FQDN written into the admin/server certificate CN |
+| `--hostname` | string | none | CommonName of the server certificate the ceremony CA issues; the admin certificate always carries `CN=admin` |
 | `--sans` | string | none | comma-separated additional DNS / IP SANs |
 
 ### Admin credential
@@ -207,8 +207,11 @@ operators), the node's TLS key and certificate (`node-key.pem`,
 
 ## Notes
 
-- `qrdb init` is idempotent, like the bootstrap it drives: re-running it on an
-  initialized system creates nothing.
+- Re-running `qrdb init` on an initialized system never repeats the bootstrap.
+  It is the admin-credential retry: it checks the SO PIN, is refused while the
+  admin holds an unexpired certificate binding, and otherwise binds a new
+  admin certificate. The command still needs both PINs and its barrier flags.
+  See [user.md](user.md#troubleshooting).
 
 ## Parity
 
