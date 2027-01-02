@@ -19,6 +19,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/dolthub/go-mysql-server/sql/variables"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -26,7 +27,7 @@ import (
 )
 
 func TestNewConnectionSessionHandler_StoresSessionInContext(t *testing.T) {
-	handler := newConnectionSessionHandler()
+	handler := newConnectionSessionHandler(variables.NewEngineVariables())
 	ctx, err := handler(context.Background())
 	require.NoError(t, err)
 
@@ -38,7 +39,7 @@ func TestNewConnectionSessionHandler_CarriesIdentity(t *testing.T) {
 	identity := &auth.Identity{Subject: "alice", TenantID: "acme"}
 	ctx := context.WithValue(context.Background(), identityContextKey{}, identity)
 
-	handler := newConnectionSessionHandler()
+	handler := newConnectionSessionHandler(variables.NewEngineVariables())
 	ctx, err := handler(ctx)
 	require.NoError(t, err)
 
@@ -64,7 +65,7 @@ func TestConnectionSessionFromContext_MissingReturnsNil(t *testing.T) {
 func TestBuildSQLContext_ReusesConnectionSessionAcrossStatements(t *testing.T) {
 	h := newTestParseHandler(t)
 
-	connCtx, err := newConnectionSessionHandler()(context.Background())
+	connCtx, err := newConnectionSessionHandler(h.sqlEngine.Variables())(context.Background())
 	require.NoError(t, err)
 
 	first := h.buildSQLContext(connCtx)
