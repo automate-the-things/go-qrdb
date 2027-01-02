@@ -54,6 +54,8 @@ step does; nothing reaches the network.
      self-hosted unit for the first attempt of a same-repository pull request
      under the balanced pool passes there alone and only as written; its value
      is worked out over events, pools, labels, servers and attempts.
+     v1.97.0: the same for the text that places ci-gate there in the first
+     attempt of a merge_group run; that job reads results and no more.
 
 Run: python3 -I software/templates/github-actions/testdata/runner-labels-tests.py
 """
@@ -347,6 +349,7 @@ case("G13 v1.51: a runs-on hosted under pull_request_target passes",
 NS = {}
 exec(SCRIPT.split("\nfiles = sorted(", 1)[0], NS)
 LIGHT = NS["LIGHT"]
+GATE_LIGHT = NS["GATE_LIGHT"]   # v1.97.0: before ci-gate's own runs-on, part L10
 OPEN = "${" + "{"
 L_EVENTS = (("push to main", "push", "refs/heads/main", None),
             ("same-repository pull_request", "pull_request", "refs/pull/1/merge", "o/r"),
@@ -383,7 +386,7 @@ def light_ro(prefix, tail="'ubuntu-latest'"):
 
 RO9 = light_table()
 WITH = sorted(n for n, ro in RO9.items() if "vars.CI_LIGHT_RUNNER" in ro)
-check9("L9 preflight, and no other job, reads CI_LIGHT_RUNNER", WITH == ["preflight"], WITH)
+check9("L9 preflight and ci-gate, and no other job, read CI_LIGHT_RUNNER", WITH == ["ci-gate", "preflight"], WITH)
 check9("L9 preflight's runs-on is LIGHT, exactly, then ubuntu-latest",
        RO9.get("preflight", "").split("   #")[0] == light_ro(LIGHT), RO9.get("preflight"))
 case("L9 LIGHT before ubuntu-latest passes in ci.yml",
@@ -412,12 +415,12 @@ case("L9 LIGHT before a runs-on that sends a fork to a self-hosted unit fails (c
 
 # The value of LIGHT itself, by plain evaluation: the expression's operators
 # and the three functions it calls, over each event and each variable value.
-def light_value(ev, ref, head, pool, runner, server="https://github.com", attempt=1):
+def light_value(ev, ref, head, pool, runner, server="https://github.com", attempt=1, text=LIGHT):
     import json
     env = {"github.server_url": server, "vars.CI_RUNNER_POOL": pool, "vars.CI_LIGHT_RUNNER": runner, "github.event_name": ev,
            "github.ref": ref, "github.event.pull_request.head.repo.full_name": head or "", "github.repository": "o/r",
            "github.run_attempt": attempt}
-    e = LIGHT[:-len(" || ")]
+    e = text[:-len(" || ")]
     parts = re.split(r"('[^']*')", e)
     for i, s in enumerate(parts):
         if i % 2 == 0:
@@ -445,6 +448,44 @@ for label, ev, ref, head in L_EVENTS + (("a deleted fork's pull_request", "pull_
                         BAD9.append(f"{label}, {pool9!r}, {runner!r}, {server}, attempt {attempt}: {got}, wanted {want}")
 check9("L9 LIGHT names an own unit for the first attempt of a same-repository pull request alone, "
        "with the pool balanced and one of three labels, and is false otherwise", not BAD9, "; ".join(BAD9[:6]))
+
+# L10 (v1.97.0): GATE_LIGHT, the text before ci-gate's runs-on.
+GATE_TAIL = "fromJSON(needs.preflight.outputs.runner || '\"ubuntu-latest\"')"
+check9("L10 ci-gate's runs-on is GATE_LIGHT, exactly, then preflight's choice",
+       RO9.get("ci-gate", "").split("   #")[0] == light_ro(GATE_LIGHT, GATE_TAIL), RO9.get("ci-gate"))
+case("L10 GATE_LIGHT before ubuntu-latest passes in ci.yml's ci-gate",
+     {"ci.yml": wf(PR_ON, job(light_ro(GATE_LIGHT), name="ci-gate"))}, 0, ["OK:"])
+for f10, j10, t10 in (("ci.yml", "lint", GATE_LIGHT), ("ci.yml", "preflight", GATE_LIGHT), ("ci.yml", "ci-gate", LIGHT),
+                      ("other.yml", "ci-gate", GATE_LIGHT), ("ci.yml", "ci-gate", GATE_LIGHT + GATE_LIGHT)):
+    case(f"L10 {'GATE_LIGHT twice' if t10 == GATE_LIGHT * 2 else 'LIGHT' if t10 == LIGHT else 'GATE_LIGHT'} in {j10} of {f10} fails",
+         {f10: wf(PR_ON, job(light_ro(t10), name=j10))}, 1, [f"{f10}:{j10}: (c) reads CI_LIGHT_RUNNER"])
+for what, a, b in (("with another label in the list", '"light",', '"light","gpu",'),
+                   ("on every attempt", "github.run_attempt == 1 && ", ""),
+                   ("on every event", "github.event_name == 'merge_group' && ", ""),
+                   ("without the pr-tier label", ',"pr-tier"]', "]")):
+    if GATE_LIGHT.count(a) != 1:
+        fatal(f"L10: GATE_LIGHT holds {a!r} {GATE_LIGHT.count(a)} times")
+    case(f"L10 GATE_LIGHT {what} fails", {"ci.yml": wf(PR_ON, job(light_ro(GATE_LIGHT.replace(a, b)), name="ci-gate"))}, 1,
+         ["ci.yml:ci-gate: (c) reads CI_LIGHT_RUNNER"])
+BAD10, SEEN10 = [], 0
+for label, ev, ref, head in L_EVENTS + (("workflow_run", "workflow_run", "refs/heads/main", None), ("a tag", "push", "refs/tags/v1", None)):
+    for pool9 in ("", "hosted", "self-hosted", "balanced"):
+        for runner in ("", "light", "bigdisk", "bigdisk-docker", "gpu", "ubuntu-latest", 'light","gpu'):
+            for server in ("https://github.com", "https://forge.invalid"):
+                for attempt in (1, 2, 3):
+                    got = light_value(ev, ref, head, pool9, runner, server, attempt, GATE_LIGHT)
+                    want = (["self-hosted", "linux", "x64", runner, "pr-tier"] if ev == "merge_group" and attempt == 1
+                            and runner in ("light", "bigdisk", "bigdisk-docker") and server == "https://github.com" else False)
+                    SEEN10 += bool(want)
+                    if (got or False) != want:
+                        BAD10.append(f"{label}, {pool9!r}, {runner!r}, {server}, attempt {attempt}: {got}, wanted {want}")
+check9("L10 GATE_LIGHT names an own unit for the first attempt of a merge_group run alone, under every pool, and is false otherwise",
+       not BAD10 and SEEN10 > 0, "; ".join(BAD10[:6]) or "no merge_group event in L_EVENTS")
+# The unit also runs pull request code: the job may read results, no more.
+_gate = re.search(r"\n  ci-gate:\n(.*?)(?=\n  [a-z][\w-]*:\n|\Z)", WORKFLOW.read_text(), re.S).group(1)
+_code = "\n".join(l for l in _gate.splitlines() if not l.lstrip().startswith("#"))
+_more = re.findall(r"^\s*(?:- )?(?:uses|container|services|permissions|environment):.*$|secrets\.|github\.token|GITHUB_TOKEN", _code, re.M)
+check9("L10 ci-gate has no action, container, service, permission, secret or token", not _more and "run: |" in _code, _more)
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)

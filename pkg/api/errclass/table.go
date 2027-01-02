@@ -769,6 +769,8 @@ var placementRules = []rule{
 	as(&featuregate.UnsupportedReplicaError{}, FailedPrecondition),
 	// A system-shard candidate with no live advertisement: the operator enrols the node first.
 	as(&featuregate.UnannouncedCandidateError{}, FailedPrecondition),
+	// A candidate not told of an activated feature: the operator enrols the node again.
+	as(&featuregate.UntoldCandidateError{}, FailedPrecondition),
 	// A withdrawal of a feature whose activation committed: the decision is
 	// the point past which rollback is refused, not a request to retry.
 	as(&featuregate.WithdrawActivatedError{}, FailedPrecondition),
