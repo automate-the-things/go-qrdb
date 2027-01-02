@@ -47,7 +47,7 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 
 	respBytes, err := t.call(ctx, "backup.Create", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "CreateBackup", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupInfo
@@ -65,7 +65,7 @@ func (t *Transport) ListBackups(ctx context.Context) ([]transport.BackupInfo, er
 
 	respBytes, err := t.call(ctx, "backup.List", nil)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListBackups", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupListResponse
@@ -92,7 +92,7 @@ func (t *Transport) GetBackup(ctx context.Context, id string) (*transport.Backup
 
 	respBytes, err := t.call(ctx, "backup.Get", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "GetBackup", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupInfo
@@ -114,7 +114,7 @@ func (t *Transport) DeleteBackup(ctx context.Context, id string) error {
 	}
 
 	if _, err := t.call(ctx, "backup.Delete", payload); err != nil {
-		return &transport.RequestError{Method: "DeleteBackup", Err: err}
+		return err
 	}
 	return nil
 }
@@ -138,7 +138,7 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 
 	respBytes, err := t.call(ctx, "backup.Restore", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "RestoreBackup", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupRestoreResponse
@@ -170,7 +170,7 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 
 	respBytes, err := t.call(ctx, "backup.Verify", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "VerifyBackup", Err: err}
+		return nil, err
 	}
 
 	var resp pb.BackupVerifyResponse

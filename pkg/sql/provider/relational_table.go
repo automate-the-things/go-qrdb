@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -357,6 +358,9 @@ func (t *RelationalTable) fullScanRows(ctx *sqle.Context) (sqle.RowIter, error) 
 	var data map[string][]byte
 	if req.mode != 0 {
 		data, err = t.lockingScan(ctx, g.dataPrefix, req)
+		if err != nil {
+			return &failedReadIter{err: err}, nil
+		}
 	} else {
 		data, err = t.txScan(ctx, g.dataPrefix)
 	}
@@ -415,6 +419,22 @@ func (t *RelationalTable) indexedPartitionRows(ctx *sqle.Context, ip *indexedPar
 	return &indexedRowIter{rows: rows}, nil
 }
 
+// failedReadIter reports a failed locking read on its first Next. The engine
+// may open a partition while it builds the plan's iterators, drop the error
+// and open the partition again to read it (sql.TableRowIter's
+// IsValueRowWriter). Taking the locks a second time would wait a second lock
+// timeout, and would report a deadlock victim's already aborted transaction in
+// place of the deadlock, so the failure travels in the iterator instead.
+type failedReadIter struct {
+	err error
+}
+
+// Next returns the read's failure.
+func (i *failedReadIter) Next(*sqle.Context) (sqle.Row, error) { return nil, i.err }
+
+// Close releases nothing: a failed read holds no rows.
+func (i *failedReadIter) Close(*sqle.Context) error { return nil }
+
 // lockedPartitionRows is indexedPartitionRows for a locking read: every
 // looked-up key is locked, then read at its latest committed version.
 func (t *RelationalTable) lockedPartitionRows(ctx *sqle.Context, g *tableGeneration, ip *indexedPartition, req lockRequest) (sqle.RowIter, error) {
@@ -424,7 +444,7 @@ func (t *RelationalTable) lockedPartitionRows(ctx *sqle.Context, g *tableGenerat
 	}
 	values, err := t.lockAndRead(ctx, keys, req)
 	if err != nil {
-		return nil, err
+		return &failedReadIter{err: err}, nil
 	}
 	rows := make([]sqle.Row, 0, len(keys))
 	for i, k := range keys {
@@ -930,9 +950,21 @@ func (t *RelationalTable) lookupIndexValue(ctx *sqle.Context, spec indexSpec, en
 // on a column with no usable index); it costs the same as a full table scan
 // but, unlike a plain full scan, is safe to return directly to a caller that
 // has already dropped the predicate as redundant (see PreciseMatch).
+//
+// A locking read (see readLock) selects its rows from the current data (see
+// currentScan) rather than the transaction's snapshot, so that a row another
+// session committed into the range since the snapshot is locked and returned.
 func (t *RelationalTable) filteredScanRows(ctx *sqle.Context, ordinals []int, ranges []sqle.Range) ([]sqle.Row, error) {
 	g := t.gen()
-	data, err := t.txScan(ctx, g.dataPrefix)
+	req, err := t.readLock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scan := t.txScan
+	if req.mode != 0 {
+		scan = t.currentScan
+	}
+	data, err := scan(ctx, g.dataPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -949,23 +981,67 @@ func (t *RelationalTable) filteredScanRows(ctx *sqle.Context, ordinals []int, ra
 	}
 
 	rows, matched, err := t.matchingRows(ctx, g, keys, data, colTypes, ordinals, ranges)
-	if err != nil {
-		return nil, err
+	if err != nil || req.mode == 0 {
+		return rows, err
 	}
 
 	// A locking read locks the rows the range selects, then re-reads them
 	// at their latest committed version and applies the range again: a row
 	// that changed out of it while the lock was awaited is not returned.
-	req, err := t.readLock(ctx)
-	if err != nil || req.mode == 0 {
-		return rows, err
-	}
 	current, err := t.lockAndRead(ctx, matched, req)
 	if err != nil {
 		return nil, err
 	}
 	rows, _, err = t.matchingRows(ctx, g, matched, current, colTypes, ordinals, ranges)
 	return rows, err
+}
+
+// currentScan returns the rows under prefix a locking read chooses from: the
+// latest committed version of each, with the rows the transaction already
+// locked as it read them then, and its own buffered writes on top. It takes
+// no lock, so a row may still change before the caller locks it.
+//
+// Like a plain range read, it is refused at IsolationWrittenReads: the rows
+// outside the range are read here too, and neither locked nor compared at
+// commit.
+func (t *RelationalTable) currentScan(ctx *sqle.Context, prefix string) (map[string][]byte, error) {
+	active, err := t.activeWriteSet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if active != nil && active.level == IsolationWrittenReads && !active.implicit {
+		return nil, &IsolationRangeReadError{Level: active.level.String(), Prefix: prefix}
+	}
+	latest, err := t.kvSvc.Scan(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if perr := t.confirmGenerationPin(ctx); perr != nil {
+		return nil, perr
+	}
+
+	data := make(map[string][]byte, len(latest))
+	maps.Copy(data, latest)
+	overlay := func(key string, value []byte, found bool) {
+		switch {
+		case !strings.HasPrefix(key, prefix):
+		case found:
+			data[key] = value
+		default:
+			delete(data, key)
+		}
+	}
+	if _, ws := lockState(ctx); ws != nil {
+		for k, c := range ws.current {
+			overlay(k, c.value, c.found)
+		}
+	}
+	if active != nil {
+		for k, e := range active.entries {
+			overlay(k, e.value, !e.tombstone)
+		}
+	}
+	return data, nil
 }
 
 // matchingRows decodes data's rows at keys, in order, and keeps those whose
@@ -1473,8 +1549,16 @@ func withinBounds(ctx *sqle.Context, t sqle.Type, val any, colExpr sqle.MySQLRan
 }
 
 // aboveLower reports whether val is above (or, when inclusive, at or above)
-// colExpr's lower bound. An unbound lower cut always matches.
+// colExpr's lower bound. An unbound lower cut matches every value but NULL.
+//
+// NULL is above no lower bound: the ranges that include NULL are answered by
+// rowMatchesRange before it asks. It is refused here because neither an
+// unbound cut (the "above NULL" of IS NOT NULL) nor t.Compare, which orders
+// NULL above every value, would.
 func aboveLower(ctx *sqle.Context, t sqle.Type, val any, colExpr sqle.MySQLRangeColumnExpr, inclusive bool) (bool, error) {
+	if val == nil {
+		return false, nil
+	}
 	if !sqle.MySQLRangeCutIsBinding(colExpr.LowerBound) {
 		return true, nil
 	}
@@ -1512,7 +1596,7 @@ func belowUpper(ctx *sqle.Context, t sqle.Type, val any, colExpr sqle.MySQLRange
 
 // indexFieldTypeOf maps a go-mysql-server sql.Type to the coarse field-type
 // bucket qrdbIndex uses ("string", "uint64", "int64", "float64", "boolean"),
-// mirroring entity_table.go's entitySQLType/goKindToIndexType mapping.
+// mirroring entity_table.go's entitySQLType/sqlIndexType mapping.
 func indexFieldTypeOf(t sqle.Type) string {
 	switch t.Type() {
 	case sqltypes.Uint8, sqltypes.Uint16, sqltypes.Uint24, sqltypes.Uint32, sqltypes.Uint64,

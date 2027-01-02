@@ -497,7 +497,9 @@ include a tier is refused without consulting counters at all.
 - **Permissive defaults.** Rejected: the built-in entitlement defaults are
   conservative — prefix-only isolation, with dedicated raft, volume storage,
   system-managed barrier and hardware seal strategies **all denied** until an
-  operator grants them.
+  operator grants them. Under SPEC row `system-barrier-tenant-keys` (planned), the
+  system-managed barrier can be granted only on a node whose configuration sets
+  `tenant.allow_system_barrier_keys`.
 - **Changing isolation in place.** Rejected while the tenant holds data.
 - **A shared cluster-wide tenant key.** Rejected for the strategies a node can
   key itself (`none`, `passphrase`, `shamir`); see the per-node key design
@@ -1019,7 +1021,9 @@ What the **tenant registry entry** holds:
 - the tenant's own isolation policy;
 - lifecycle state;
 - serving set (home group id and members);
-- plan (quotas and entitlements);
+- plan (its id, quotas and entitlements, with the values of the layers above,
+  and a plan the tenant has asked for that waits for an answer: its limits and
+  the time, no user's name; row `tenant-plans`);
 - platform usage counters (databases, Raft groups, replicas, storage bytes,
   backups);
 - the tenant's trusted domains: each a normalized name, the tenant id and
@@ -1164,7 +1168,11 @@ What this buys:
 - **A system-managed tenant is strictly weaker, as today.** Its replica keys
   are wrapped under node keys, so whoever controls a node's root controls that
   node's copy. It is protected from the operator's API reach, not from the
-  node's own root. The `AllowSystemManagedBarrier` entitlement keeps gating it.
+  node's own root. The `AllowSystemManagedBarrier` entitlement keeps gating it,
+  and under SPEC row `system-barrier-tenant-keys` (planned) it exists only on a node
+  whose configuration sets `tenant.allow_system_barrier_keys`. The home group of a
+  system-managed tenant then has one replica on each node that sets it, not one
+  on every node of the cluster.
 
 **Raft snapshots and data movement.** Raft already moves state between nodes
 whose node barriers have different keys; every system-shard snapshot does it. The sender reads through its own barrier, the bytes cross node mTLS, and
@@ -1396,7 +1404,9 @@ client --TLS ClientHello (SNI acme.<tenant-sni-suffix>)--> node X  (not serving 
   from the entries it holds; a name no tenant holds and a suspended entry are
   refused.
 
-  The SDK and CLI set the SNI from the tenant they are configured for.
+  The SDK and CLI send the host they dial, or the full name given with
+  `transport.WithTLSServerName` or `--tls-server-name`. They do not build the
+  name from a tenant id: a client does not know the suffix.
 - **The serving node binds the SNI to the certificate.** A client whose
   certificate names a different tenant from its SNI is refused. Otherwise a client could steer a relay to
   the wrong tenant's serving set.
@@ -1837,7 +1847,8 @@ Standing rules that also apply:
   decision 231 (a)).
 - **Changes ship behind the cluster feature gate** (`pkg/cluster/featuregate`).
 
-Open question: SNI as the passthrough routing input.
+The routing input of the layer-4 passthrough is the SNI (SPEC row
+`tenant-l4-passthrough`, company ruling 2083).
 
 ## Component boundaries
 
@@ -1879,7 +1890,12 @@ Open question: SNI as the passthrough routing input.
   (`pkg/permission/tenant_provisioning_scope.go`): only a `system`-tenant
   identity can exercise them, so a tenant's Admin cannot mint tenants or raise
   its own limits. `tenants:update` stays self-scoped and covers only the
-  display name, description and metadata.
+  display name, description and metadata. Row `tenant-plans` (planned) adds
+  the catalogue: the operator defines plans, assigns them
+  (`tenants:set_plan`, cross-scope) and publishes the bounds of a custom plan.
+  A tenant's Admin asks for a plan (`tenants:request_plan`) and gets one
+  above the bounds only by the platform operator's approval, under
+  `tenants:set_plan`; a payment lifts the hold of a paid plan and no other.
 - **The tenant a request names is authorized, not only the caller's.** Every
   network transport's entry check authorizes the route's permission against
   the caller's own tenant; the handler then re-decides against the tenant the
@@ -1897,7 +1913,17 @@ Open question: SNI as the passthrough routing input.
   any transport, not only from qrdb's built-in tenant routes.
 - **`quota.Entitlements.AllowedBarrierModes` restricts which seal strategies
   a tenant may pick.** Unset, it allows the software strategies (`none`,
-  `passphrase`, `shamir`); a hardware strategy must be granted.
+  `passphrase`, `shamir`); a hardware strategy must be granted. A tenant's
+  own entitlements replace the deployment's defaults, so a deployment that must
+  keep every tenant's store encrypted leaves `none` out of a list that is not
+  empty in both. That also refuses a tenant that asks to turn the encryption of
+  its store off later (SPEC row `tenant-encryption-choice`, planned). It changes
+  no store that is already unencrypted: that one is encrypted with
+  `enable-encryption`. The list gates what a tenant asks for its own barrier and
+  nothing else. A deployment that requires encryption at rest also runs every
+  node with an encrypting barrier (`seal.enabled: true` and a `seal.strategy`
+  other than `none`): a node without one keeps what it stores unencrypted,
+  tenants of the isolation mode `prefix` included, whatever the list says.
 
 ## What this feature deliberately does not do
 

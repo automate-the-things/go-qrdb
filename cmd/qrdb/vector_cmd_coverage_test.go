@@ -22,6 +22,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
@@ -31,10 +32,15 @@ import (
 // It returns the captured stdout output and any execution error.
 func executeVectorCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	return executeVectorCmdOn(t, &noopVectorService{}, args...)
+}
+
+// executeVectorCmdOn is executeVectorCmd over the vector service vecSvc.
+func executeVectorCmdOn(t *testing.T, vecSvc service.VectorServicer, args ...string) (string, error) {
+	t.Helper()
 
 	kvSvc := newMockKVService()
 	adminSvc := newMockAdminService()
-	vecSvc := &noopVectorService{}
 
 	tr, err := embedded.New(kvSvc, adminSvc, embedded.WithVectorService(vecSvc))
 	if err != nil {

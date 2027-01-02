@@ -855,6 +855,12 @@ func (t *Transport) Drain(ctx context.Context) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	// The server cannot drain at all (a standalone node): its body is the
+	// error every other refused verb answers, not a drain status.
+	if resp.StatusCode == http.StatusNotImplemented {
+		return t.decodeErrorResponse("Drain", resp)
+	}
+
 	var drainResp transport.DrainResponse
 	if err := json.NewDecoder(resp.Body).Decode(&drainResp); err != nil {
 		return &transport.RequestError{Method: "Drain", Err: &jsonDecodeError{Err: err}}
@@ -1053,11 +1059,12 @@ func (t *Transport) WithDatabase(database string) (transport.Transport, error) {
 // buildTLSConfig constructs the TLS configuration from the transport config.
 func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 	return transport.BuildTLSConfig(transport.TLSBuildOptions{
-		Custom:   t.config.TLSConfig,
-		Enabled:  t.config.TLSEnabled,
-		CAFile:   t.config.TLSCAFile,
-		CertFile: t.config.TLSCertFile,
-		KeyFile:  t.config.TLSKeyFile,
+		Custom:     t.config.TLSConfig,
+		Enabled:    t.config.TLSEnabled,
+		CAFile:     t.config.TLSCAFile,
+		CertFile:   t.config.TLSCertFile,
+		KeyFile:    t.config.TLSKeyFile,
+		ServerName: t.config.TLSServerName,
 	})
 }
 

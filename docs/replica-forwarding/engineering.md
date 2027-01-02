@@ -241,8 +241,14 @@ would react inside a rebalance MOVE's own steps and fail the MOVE.
    schedule (`replicaforward.Reconnect`, a gRPC channel's backoff) until one
    passes, the connection budget (`Config.ConnectTimeout`, half the forward's)
    passes, or the caller's context ends. Only then is the target unreachable.
-   gRPC waits on its channel through transient failure to ready; REST, MCP
-   and QUIC make the unsent attempt again. A dead target therefore costs the
+   gRPC waits on its channel through transient failure to ready, and each
+   attempt's handshake may take the whole connection budget, so a slow one is
+   waited out rather than closed. The forwarder ends the attempt itself at
+   that budget (`attemptCreds`), and an attempt it ended fails; gRPC's own
+   bound (`MinConnectTimeout`) is twice as long, because an attempt that
+   completes just as that one passes is reported ready on a closed connection.
+   A later forward waiting on the same channel is then served by the next
+   attempt. REST, MCP and QUIC make the unsent attempt again. A dead target therefore costs the
    connection budget before the next replica is tried, which still leaves the
    other half for the retry; the leader cache means only the first forward
    after a leader dies pays it.
@@ -315,7 +321,10 @@ every raft node publishes its member record under a lease.
   unreachable to the next replica, no retry after a send, the target's error
   relayed, every replica refusing, no caller, streams refused, and a replica
   whose first two handshakes are refused (`replicaforwardtest.RefuseHandshakes`)
-  reconnected to and its answer relayed. QUIC also: a dead target's cached
+  reconnected to and its answer relayed. gRPC also: a handshake slower than
+  the first reconnect delay is waited out, not cut off, and not closed under
+  the request; a forward waiting on an attempt an earlier forward started is
+  served when that attempt ends at its bound. QUIC also: a dead target's cached
   connection closes within a keep-alive; concurrent first forwards share one
   connection; a caller cancelled while opening its stream leaves the
   connection to the others.

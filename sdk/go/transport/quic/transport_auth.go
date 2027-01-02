@@ -374,7 +374,7 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 
 	data, err := t.call(ctx, "user.Create", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "CreateUser", Err: err}
+		return nil, err
 	}
 
 	var wire userWireResponse
@@ -402,19 +402,19 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 // missing user or a missing role, the server answers the same status for both,
 // and separating them at the client would mean reading the message — the
 // substring classification #289 exists to delete, not to relocate.
-func mapUserNotFound(method string, id uint64, err error) error {
+func mapUserNotFound(id uint64, err error) error {
 	if isWireNotFound(err) {
 		return &transport.UserNotFoundError{ID: id}
 	}
-	return &transport.RequestError{Method: method, Err: err}
+	return err
 }
 
 // mapUserLookupNotFound is mapUserNotFound for a lookup by a non-numeric key.
-func mapUserLookupNotFound(method, lookup string, err error) error {
+func mapUserLookupNotFound(lookup string, err error) error {
 	if isWireNotFound(err) {
 		return &transport.UserNotFoundError{Lookup: lookup}
 	}
-	return &transport.RequestError{Method: method, Err: err}
+	return err
 }
 
 // GetUser retrieves a user by its globally unique ID via the QUIC
@@ -431,7 +431,7 @@ func (t *Transport) GetUser(ctx context.Context, id uint64) (*transport.User, er
 
 	data, err := t.call(ctx, "user.Get", payload)
 	if err != nil {
-		return nil, mapUserNotFound("GetUser", id, err)
+		return nil, mapUserNotFound(id, err)
 	}
 
 	var wire userWireResponse
@@ -456,7 +456,7 @@ func (t *Transport) GetUserByUsername(ctx context.Context, tenantID, username st
 
 	data, err := t.call(ctx, "user.GetByUsername", payload)
 	if err != nil {
-		return nil, mapUserLookupNotFound("GetUserByUsername", transport.UserLookupKey(tenantID, username), err)
+		return nil, mapUserLookupNotFound(transport.UserLookupKey(tenantID, username), err)
 	}
 
 	var wire userWireResponse
@@ -480,7 +480,7 @@ func (t *Transport) GetUserByEmail(ctx context.Context, tenantID, email string) 
 
 	data, err := t.call(ctx, "user.GetByEmail", payload)
 	if err != nil {
-		return nil, mapUserLookupNotFound("GetUserByEmail", transport.UserLookupKey(tenantID, email), err)
+		return nil, mapUserLookupNotFound(transport.UserLookupKey(tenantID, email), err)
 	}
 
 	var wire userWireResponse
@@ -505,7 +505,7 @@ func (t *Transport) GetUserByCertThumbprint(ctx context.Context, thumbprint stri
 
 	data, err := t.call(ctx, "user.GetByCertThumbprint", payload)
 	if err != nil {
-		return nil, mapUserLookupNotFound("GetUserByCertThumbprint", "cert_spki/"+thumbprint, err)
+		return nil, mapUserLookupNotFound("cert_spki/"+thumbprint, err)
 	}
 
 	var wire userWireResponse
@@ -534,7 +534,7 @@ func (t *Transport) AddCertBinding(ctx context.Context, userID uint64, thumbprin
 
 	data, err := t.call(ctx, "user.AddCertBinding", payload)
 	if err != nil {
-		return nil, mapUserNotFound("AddCertBinding", userID, err)
+		return nil, mapUserNotFound(userID, err)
 	}
 
 	var wire userWireResponse
@@ -564,7 +564,7 @@ func (t *Transport) ActivateWithCertBinding(ctx context.Context, userID uint64, 
 
 	data, err := t.call(ctx, "user.ActivateWithCertBinding", payload)
 	if err != nil {
-		return nil, mapUserNotFound("ActivateWithCertBinding", userID, err)
+		return nil, mapUserNotFound(userID, err)
 	}
 
 	var wire userWireResponse
@@ -592,7 +592,7 @@ func (t *Transport) RemoveCertBinding(ctx context.Context, userID uint64, thumbp
 
 	data, err := t.call(ctx, "user.RemoveCertBinding", payload)
 	if err != nil {
-		return nil, mapUserNotFound("RemoveCertBinding", userID, err)
+		return nil, mapUserNotFound(userID, err)
 	}
 
 	var wire userWireResponse
@@ -628,7 +628,7 @@ func (t *Transport) UpdateUser(ctx context.Context, req *transport.UpdateUserReq
 
 	data, err := t.call(ctx, "user.Update", payload)
 	if err != nil {
-		return nil, mapUserNotFound("UpdateUser", req.ID, err)
+		return nil, mapUserNotFound(req.ID, err)
 	}
 
 	var wire userWireResponse
@@ -653,7 +653,7 @@ func (t *Transport) DeleteUser(ctx context.Context, id uint64) error {
 
 	_, err = t.call(ctx, "user.Delete", payload)
 	if err != nil {
-		return mapUserNotFound("DeleteUser", id, err)
+		return mapUserNotFound(id, err)
 	}
 
 	return nil
@@ -677,7 +677,7 @@ func (t *Transport) ListUsers(ctx context.Context, req *transport.ListUsersReque
 
 	data, err := t.call(ctx, "user.List", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListUsers", Err: err}
+		return nil, err
 	}
 
 	var wire listUsersWireResponse
@@ -710,7 +710,7 @@ func (t *Transport) EnableUser(ctx context.Context, id uint64) error {
 
 	_, err = t.call(ctx, "user.Enable", payload)
 	if err != nil {
-		return mapUserNotFound("EnableUser", id, err)
+		return mapUserNotFound(id, err)
 	}
 
 	return nil
@@ -735,7 +735,7 @@ func (t *Transport) ActivatePending(ctx context.Context, userID uint64) (*transp
 
 	data, err := t.call(ctx, "user.ActivatePending", payload)
 	if err != nil {
-		return nil, mapUserNotFound("ActivatePending", userID, err)
+		return nil, mapUserNotFound(userID, err)
 	}
 
 	var wire userWireResponse
@@ -760,7 +760,7 @@ func (t *Transport) DisableUser(ctx context.Context, id uint64) error {
 
 	_, err = t.call(ctx, "user.Disable", payload)
 	if err != nil {
-		return mapUserNotFound("DisableUser", id, err)
+		return mapUserNotFound(id, err)
 	}
 
 	return nil
@@ -780,7 +780,7 @@ func (t *Transport) SuspendUser(ctx context.Context, id uint64) error {
 
 	_, err = t.call(ctx, "user.Suspend", payload)
 	if err != nil {
-		return mapUserNotFound("SuspendUser", id, err)
+		return mapUserNotFound(id, err)
 	}
 
 	return nil
@@ -800,7 +800,7 @@ func (t *Transport) UnsuspendUser(ctx context.Context, id uint64) error {
 
 	_, err = t.call(ctx, "user.Unsuspend", payload)
 	if err != nil {
-		return mapUserNotFound("UnsuspendUser", id, err)
+		return mapUserNotFound(id, err)
 	}
 
 	return nil
@@ -833,7 +833,7 @@ func (t *Transport) CreateRole(ctx context.Context, req *transport.CreateRoleReq
 
 	data, err := t.call(ctx, "role.Create", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "CreateRole", Err: err}
+		return nil, err
 	}
 
 	var wire roleWireResponse
@@ -858,7 +858,7 @@ func (t *Transport) GetRole(ctx context.Context, id string) (*transport.Role, er
 
 	data, err := t.call(ctx, "role.Get", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "GetRole", Err: err}
+		return nil, err
 	}
 
 	var wire roleWireResponse
@@ -891,7 +891,7 @@ func (t *Transport) UpdateRole(ctx context.Context, req *transport.UpdateRoleReq
 
 	data, err := t.call(ctx, "role.Update", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "UpdateRole", Err: err}
+		return nil, err
 	}
 
 	var wire roleWireResponse
@@ -916,7 +916,7 @@ func (t *Transport) DeleteRole(ctx context.Context, id string) error {
 
 	_, err = t.call(ctx, "role.Delete", payload)
 	if err != nil {
-		return &transport.RequestError{Method: "DeleteRole", Err: err}
+		return err
 	}
 
 	return nil
@@ -940,7 +940,7 @@ func (t *Transport) ListRoles(ctx context.Context, req *transport.ListRolesReque
 
 	data, err := t.call(ctx, "role.List", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListRoles", Err: err}
+		return nil, err
 	}
 
 	var wire listRolesWireResponse
@@ -976,7 +976,7 @@ func (t *Transport) AssignRole(ctx context.Context, userID uint64, roleID string
 
 	_, err = t.call(ctx, "role.Assign", payload)
 	if err != nil {
-		return &transport.RequestError{Method: "AssignRole", Err: err}
+		return err
 	}
 
 	return nil
@@ -999,7 +999,7 @@ func (t *Transport) UnassignRole(ctx context.Context, userID uint64, roleID stri
 
 	_, err = t.call(ctx, "role.Unassign", payload)
 	if err != nil {
-		return &transport.RequestError{Method: "UnassignRole", Err: err}
+		return err
 	}
 
 	return nil
@@ -1014,7 +1014,7 @@ func (t *Transport) ListPermissions(ctx context.Context) (*transport.ListPermiss
 
 	data, err := t.call(ctx, "role.ListPermissions", nil)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListPermissions", Err: err}
+		return nil, err
 	}
 
 	// The server returns a raw JSON array of permission categories.
@@ -1049,7 +1049,7 @@ func (t *Transport) enrollCall(ctx context.Context, method, op, username string,
 	data, err := t.call(ctx, op, payload)
 	if err != nil {
 		// The only thing either verb can fail to find is the account.
-		return nil, mapUserLookupNotFound(method, username, err)
+		return nil, mapUserLookupNotFound(username, err)
 	}
 	var out transport.EnrolledCert
 	if err := json.Unmarshal(data, &out); err != nil {
@@ -1089,7 +1089,7 @@ func (t *Transport) IssueDelegation(ctx context.Context, req *transport.IssueDel
 	}
 	data, err := t.call(ctx, "cert.Delegate", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "IssueDelegation", Err: err}
+		return nil, err
 	}
 	var out transport.IssuedDelegation
 	if err := json.Unmarshal(data, &out); err != nil {
@@ -1113,7 +1113,7 @@ func (t *Transport) RevokeCert(ctx context.Context, serial string) (*transport.R
 
 	data, err := t.call(ctx, "cert.Revoke", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "RevokeCert", Err: err}
+		return nil, err
 	}
 
 	var wire revokeCertWireResponse
@@ -1138,7 +1138,7 @@ func (t *Transport) ListCerts(ctx context.Context, tenantID string) (*transport.
 
 	data, err := t.call(ctx, "cert.List", payload)
 	if err != nil {
-		return nil, &transport.RequestError{Method: "ListCerts", Err: err}
+		return nil, err
 	}
 
 	// The server returns a raw JSON array of certificate records.

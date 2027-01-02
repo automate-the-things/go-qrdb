@@ -202,9 +202,9 @@ func TestStartFeatureGate_LeaselessNodeAdmitsAnAnnouncedMember(t *testing.T) {
 	closer, _, err := startFeatureGate(context.Background(), g, svc, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = closer.Close() })
-	_, err = g.AdmitReplicaAt(shard.ShardKV, "127.0.0.1:63101")
+	_, err = g.AdmitReplicaAt(context.Background(), shard.ShardKV, "127.0.0.1:63101")
 	require.NoError(t, err)
-	_, err = g.AdmitReplicaAt(shard.ShardKV, "127.0.0.1:63102")
+	_, err = g.AdmitReplicaAt(context.Background(), shard.ShardKV, "127.0.0.1:63102")
 	var unannounced *featuregate.UnannouncedCandidateError
 	require.ErrorAs(t, err, &unannounced)
 }
@@ -402,19 +402,32 @@ func TestClientStartFeatureGate_FailsWhenItsContextEndsMidStart(t *testing.T) {
 
 // TestCheckFeatureLedger_StandaloneRecordsEverySupportedFeature proves owner
 // decision QR-4c Q6: a standalone node's start commits every feature this
-// build supports to its data directory's ledger, and is idempotent across
-// restarts.
+// build supports, the data features apart, to its data directory's ledger,
+// and is idempotent across restarts.
 func TestCheckFeatureLedger_StandaloneRecordsEverySupportedFeature(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, checkFeatureLedger(dir, true))
 	got, err := featuregate.ReadLedger(dir)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, featuregate.Supported(), got)
+	assert.ElementsMatch(t, featuregate.StartupFeatures(), got)
 
 	require.NoError(t, checkFeatureLedger(dir, true), "a restart on the same build starts")
 	again, err := featuregate.ReadLedger(dir)
 	require.NoError(t, err)
 	assert.Equal(t, got, again)
+}
+
+// TestStandalone_NoDataFeatureBeforeWrite proves a standalone start records
+// no data feature: each is recorded by its first write, so a fresh data
+// directory nothing wrote to stays readable by a binary built without it.
+func TestStandalone_NoDataFeatureBeforeWrite(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, checkFeatureLedger(dir, true))
+	got, err := featuregate.ReadLedger(dir)
+	require.NoError(t, err)
+	for _, f := range got {
+		assert.False(t, featuregate.IsDataFeature(f), "start-up recorded data feature %s before any write", f)
+	}
 }
 
 // TestCheckFeatureLedger_ClusteredNodeRecordsNothing proves a clustered node

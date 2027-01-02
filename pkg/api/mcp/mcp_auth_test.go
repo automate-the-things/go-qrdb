@@ -405,8 +405,8 @@ func TestUserCreateTool_Success(t *testing.T) {
 	if u.Lifecycle != user.LifecycleActive {
 		t.Errorf("expected lifecycle active, got %q", u.Lifecycle)
 	}
-	// Lifecycle is the only account state: the removed "enabled" projection
-	// must not reappear in the tool output.
+	// Lifecycle is the only account state: a second "enabled" field in the
+	// tool output could contradict it.
 	var raw map[string]json.RawMessage
 	if jsonErr := json.Unmarshal([]byte(text), &raw); jsonErr != nil {
 		t.Fatalf("unmarshal raw: %v", jsonErr)
@@ -434,10 +434,9 @@ func TestUserCreateTool_WithTenantID(t *testing.T) {
 		return &role.Role{ID: id, TenantID: "tenant-42"}, nil
 	}})
 
-	// Bound to the request's own tenant: the system-tenant lift was removed
-	// (owner ruling, 2026-10-01), so an unbound (system-folding) caller
-	// naming a different tenant would now be refused before reaching the
-	// mock.
+	// Bound to the request's own tenant: a caller bound to no tenant counts as
+	// the system tenant, which has no right to act in another tenant here, so
+	// the call would be refused before reaching the mock.
 	ctx := tenant.WithTenantID(context.Background(), "tenant-42")
 	result, err := handler(ctx, makeReq(map[string]any{
 		"username":  "bob",
@@ -2715,10 +2714,9 @@ func TestParsePermissions_EmptyAction(t *testing.T) {
 	}
 }
 
-// The MCP tool schemas and handlers must carry the canonical login key. The
-// transport exposed Email/Name on the request types while MCP forwarded neither,
-// so a caller could set them, be told the create succeeded, and get a user with
-// no entry in the index logins resolve through (Codex review, PR #191).
+// The MCP tool schemas and handlers must carry the canonical login key. If
+// the handler dropped Email or Name, a caller could set them, be told the create
+// succeeded, and get a user with no entry in the index logins resolve through.
 func TestUserCreateTool_CarriesEmailAndName(t *testing.T) {
 	var got *user.CreateUserRequest
 	svc := &mockUserService{
@@ -2795,7 +2793,7 @@ func TestUserTools_SchemasDeclareEmailAndName(t *testing.T) {
 	}
 }
 
-// MCP is the transport that keeps getting missed, because it builds an argument
+// MCP is easy to miss when a field is added, because it builds an argument
 // MAP while every other transport uses struct literals — an edit shaped around
 // struct fields passes over it silently and nothing fails to compile. These pin
 // the identity fields on both verbs.
@@ -2926,9 +2924,9 @@ func TestUserUpdateTool_ClearFlagExpressesClear(t *testing.T) {
 		},
 		{
 			// THE REASON THIS IS JSON. The list carries opaque values, so a
-			// comma inside one is a legitimate character. A CSV encoding split
-			// it into two — writing a value the caller never named, and
-			// reporting success (Codex peer review, PR #198).
+			// comma inside one is a legitimate character. A CSV encoding would
+			// split it into two — writing a value the caller never named, and
+			// reporting success.
 			name:    "a value containing a comma stays one value",
 			args:    map[string]any{"id": "1001", "auth_methods": `["team,with,commas"]`},
 			wantSet: []string{"team,with,commas"},
@@ -3047,10 +3045,10 @@ func TestUserUpdateTool_BlankIdentifierElementReachesTheStore(t *testing.T) {
 
 // mcp.ParseString routes through cast.ToString, which returns "" for anything
 // it cannot convert — a native JSON array included. Reading the argument that
-// way made every malformed or non-string payload indistinguishable from an
-// ABSENT one, so update left the field unchanged and create dropped the list,
-// both reporting success. That is the same silent-corruption class the JSON
-// encoding exists to close, reached by a different route (Codex, PR #198).
+// way would make every malformed or non-string payload indistinguishable from an
+// ABSENT one, so update would leave the field unchanged and create would drop the
+// list, both reporting success. That is the same silent-corruption class the JSON
+// encoding exists to close, reached by a different route.
 func TestParseOpaqueStringList_ShapesAreNeverMistakenForAbsence(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -3074,8 +3072,8 @@ func TestParseOpaqueStringList_ShapesAreNeverMistakenForAbsence(t *testing.T) {
 		{
 			// An in-process caller can hand the tool a []string directly (JSON
 			// only ever produces []any). Cloning it with append([]string(nil),
-			// v...) turned an empty one back into nil — "leave alone" — so a
-			// revocation reported success and revoked nothing.
+			// v...) would turn an empty one back into nil — "leave alone" — so a
+			// revocation would report success and revoke nothing.
 			name: "native []string", args: map[string]any{"auth_methods": []string{"a", "b"}},
 			want: []string{"a", "b"},
 		},
@@ -3084,7 +3082,7 @@ func TestParseOpaqueStringList_ShapesAreNeverMistakenForAbsence(t *testing.T) {
 			args: map[string]any{"auth_methods": []string{}}, want: []string{},
 		},
 		{
-			// The values that used to vanish.
+			// Read through ParseString these would look like an absent argument.
 			name: "empty string is an error", args: map[string]any{"auth_methods": ""}, wantErr: true,
 		},
 		{name: "number is an error", args: map[string]any{"auth_methods": 7}, wantErr: true},

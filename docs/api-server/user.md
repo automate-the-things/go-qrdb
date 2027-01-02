@@ -260,7 +260,9 @@ The other go-quicraft series:
   `quicraft_raft_proposal_batch_size`, `quicraft_raft_snapshots_total`,
   `quicraft_raft_piggyback_commits_total`, `quicraft_metrics_per_shard_enabled`;
 - log storage: `quicraft_logdb_write_latency_seconds`,
-  `quicraft_logdb_compaction_latency_seconds`, `quicraft_logdb_write_bytes_total`;
+  `quicraft_logdb_compaction_latency_seconds`, `quicraft_logdb_write_bytes_total`,
+  `quicraft_logdb_memory_bytes` (log entry bytes held in memory; when one process
+  runs several Raft hosts, it reads the first host only);
 - transport: `quicraft_transport_send_latency_seconds`,
   `quicraft_transport_messages_sent_total`, `quicraft_transport_messages_received_total`
   (and their `_detailed_total` forms), `quicraft_transport_messages_dropped_total`,
