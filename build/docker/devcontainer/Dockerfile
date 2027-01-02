@@ -178,7 +178,7 @@ RUN set -eu; \
     apk add --no-cache curl jq openssl
 COPY --from=integration-deps-list /itdeps/ /itdeps/
 # The released qrdbd the upgrade tests start (#1628), and the release whose
-# lean qrdbd starts the directory a lean build upgrades (#2781). Each pin alone
+# lean qrdbd starts the directory a lean build refuses (#2781). Each pin alone
 # decides what is built, never this tree, so they are built here, in the cached
 # stage.
 COPY test/integration/testdata/released/go.mod test/integration/testdata/released/go.sum /released/
