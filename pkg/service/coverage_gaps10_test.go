@@ -1488,14 +1488,6 @@ func TestBackupEnvelopeVersionError_Message(t *testing.T) {
 	}
 }
 
-func TestBackupManifestAlgorithmError_Message(t *testing.T) {
-	err := &BackupManifestAlgorithmError{BackupID: "b1", Algorithm: "rot13"}
-	want := "service: backup b1's manifest names unsupported algorithm rot13"
-	if err.Error() != want {
-		t.Fatalf("Error(): got %q, want %q", err.Error(), want)
-	}
-}
-
 func TestBackupKeyDirNotConfiguredError_Message(t *testing.T) {
 	err := &BackupKeyDirNotConfiguredError{}
 	want := "service: no key directory configured for the \"software\" key-wrap provider " +

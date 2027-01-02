@@ -929,7 +929,6 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 	}
 	sealedManifest, err := sealManifest(env.gcm, &backupManifest{
 		FormatVersion: envelopeFormatVersion,
-		Algorithm:     manifestAlgorithm,
 		ProviderID:    env.providerID,
 		KeyRef:        env.keyRef,
 		BackupID:      id,
@@ -939,16 +938,17 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		Units:         units,
 		AuditOffset:   capture.AuditOffset,
 		WholeNode:     true,
-	}, buildManifestAAD(id, opts.Destination, envelopeFormatVersion))
+	}, buildManifestAAD(id, opts.Destination, envelopeFormatVersion, env.header))
 	if err != nil {
 		return fail(fmt.Errorf("seal the manifest: %w", err))
 	}
 	envelope := &BackupEnvelope{
-		FormatVersion:  envelopeFormatVersion,
-		ProviderID:     env.providerID,
-		KeyRef:         env.keyRef,
-		WrappedDEK:     env.wrappedDEK,
-		SealedManifest: sealedManifest,
+		FormatVersion:   envelopeFormatVersion,
+		AlgorithmHeader: env.header,
+		ProviderID:      env.providerID,
+		KeyRef:          env.keyRef,
+		WrappedDEK:      env.wrappedDEK,
+		SealedManifest:  sealedManifest,
 	}
 
 	info.ShardCount = len(artifacts)
@@ -1009,7 +1009,9 @@ func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOpt
 			}
 			unit.WrappedDEK = key.wrappedDEK
 		}
-		stored, err := encryptShard(key.gcm, buildShardAAD(id, opts.Destination, unit.Artifact, envelopeFormatVersion), uc.Data)
+		// A unit under a key of its own is bound to the envelope's header too:
+		// that is the one a reader has.
+		stored, err := encryptShard(key.gcm, buildShardAAD(id, opts.Destination, unit.Artifact, envelopeFormatVersion, env.header), uc.Data)
 		if err != nil {
 			return nil, nil, fmt.Errorf("unit %s: encrypt it: %w", uc.Unit.Name(), err)
 		}

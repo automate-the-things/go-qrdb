@@ -17,8 +17,10 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/testutil/formatgolden"
 )
 
@@ -34,7 +36,9 @@ import (
 //
 // AES-GCM draws a random nonce, so the sealed bytes come from the fixtures;
 // the guard re-encodes them byte for byte and opens every fixture with the
-// fixed DEK, which proves both AAD shapes are unchanged.
+// fixed DEK, which proves both AAD shapes are unchanged. The version 1
+// envelope, which names no algorithm outside its manifest, is kept only as the
+// input of its refusal.
 const (
 	backupShardFormat     = "backup-shard"
 	backupManifestFormat  = "backup-manifest"
@@ -49,20 +53,15 @@ const (
 	goldenBackupWrapped   = "opaque-provider-wrapped-dek"
 )
 
-func goldenBackupGCM(t *testing.T) cipher.AEAD {
+func goldenBackupAEAD(t *testing.T) (cipher.AEAD, []byte) {
 	t.Helper()
 	dek := sha256.Sum256([]byte("qrdb backup-envelope golden fixture DEK"))
-	gcm, err := newShardGCM(dek[:])
-	if err != nil {
-		t.Fatalf("newShardGCM: %v", err)
-	}
-	return gcm
+	return testBackupAEAD(t, dek[:])
 }
 
 func goldenBackupManifest(storedShard []byte) *backupManifest {
 	return &backupManifest{
 		FormatVersion: envelopeFormatVersion,
-		Algorithm:     manifestAlgorithm,
 		ProviderID:    goldenBackupProvider,
 		KeyRef:        goldenBackupKeyRef,
 		BackupID:      goldenBackupID,
@@ -71,8 +70,8 @@ func goldenBackupManifest(storedShard []byte) *backupManifest {
 	}
 }
 
-func goldenShardAAD(version uint32) []byte {
-	return buildShardAAD(goldenBackupID, goldenBackupDest, goldenBackupShardID, version)
+func goldenShardAAD(version uint32, header []byte) []byte {
+	return buildShardAAD(goldenBackupID, goldenBackupDest, goldenBackupShardID, version, header)
 }
 
 func backupAdvice() string {
@@ -82,13 +81,13 @@ func backupAdvice() string {
 // TestBackupEnvelopeGolden_Current guards the shard, manifest and envelope
 // bytes an encrypted backup is written with at envelopeFormatVersion.
 func TestBackupEnvelopeGolden_Current(t *testing.T) {
-	gcm := goldenBackupGCM(t)
+	gcm, header := goldenBackupAEAD(t)
 	v := uint64(envelopeFormatVersion)
 
 	shard := formatgolden.Value(t, backupShardFormat, v, "bin",
-		func(b []byte) ([]byte, error) { return decryptShardThenKeep(gcm, b) },
+		func(b []byte) ([]byte, error) { return decryptShardThenKeep(gcm, header, b) },
 		func() []byte {
-			ct, err := encryptShard(gcm, goldenShardAAD(envelopeFormatVersion), []byte(goldenBackupShardData))
+			ct, err := encryptShard(gcm, goldenShardAAD(envelopeFormatVersion, header), []byte(goldenBackupShardData))
 			if err != nil {
 				t.Fatalf("encryptShard: %v", err)
 			}
@@ -109,16 +108,17 @@ func TestBackupEnvelopeGolden_Current(t *testing.T) {
 			return &e, json.Unmarshal(b, &e)
 		},
 		func() *BackupEnvelope {
-			sealed, err := sealManifest(gcm, manifest, buildManifestAAD(goldenBackupID, goldenBackupDest, envelopeFormatVersion))
+			sealed, err := sealManifest(gcm, manifest, buildManifestAAD(goldenBackupID, goldenBackupDest, envelopeFormatVersion, header))
 			if err != nil {
 				t.Fatalf("sealManifest: %v", err)
 			}
 			return &BackupEnvelope{
-				FormatVersion:  envelopeFormatVersion,
-				ProviderID:     goldenBackupProvider,
-				KeyRef:         goldenBackupKeyRef,
-				WrappedDEK:     []byte(goldenBackupWrapped),
-				SealedManifest: sealed,
+				FormatVersion:   envelopeFormatVersion,
+				AlgorithmHeader: header,
+				ProviderID:      goldenBackupProvider,
+				KeyRef:          goldenBackupKeyRef,
+				WrappedDEK:      []byte(goldenBackupWrapped),
+				SealedManifest:  sealed,
 			}
 		})
 	encoded, err := json.Marshal(env)
@@ -128,7 +128,7 @@ func TestBackupEnvelopeGolden_Current(t *testing.T) {
 	formatgolden.Current(t, backupEnvelopeFormat, backupVersionConst, v, "json", encoded)
 
 	// The sealed sizes the current encoder produces match the fixtures'.
-	fresh, err := sealManifest(gcm, manifest, buildManifestAAD(goldenBackupID, goldenBackupDest, envelopeFormatVersion))
+	fresh, err := sealManifest(gcm, manifest, buildManifestAAD(goldenBackupID, goldenBackupDest, envelopeFormatVersion, header))
 	if err != nil {
 		t.Fatalf("sealManifest: %v", err)
 	}
@@ -139,20 +139,21 @@ func TestBackupEnvelopeGolden_Current(t *testing.T) {
 
 // decryptShardThenKeep checks a stored shard opens under the golden AAD and
 // returns the stored bytes unchanged.
-func decryptShardThenKeep(gcm cipher.AEAD, stored []byte) ([]byte, error) {
-	if _, err := decryptShard(gcm, goldenShardAAD(envelopeFormatVersion), stored); err != nil {
+func decryptShardThenKeep(gcm cipher.AEAD, header, stored []byte) ([]byte, error) {
+	if _, err := decryptShard(gcm, goldenShardAAD(envelopeFormatVersion, header), stored); err != nil {
 		return nil, err
 	}
 	return stored, nil
 }
 
-// TestBackupEnvelopeGolden_Fixtures reads every checked-in backup
-// envelope, manifest and shard fixture with current code.
+// TestBackupEnvelopeGolden_Fixtures reads every checked-in backup manifest and
+// shard fixture with current code, and every envelope fixture of the current
+// version. An envelope of an earlier version is refused by its version.
 func TestBackupEnvelopeGolden_Fixtures(t *testing.T) {
-	gcm := goldenBackupGCM(t)
+	gcm, header := goldenBackupAEAD(t)
 	shards := map[uint64][]byte{}
 	for _, f := range formatgolden.Fixtures(t, backupShardFormat) {
-		pt, err := decryptShard(gcm, goldenShardAAD(uint32(f.Version)), f.Data)
+		pt, err := decryptShard(gcm, goldenShardAAD(uint32(f.Version), header), f.Data)
 		if err != nil {
 			formatgolden.DecodeFailed(t, backupShardFormat, backupVersionConst, f, err)
 		}
@@ -167,7 +168,6 @@ func TestBackupEnvelopeGolden_Fixtures(t *testing.T) {
 			formatgolden.Field(t, backupManifestFormat, backupVersionConst, f, name, got, want)
 		}
 		field("format_version", m.FormatVersion, f.Version)
-		field("algorithm", m.Algorithm, manifestAlgorithm)
 		field("provider_id", m.ProviderID, goldenBackupProvider)
 		field("key_ref", m.KeyRef, goldenBackupKeyRef)
 		field("backup_id", m.BackupID, goldenBackupID)
@@ -195,10 +195,22 @@ func TestBackupEnvelopeGolden_Fixtures(t *testing.T) {
 			formatgolden.Field(t, backupEnvelopeFormat, backupVersionConst, f, name, got, want)
 		}
 		field("FormatVersion", env.FormatVersion, f.Version)
+		h, err := envelopeAlgorithms(&backupEntry{info: BackupInfo{ID: goldenBackupID}, envelope: &env})
+		if f.Version != uint64(envelopeFormatVersion) {
+			var refused *BackupEnvelopeVersionError
+			if !errors.As(err, &refused) || uint64(refused.FormatVersion) != f.Version {
+				t.Fatalf("envelope fixture %s: err = %v, want *BackupEnvelopeVersionError for version %d", f.Path, err, f.Version)
+			}
+			continue
+		}
+		if err != nil {
+			formatgolden.DecodeFailed(t, backupEnvelopeFormat, backupVersionConst, f, err)
+		}
+		field("AlgorithmHeader", h, algparams.Header{AEAD: algparams.AES256GCM})
 		field("ProviderID", env.ProviderID, goldenBackupProvider)
 		field("KeyRef", env.KeyRef, goldenBackupKeyRef)
 		field("WrappedDEK", string(env.WrappedDEK), goldenBackupWrapped)
-		m, err := openManifest(gcm, env.SealedManifest, buildManifestAAD(goldenBackupID, goldenBackupDest, env.FormatVersion), goldenBackupID)
+		m, err := openManifest(gcm, env.SealedManifest, buildManifestAAD(goldenBackupID, goldenBackupDest, env.FormatVersion, env.AlgorithmHeader), goldenBackupID)
 		if err != nil {
 			formatgolden.DecodeFailed(t, backupEnvelopeFormat, backupVersionConst, f, err)
 		}
