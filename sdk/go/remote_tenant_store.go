@@ -894,9 +894,23 @@ func (s *remoteTenantStore) PutAllIfAllUnchanged(ctx context.Context, guards []k
 
 // RegisterEntityIndexes implements kvstore.KVStore.
 func (s *remoteTenantStore) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
-	return storeDo(context.Background(), s, func(_ context.Context, kv *kvStoreAdapter) error {
-		return kv.RegisterEntityIndexes(entityType, indexes)
+	return storeDo(context.Background(), s, func(ctx context.Context, kv *kvStoreAdapter) error {
+		call := &kvStoreAdapter{kv: kv.kv, index: callIndexClient{IndexClient: kv.index, ctx: ctx}}
+		return call.RegisterEntityIndexes(entityType, indexes)
 	})
+}
+
+// callIndexClient creates indexes under the context of one call.
+// kvstore.KVStore gives RegisterEntityIndexes none, and the end of the resolver
+// ends the registration too.
+type callIndexClient struct {
+	transport.IndexClient
+	ctx context.Context
+}
+
+// IndexCreate implements transport.IndexClient.
+func (c callIndexClient) IndexCreate(_ context.Context, name, fieldName string, config transport.IndexConfig) error {
+	return c.IndexClient.IndexCreate(c.ctx, name, fieldName, config)
 }
 
 // QueryIndex implements kvstore.KVStore.

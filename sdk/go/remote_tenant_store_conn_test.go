@@ -49,7 +49,9 @@ type script struct {
 	unhealthy                                           bool
 	// onConnect, onGet and onClose run in the call they name.
 	onConnect, onGet, onClose func()
-	healthChecks              int
+	// onIndexCreate gives the outcome of an IndexCreate.
+	onIndexCreate func(ctx context.Context) error
+	healthChecks  int
 	// connected holds the database each connected transport was confined to.
 	connected []string
 	confined  *scriptedTransport
@@ -102,6 +104,10 @@ func (s *scriptedTransport) GetDatabase(context.Context, string) (*transport.Dat
 func (s *scriptedTransport) Get(context.Context, string, ...transport.ReadOption) ([]byte, error) {
 	runHook(s.script.onGet)
 	return []byte("v"), s.script.getErr
+}
+
+func (s *scriptedTransport) IndexCreate(ctx context.Context, _, _ string, _ transport.IndexConfig) error {
+	return s.script.onIndexCreate(ctx)
 }
 
 // unconfinable is a transport that cannot be confined to a database.
@@ -356,6 +362,37 @@ func TestRemoteTenantStore_ResolveAfterCloseRefused(t *testing.T) {
 	if _, ok := errors.AsType[*sdk.ClientClosedError](err); !ok {
 		t.Errorf("err = %T %v, want *ClientClosedError", err, err)
 	}
+}
+
+// RegisterEntityIndexes is given no context of its caller. Close ends it as it
+// ends every other call, and its connection closes with it.
+func TestRemoteTenantStore_CloseEndsAnIndexRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := newScripted(&script{onIndexCreate: func(ctx context.Context) error {
+			select {
+			case <-ctx.Done():
+				return &transport.RequestError{Method: "IndexCreate", Err: ctx.Err()}
+			case <-time.After(time.Hour):
+				return nil
+			}
+		}})
+		r, _ := perTenant(t, map[string][]*scriptedTransport{"acme": {tr}})
+		store := r.mustResolve(t, "acme")
+		registered := make(chan error, 1)
+		go func() {
+			registered <- store.RegisterEntityIndexes("account", []kvstore.EntityIndex{{FieldName: "Email", JSONFieldName: "email"}})
+		}()
+		synctest.Wait()
+		if err := r.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		err := <-registered
+		if _, ok := errors.AsType[*sdk.ClientClosedError](err); !ok || errors.Is(err, sdk.ErrTenantStoreSealed) {
+			t.Errorf("the registration in progress: err = %T %v, want *ClientClosedError alone", err, err)
+		}
+		synctest.Wait()
+		assertClosed(t, tr, 1)
+	})
 }
 
 // A connection that is opened while the resolver closes, or while the tenant's
