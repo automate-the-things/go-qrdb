@@ -236,6 +236,10 @@ sweep becoming an enumeration of the internal keyspace.
   (`kube-apiserver`) relies on. A kept entry that is a tombstone goes too
   when the key has a newer entry, since it records only that the key did not
   exist.
+- **An erased key is readable from the kept revision on.** Destroying a named
+  key removes the key's earlier revisions and keeps nothing of them, so a read
+  older than the revision that was kept is refused as compacted, also exactly
+  at the key's own floor (`EraseKeyHistoryInBatch`).
 - **Compaction validates its revision.** `r < 1` is
   `service.CompactRevisionInvalidError`; `r` above the store's current
   revision is `service.CompactRevisionFutureError`; `r` at or below the floor

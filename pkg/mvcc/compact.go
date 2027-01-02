@@ -40,7 +40,8 @@ func (s *Store) CompactionFloor(prefix []byte) int64 {
 }
 
 // CompactedRevisionForKey returns the compaction floor covering key: a read
-// of key below it is refused with *RevisionCompactedError.
+// of key below it is refused with *RevisionCompactedError. When it is the
+// floor EraseKeyHistoryInBatch set for key, a read at it is refused too.
 func (s *Store) CompactedRevisionForKey(key []byte) int64 {
 	return s.floors.Load().forKey(key)
 }
