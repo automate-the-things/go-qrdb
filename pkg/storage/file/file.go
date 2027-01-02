@@ -20,7 +20,6 @@ package file
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -36,6 +35,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -140,7 +140,7 @@ type Engine struct {
 	// has read it through the barrier, and nil until then; a plaintext
 	// store never sets it. nameKeyMu serialises its creation, so goroutines
 	// applying one batch in parallel cannot each mint a different key.
-	nameKey   atomic.Pointer[[]byte]
+	nameKey   atomic.Pointer[nameKey]
 	nameKeyMu sync.Mutex
 
 	// syncs times every fsync the engine issues on its write path (see
@@ -220,24 +220,26 @@ const (
 	// journal's contents go through the engine's file system, and an
 	// encrypted store names its records under its record-name key
 	// (nameKeyFileName).
-	formatVersion = "4"
+	formatVersion = "5"
 
 	// nameKeyFileName names the file in an encrypted store's root that holds
-	// its record-name key: nameKeyLen random bytes, written through the
-	// engine's file system and so readable only through the barrier. A
-	// record file in an encrypted store is named by the HMAC-SHA-256 of its
-	// key under this key, so a name reveals nothing about the key to anyone
-	// without the barrier; a plaintext store names records by the bare
-	// SHA-256 and has no such file. The key is written before the store's
-	// first record, so a store without it holds no records.
+	// its record-name key: an algorithm header (algparams.Header) naming the
+	// MAC, then nameKeyLen random bytes, written through the engine's file
+	// system and so readable only through the barrier. A record file in an
+	// encrypted store is named by that MAC, under this key, of the header and
+	// the record's key (nameKey.recordName), so a name reveals nothing about
+	// the key to anyone without the barrier; a plaintext store names records
+	// by the bare SHA-256 and has no such file. The key is written before the
+	// store's first record, so a store without it holds no records.
 	nameKeyFileName = ".qrdb-file-names"
 
-	// nameKeyLen is the record-name key's length in bytes: SHA-256's output
-	// length L, the least RFC 2104 §3 recommends for an HMAC key.
+	// nameKeyLen is the record-name key's length in bytes, without the header
+	// in front of it: SHA-256's output length L, the least RFC 2104 §3
+	// recommends for an HMAC key.
 	nameKeyLen = sha256.Size
 
 	// atRestPlaintext and atRestEncrypted are the at-rest postures the
-	// format marker records after the version ("4/encrypted"), so a store
+	// format marker records after the version ("5/encrypted"), so a store
 	// is never opened under the other one: a plaintext store under the
 	// barrier would serve its plaintext records beside new ciphertext ones,
 	// and an encrypted store without it would decode ciphertext as records.
@@ -273,8 +275,10 @@ const (
 	keyHeaderLen = 4
 
 	// hashHexLen is the length of a hex-encoded SHA-256 digest or
-	// HMAC-SHA-256 tag, and so the exact length of every record's filename. Used to recognise a record
-	// file during a directory walk without reading it.
+	// HMAC-SHA-256 tag, and so the exact length of every record's filename.
+	// Used to recognise a record file during a directory walk without reading
+	// it, so a record-name MAC with a tag of another size is refused
+	// (checkNameTagSize).
 	hashHexLen = sha256.Size * 2
 )
 
@@ -616,17 +620,89 @@ func (e *Engine) recordPaths(key []byte, create bool) (dir, path string, err err
 }
 
 // recordName returns the name of key's record file: the hex SHA-256 of key in
-// a plaintext store, and the hex HMAC-SHA-256 (RFC 2104) of key under the
-// store's record-name key in an encrypted one.
+// a plaintext store, and nameKey.recordName under the store's record-name key
+// in an encrypted one.
 func (e *Engine) recordName(key []byte, create bool) (string, error) {
 	if e.atRest != atRestEncrypted {
 		return hashHex(key), nil
 	}
-	nameKey, err := e.recordNameKey(create)
+	k, err := e.recordNameKey(create)
 	if err != nil {
 		return "", err
 	}
-	mac := hmac.New(sha256.New, nameKey)
+	return k.recordName(key)
+}
+
+// nameKey is an encrypted store's record-name key with the algorithm header
+// that names its MAC.
+type nameKey struct {
+	header algparams.Header
+	// stored is header as the key file holds it.
+	stored []byte
+	key    []byte
+}
+
+// newNameKey returns key under the header of the default MAC.
+func newNameKey(key []byte) (*nameKey, error) {
+	h := algparams.Header{MAC: algparams.HMACSHA256}
+	stored, err := h.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	return &nameKey{header: h, stored: stored, key: key}, nil
+}
+
+// parseNameKey reads the contents of the record-name key file at path. A file
+// without an algorithm header is refused, and so is a header that names
+// anything but a MAC whose tag is a record name.
+func parseNameKey(path string, data []byte) (*nameKey, error) {
+	h, key, err := algparams.Parse(data)
+	if err != nil {
+		return nil, &nameKeyHeaderError{path: path, err: err}
+	}
+	if h != (algparams.Header{MAC: h.MAC}) {
+		return nil, &nameKeyHeaderError{path: path, err: &algparams.MalformedHeaderError{
+			Reason: "a record-name key takes a MAC alone",
+		}}
+	}
+	mac, err := h.NewMAC(key)
+	if err != nil {
+		return nil, &nameKeyHeaderError{path: path, err: err}
+	}
+	if err := checkNameTagSize(h.MAC, mac.Size()); err != nil {
+		return nil, &nameKeyHeaderError{path: path, err: err}
+	}
+	if len(key) != nameKeyLen {
+		return nil, &NameKeyLengthError{Path: path, Len: len(key), Want: nameKeyLen}
+	}
+	return &nameKey{header: h, stored: data[:len(data)-len(key)], key: key}, nil
+}
+
+// checkNameTagSize refuses a MAC whose tag, in hex, does not have the length
+// of a record name (hashHexLen): a directory walk would pass its records over.
+func checkNameTagSize(mac string, size int) error {
+	if hex.EncodedLen(size) == hashHexLen {
+		return nil
+	}
+	return &algparams.MalformedHeaderError{
+		Reason: fmt.Sprintf("%s has a tag of %d bytes, a record name takes %d", mac, size, hex.DecodedLen(hashHexLen)),
+	}
+}
+
+// marshal returns the contents of the record-name key file: the header, then
+// the key.
+func (k *nameKey) marshal() []byte {
+	return append(bytes.Clone(k.stored), k.key...)
+}
+
+// recordName returns the name of key's record file: the hex tag of the MAC the
+// header names, over the header and then key.
+func (k *nameKey) recordName(key []byte) (string, error) {
+	mac, err := k.header.NewMAC(k.key)
+	if err != nil {
+		return "", err
+	}
+	mac.Write(k.stored)
 	mac.Write(key)
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
@@ -638,34 +714,38 @@ func (e *Engine) recordName(key []byte, create bool) (string, error) {
 // writes it durably before returning it. A caller passing create holds the
 // write lock, which makes the creation exclusive across processes;
 // nameKeyMu makes it exclusive within this one.
-func (e *Engine) recordNameKey(create bool) ([]byte, error) {
+func (e *Engine) recordNameKey(create bool) (*nameKey, error) {
 	if k := e.nameKey.Load(); k != nil {
-		return *k, nil
+		return k, nil
 	}
 	e.nameKeyMu.Lock()
 	defer e.nameKeyMu.Unlock()
 	if k := e.nameKey.Load(); k != nil {
-		return *k, nil
+		return k, nil
 	}
 	path := filepath.Join(e.dir, nameKeyFileName)
-	k, err := readFile(e.fs, path)
+	var k *nameKey
+	data, err := readFile(e.fs, path)
 	switch {
 	case err == nil:
-		if len(k) != nameKeyLen {
-			return nil, &NameKeyLengthError{Path: path, Len: len(k), Want: nameKeyLen}
-		}
-	case create && isNotExist(err):
-		k = make([]byte, nameKeyLen)
-		if _, err := io.ReadFull(rand.Reader, k); err != nil {
+		if k, err = parseNameKey(path, data); err != nil {
 			return nil, err
 		}
-		if err := e.writeDurable(e.fs, path, tmpNamesPrefix, k); err != nil {
+	case create && isNotExist(err):
+		key := make([]byte, nameKeyLen)
+		if _, err := io.ReadFull(rand.Reader, key); err != nil {
+			return nil, err
+		}
+		if k, err = newNameKey(key); err != nil {
+			return nil, err
+		}
+		if err := e.writeDurable(e.fs, path, tmpNamesPrefix, k.marshal()); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, err
 	}
-	e.nameKey.Store(&k)
+	e.nameKey.Store(k)
 	return k, nil
 }
 
@@ -1337,7 +1417,7 @@ func (e *Engine) ensureFormatMarker() error {
 }
 
 // writeFormatMarker durably publishes formatMarkerFileName naming
-// formatVersion and the engine's at-rest posture ("4/encrypted"). The marker
+// formatVersion and the engine's at-rest posture ("5/encrypted"). The marker
 // is the one file always written in plaintext: it says how every other file
 // must be read, so it has to be readable before that choice is made, and it
 // holds no data.
