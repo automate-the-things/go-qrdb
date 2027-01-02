@@ -70,7 +70,7 @@ func TestCompactPrefix_WorkIsBoundedByTheCompactedDatabase(t *testing.T) {
 
 	b := &recordingBatch{Batch: s.storage.Batch()}
 	defer func() { _ = b.Close() }()
-	if err := s.CompactPrefixInBatch(b, []byte("acme/app/"), cur); err != nil {
+	if err := s.CompactPrefixInBatch(b, []byte("acme/app/"), cur, true); err != nil {
 		t.Fatalf("CompactPrefixInBatch: %v", err)
 	}
 	if err := b.Commit(); err != nil {

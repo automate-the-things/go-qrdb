@@ -1055,7 +1055,7 @@ func (s *MVCCKVService) CompactNodeKeyspace(ctx context.Context, revision int64)
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
-	result, err := propose(ctx, s.host, s.shardID, cmd)
+	result, err := propose(ctx, s.host, s.shardID, s.compactionCommand(cmd))
 	if err != nil {
 		return translateProposeError(err)
 	}
@@ -1090,7 +1090,7 @@ func (s *MVCCKVService) CompactPrefix(ctx context.Context, prefix string, revisi
 	if encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
-	result, err := propose(ctx, s.host, s.shardID, cmd)
+	result, err := propose(ctx, s.host, s.shardID, s.compactionCommand(cmd))
 	if err != nil {
 		return translateProposeError(err)
 	}
@@ -1101,6 +1101,17 @@ func (s *MVCCKVService) CompactPrefix(ctx context.Context, prefix string, revisi
 		return resultErr
 	}
 	return nil
+}
+
+// compactionCommand is the form cmd, a prefix or node compaction, is proposed
+// in: the one whose kept entries keep their metadata once every replica of
+// the group can apply it (featuregate.CompactionKeepsMetadata), and cmd
+// itself until then.
+func (s *MVCCKVService) compactionCommand(cmd []byte) []byte {
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.CompactionKeepsMetadata) {
+		return cmd
+	}
+	return append([]byte{protocol.OpMVCCCompactKeep}, cmd...)
 }
 
 // isDatabaseKeyspace reports whether prefix is exactly one database's

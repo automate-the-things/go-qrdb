@@ -263,6 +263,15 @@ const (
 	// applies it as the plain swap. Gated behind featuregate.KeyHistoryErase:
 	// a replica that does not understand this opcode must never be sent it.
 	OpSwapErasingHistory byte = 84
+
+	// OpMVCCCompactKeep wraps a compaction, OpMVCCCompactPrefix or
+	// OpMVCCCompactNode, whose kept entries keep their own create revision,
+	// version and lease; the wrapped command alone discards them. Payload:
+	// the whole inner command, its opcode included. Emitted only once the
+	// cluster feature gate enables featuregate.CompactionKeepsMetadata: a
+	// replica that does not understand this opcode must never be sent it.
+	// (85 is OpIndexedWrite, in indexed_write.go.)
+	OpMVCCCompactKeep byte = 86
 )
 
 // Range flags (bit mask for OpMVCCRange).

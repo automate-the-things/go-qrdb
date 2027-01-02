@@ -126,6 +126,7 @@ func TestRequiresExclusiveApply_GuardedSideStateCommandsAreExclusive(t *testing.
 		"guarded audit append":   guardedExclusiveApplyEntry(t, auditAppend, aerr),
 		"guarded compact prefix": guardedExclusiveApplyEntry(t, compactPrefix, perr),
 		"guarded compact node":   guardedExclusiveApplyEntry(t, compactNode, nerr),
+		"guarded compact keep":   guardedExclusiveApplyEntry(t, keepMetadata(compactNode), nerr),
 		"undecodable guard":      {Index: 1, Cmd: []byte{protocol.OpGuarded, 1}},
 	}
 	for name, e := range cases {

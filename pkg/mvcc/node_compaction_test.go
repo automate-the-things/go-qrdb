@@ -160,7 +160,7 @@ func TestCompactNodeKeyspaceInBatch(t *testing.T) {
 		}
 	}
 	batch := store.Batch()
-	if err := s.CompactNodeKeyspaceInBatch(batch, 2); err != nil {
+	if err := s.CompactNodeKeyspaceInBatch(batch, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	if raw, _ := store.Get(EncodeDataKey([]byte("raw"), 1)); raw == nil {
@@ -173,7 +173,7 @@ func TestCompactNodeKeyspaceInBatch(t *testing.T) {
 	if raw, _ := store.Get(EncodeDataKey([]byte("raw"), 1)); raw != nil {
 		t.Fatal("the committed compaction left the old entry")
 	}
-	if err := s.CompactNodeKeyspaceInBatch(store.Batch(), 0); err == nil {
+	if err := s.CompactNodeKeyspaceInBatch(store.Batch(), 0, true); err == nil {
 		t.Fatal("an invalid revision was queued")
 	}
 }
