@@ -65,7 +65,12 @@ it.
 
 The call asks Raft to hand the shard's leadership to the named voter and
 returns once the shard's leader observes that voter leading, bounded by five
-seconds on the server. **Every node serves it**: a follower forwards the call
+seconds on the server. Raft asks the voter once and gives the transfer up
+after one election timeout, and a voter that has just restarted ignores such a
+request. The leader therefore asks once more within the same five seconds, and
+only after an answered read has confirmed that the first transfer is over. The
+handoff a rebalance move makes before it runs (below) retries the same way.
+**Every node serves it**: a follower forwards the call
 to the shard's leader (`replica_forwarding`), and relays the leader's answer.
 It carries `admin:remove_member` because moving leadership is the step
 `RemoveMember` already takes on its own when the replica it removes leads the
@@ -464,6 +469,11 @@ After a move of the request has failed at `leader-transfer` the request is not
 forwarded: a later move that needs another node, of a shared shard or of a
 dedicated group, is a failed move at `leader-routing`, and `failures` holds
 both. Submit the plan again to run it.
+
+A transfer that failed can still be active, and the leader refuses membership
+changes of the shard until it has ended. A later move of the same shard in the
+plan waits up to five seconds for that. If the transfer has not ended by then,
+the move is a failed move at `leader-transfer` with nothing changed.
 
 Executing a plan first reads every database placement, because a move of a
 shard that belongs to a tenant's dedicated Raft group must update that
