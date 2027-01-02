@@ -115,6 +115,8 @@ big-endian. A wrap therefore opens for one barrier, one node and one entry.
 - `OwnerKeySeal.Finish` stores nothing when another initialization of the
   barrier was rolled back since `BeginOwnerKeySeal`: it answers
   `ErrRestartRequired`, as every initialization then does.
+- The client makes and opens only wraps of the format the node stores, and opens
+  no wrap that names another entry than the one asked for.
 - The caller decides who may begin and finish a seal or an open.
 - The storage backend must support guarded batches.
 

@@ -26,7 +26,10 @@
 // Each of the four fields of aad is preceded by its length in bytes, 32 bits
 // big-endian. The header names the algorithms (package algparams), and the
 // AEAD puts its nonce in front of the ciphertext. testdata/vectors.json holds
-// vectors that a client in another language is tested with.
+// vectors that a client in another language is tested with. A vector with a
+// "refused" field must not be made or opened, though its ciphertext is genuine:
+// "format" marks a wrap that a node does not store either, and "entry" a wrap
+// that names another entry ("wrap_entry") than the one it is opened for.
 package ownerkey
 
 import (
@@ -43,8 +46,9 @@ import (
 const (
 	label = "go-qrdb/seal/owner-key/v1|"
 
-	keySize  = 32
-	saltSize = 32
+	keySize   = 32
+	saltSize  = 32
+	entrySize = 32
 )
 
 // Algorithms is what a client can compute. (Aliases
@@ -108,13 +112,17 @@ func Seal(secret, rootKey *secure.Buffer, salt, algorithms []byte, binding Bindi
 
 // Open recovers the root key from wrap in protected memory, which the caller
 // destroys. It returns *OpenError when secret, or anything the wrap is bound
-// to, is not what the wrap was made with.
+// to, is not what the wrap was made with, and when wrap names another entry
+// than binding does.
 func Open(secret *secure.Buffer, wrap Wrap, binding Binding) (*secure.Buffer, error) {
 	rootKey, err := secure.NewBuffer(keySize)
 	if err != nil {
 		return nil, fmt.Errorf("ownerkey: protected memory for the root key: %w", err)
 	}
 	err = withKEK(secret, wrap, binding, func(header algparams.Header, kek []byte) error {
+		if !bytes.Equal(wrap.Entry, binding.Entry) {
+			return &OpenError{}
+		}
 		aead, err := header.NewAEAD(kek)
 		if err != nil {
 			return fmt.Errorf("ownerkey: open the wrap: %w", err)
@@ -137,7 +145,9 @@ func Open(secret *secure.Buffer, wrap Wrap, binding Binding) (*secure.Buffer, er
 	return rootKey, nil
 }
 
-// withKEK derives the key wrap is made under and calls fn with it.
+// withKEK derives the key wrap is made under and calls fn with it. It refuses
+// what a node refuses in a wrap (pkg/seal), but for the length of the
+// ciphertext, which Open checks.
 func withKEK(secret *secure.Buffer, wrap Wrap, binding Binding, fn func(algparams.Header, []byte) error) error {
 	if size := secret.Size(); size != keySize {
 		return &InputError{Reason: fmt.Sprintf("the secret has %d bytes, not %d", size, keySize)}
@@ -148,12 +158,15 @@ func withKEK(secret *secure.Buffer, wrap Wrap, binding Binding, fn func(algparam
 	if binding.Barrier == "" || binding.Node == "" || len(binding.Entry) == 0 {
 		return &InputError{Reason: "a wrap is bound to a barrier, a node and an entry, and one is empty"}
 	}
+	if len(binding.Entry) != entrySize {
+		return &InputError{Reason: fmt.Sprintf("the entry has %d bytes, not %d", len(binding.Entry), entrySize)}
+	}
 	header, rest, err := algparams.Parse(wrap.Algorithms)
 	if err != nil {
 		return fmt.Errorf("ownerkey: read the wrap's algorithms: %w", err)
 	}
-	if len(rest) != 0 || header.KDFOutputLength != keySize {
-		return &InputError{Reason: "the wrap's header does not name a derivation of a 256-bit key"}
+	if len(rest) != 0 || header.AEAD == "" || header.KDF == "" || header.MAC != "" || header.KDFOutputLength != keySize {
+		return &InputError{Reason: "the wrap's header does not name one derivation of a 256-bit key and one AEAD"}
 	}
 	var kek *secure.Buffer
 	if err := secret.WithBytes(func(ikm []byte) error {

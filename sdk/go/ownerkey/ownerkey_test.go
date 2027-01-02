@@ -30,12 +30,15 @@ import (
 )
 
 type vector struct {
-	Name           string `json:"name"`
+	Name string `json:"name"`
+	// Refused is why no wrap is made or opened: "format" or "entry".
+	Refused        string `json:"refused"`
 	Secret         string `json:"secret"`
 	Salt           string `json:"salt"`
 	Barrier        string `json:"barrier"`
 	Node           string `json:"node"`
 	Entry          string `json:"entry"`
+	WrapEntry      string `json:"wrap_entry"` // empty: Entry
 	Algorithms     string `json:"algorithms"`
 	KEK            string `json:"kek"`
 	AssociatedData string `json:"associated_data"`
@@ -50,13 +53,25 @@ func (v vector) binding(t *testing.T) Binding {
 
 func (v vector) wrap(t *testing.T) Wrap {
 	t.Helper()
+	entry := v.Entry
+	if v.WrapEntry != "" {
+		entry = v.WrapEntry
+	}
 	return Wrap{
-		Entry: unhex(t, v.Entry), Algorithms: unhex(t, v.Algorithms),
+		Entry: unhex(t, entry), Algorithms: unhex(t, v.Algorithms),
 		Salt: unhex(t, v.Salt), Ciphertext: unhex(t, v.Ciphertext),
 	}
 }
 
+// readVectors returns the vectors that open.
 func readVectors(t *testing.T) []vector {
+	t.Helper()
+	opening, _ := splitVectors(t)
+	return opening
+}
+
+// splitVectors returns the vectors that open and those that are refused.
+func splitVectors(t *testing.T) (opening, refused []vector) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "vectors.json"))
 	if err != nil {
@@ -66,10 +81,17 @@ func readVectors(t *testing.T) []vector {
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
 	}
-	if len(vectors) == 0 {
-		t.Fatal("no vectors")
+	for _, v := range vectors {
+		if v.Refused == "" {
+			opening = append(opening, v)
+		} else {
+			refused = append(refused, v)
+		}
 	}
-	return vectors
+	if len(opening) == 0 || len(refused) == 0 {
+		t.Fatalf("%d vectors that open and %d refused ones, want some of each", len(opening), len(refused))
+	}
+	return opening, refused
 }
 
 func unhex(t *testing.T, s string) []byte {
@@ -153,6 +175,42 @@ func TestVectors(t *testing.T) {
 	}
 }
 
+// TestVectors_Refused opens the shared vectors that no client opens, and makes
+// wraps of the inputs of those whose format is refused. Their ciphertexts are
+// genuine: only the check of the format or of the entry refuses them.
+func TestVectors_Refused(t *testing.T) {
+	_, vectors := splitVectors(t)
+	for _, v := range vectors {
+		t.Run(v.Name, func(t *testing.T) {
+			wrap, binding := v.wrap(t), v.binding(t)
+			secret := protect(t, unhex(t, v.Secret))
+			rootKey, err := Open(secret, wrap, binding)
+			if rootKey != nil {
+				rootKey.Destroy()
+				t.Error("Open returned a root key")
+			}
+			switch v.Refused {
+			case "format":
+				var input *InputError
+				if !errors.As(err, &input) {
+					t.Errorf("Open: error = %v, want %T", err, input)
+				}
+				made, err := Seal(secret, protect(t, unhex(t, v.RootKey)), wrap.Salt, wrap.Algorithms, binding)
+				if !errors.As(err, &input) || made.Ciphertext != nil {
+					t.Errorf("Seal: error = %v, wrap made = %t, want %T and none", err, made.Ciphertext != nil, input)
+				}
+			case "entry":
+				var refused *OpenError
+				if !errors.As(err, &refused) {
+					t.Errorf("Open: error = %v, want %T", err, refused)
+				}
+			default:
+				t.Errorf("unknown reason %q", v.Refused)
+			}
+		})
+	}
+}
+
 // TestOpen_BoundToEveryInput changes one input of a vector at a time.
 func TestOpen_BoundToEveryInput(t *testing.T) {
 	v := readVectors(t)[0]
@@ -162,14 +220,16 @@ func TestOpen_BoundToEveryInput(t *testing.T) {
 		return b
 	}
 	for name, change := range map[string]func(secret *[]byte, w *Wrap, b *Binding){
-		"another secret":     func(secret *[]byte, _ *Wrap, _ *Binding) { *secret = flip(*secret) },
-		"another salt":       func(_ *[]byte, w *Wrap, _ *Binding) { w.Salt = flip(w.Salt) },
-		"another barrier":    func(_ *[]byte, _ *Wrap, b *Binding) { b.Barrier = "tenant/other" },
-		"another node":       func(_ *[]byte, _ *Wrap, b *Binding) { b.Node = "node-2" },
-		"another entry":      func(_ *[]byte, _ *Wrap, b *Binding) { b.Entry = flip(b.Entry) },
-		"another ciphertext": func(_ *[]byte, w *Wrap, _ *Binding) { w.Ciphertext = flip(w.Ciphertext) },
-		"a cut ciphertext":   func(_ *[]byte, w *Wrap, _ *Binding) { w.Ciphertext = w.Ciphertext[1:] },
-		"no ciphertext":      func(_ *[]byte, w *Wrap, _ *Binding) { w.Ciphertext = nil },
+		"another secret":       func(secret *[]byte, _ *Wrap, _ *Binding) { *secret = flip(*secret) },
+		"another salt":         func(_ *[]byte, w *Wrap, _ *Binding) { w.Salt = flip(w.Salt) },
+		"another barrier":      func(_ *[]byte, _ *Wrap, b *Binding) { b.Barrier = "tenant/other" },
+		"another node":         func(_ *[]byte, _ *Wrap, b *Binding) { b.Node = "node-2" },
+		"another entry":        func(_ *[]byte, _ *Wrap, b *Binding) { b.Entry = flip(b.Entry) },
+		"a wrap's other entry": func(_ *[]byte, w *Wrap, _ *Binding) { w.Entry = flip(w.Entry) },
+		"a wrap of no entry":   func(_ *[]byte, w *Wrap, _ *Binding) { w.Entry = nil },
+		"another ciphertext":   func(_ *[]byte, w *Wrap, _ *Binding) { w.Ciphertext = flip(w.Ciphertext) },
+		"a cut ciphertext":     func(_ *[]byte, w *Wrap, _ *Binding) { w.Ciphertext = w.Ciphertext[1:] },
+		"no ciphertext":        func(_ *[]byte, w *Wrap, _ *Binding) { w.Ciphertext = nil },
 	} {
 		secret, wrap, binding := unhex(t, v.Secret), v.wrap(t), v.binding(t)
 		change(&secret, &wrap, &binding)
@@ -215,7 +275,7 @@ func TestInputsRefused(t *testing.T) {
 	}
 	const (
 		unbound   = "ownerkey: a wrap is bound to a barrier, a node and an entry, and one is empty"
-		otherSize = "ownerkey: the wrap's header does not name a derivation of a 256-bit key"
+		otherSize = "ownerkey: the wrap's header does not name one derivation of a 256-bit key and one AEAD"
 	)
 	entry := unhex(t, v.Entry)
 	sealWith := func(secret, rootKey, salt int, algorithms []byte, b Binding) error {
@@ -252,6 +312,7 @@ func TestInputsRefused(t *testing.T) {
 		{"seal: no barrier", sealWith(32, 32, 32, header, Binding{Node: v.Node, Entry: entry}), unbound},
 		{"seal: no node", sealWith(32, 32, 32, header, Binding{Barrier: v.Barrier, Entry: entry}), unbound},
 		{"seal: no entry", sealWith(32, 32, 32, header, Binding{Barrier: v.Barrier, Node: v.Node}), unbound},
+		{"seal: a short entry", sealWith(32, 32, 32, header, Binding{Barrier: v.Barrier, Node: v.Node, Entry: entry[:31]}), "ownerkey: the entry has 31 bytes, not 32"},
 		{"seal: a 128-bit wrapping key", sealWith(32, 32, 32, short, v.binding(t)), otherSize},
 		{"seal: bytes after the header", sealWith(32, 32, 32, append(bytes.Clone(header), 0), v.binding(t)), otherSize},
 	} {
@@ -285,9 +346,12 @@ func TestAlgorithmsRefused(t *testing.T) {
 	}{
 		{
 			"no AEAD", noAEAD,
-			"ownerkey: seal the root key: algparams: the header names no AEAD",
-			"ownerkey: open the wrap: algparams: the header names no AEAD",
-			isUnsupported,
+			"ownerkey: the wrap's header does not name one derivation of a 256-bit key and one AEAD",
+			"ownerkey: the wrap's header does not name one derivation of a 256-bit key and one AEAD",
+			func(err error) bool {
+				var input *InputError
+				return errors.As(err, &input)
+			},
 		},
 		{
 			"an unknown AEAD", unknown,

@@ -523,6 +523,8 @@ func TestOwnerKey_SharedVectors(t *testing.T) {
 		KEK                                                              string `json:"kek"`
 		AssociatedData                                                   string `json:"associated_data"`
 		RootKey                                                          string `json:"root_key"`
+		WrapEntry                                                        string `json:"wrap_entry"`
+		Refused                                                          string `json:"refused"`
 	}
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
@@ -541,6 +543,20 @@ func TestOwnerKey_SharedVectors(t *testing.T) {
 				t.Fatalf("%s: %v", v.Name, err)
 			}
 			return out
+		}
+		// The client refuses these. The node stores none whose format is
+		// refused; that a wrap names another entry than it was made for, only
+		// the client can tell.
+		if v.Refused != "" {
+			w := OwnerKeyWrap{Entry: field(v.Entry), Algorithms: field(v.Algorithms), Salt: field(v.Salt), Ciphertext: field(v.Ciphertext)}
+			if v.WrapEntry != "" {
+				w.Entry = field(v.WrapEntry)
+			}
+			var invalid *OwnerKeyWrapInvalidError
+			if err := w.validate(); errors.As(err, &invalid) != (v.Refused == "format") {
+				t.Errorf("%s: the node's check answers %v, and the vector is refused for its %s", v.Name, err, v.Refused)
+			}
+			continue
 		}
 		if !bytes.Equal(header, field(v.Algorithms)) {
 			t.Errorf("%s: the node names other algorithms than the vector", v.Name)
