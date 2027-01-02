@@ -95,6 +95,7 @@ itself (it is, deliberately, the CLI-selectable set).
 | [embeddings](../../docs/embeddings/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | `_PerProtocol`, the "provider not configured" refusal, and against a stub HTTP provider the batch split and the refusal of an incomplete reply (embed, batch-embed, RAG ingest). A real provider is driven only by `test/integration/api/embedding_rag_test.go` (Docker, `docker-compose.embedding.yml`, an Ollama sidecar), which is out of scope for this mapping. |
 | [rag](../../docs/rag/) | ✓ | ✓ | ✓ | ✓ | ✓ | — | Same shape as embeddings: `_PerProtocol` refusal path only here; the configured path is Docker-only (`embedding_rag_test.go`). |
 | [etcd-compatibility](../../docs/etcd-compatibility/) | — | — | — | — | — | — | **Gap** on the qrdb-transport axis: `etcd_test.go` drives the etcd v3 wire protocol directly with a real etcd client; no qrdb CLI command exists to select here, so there is nothing to run over REST/gRPC/QUIC/MCP/Unix/embedded. |
+| [async-replica](../../docs/async-replica/) | — | — | — | — | — | — | **Gap** on the qrdb-transport axis: `replica_etcd_source_test.go` ships one database from a running node's etcd listener into a local store and holds it to its lag bound, and `make integration-test-etcd-compatibility` selects it; no qrdb CLI command exists to select here until the row's surface lands ([plan 2234](../../docs/plans/2234.md)). |
 
 ## Storage and operations
 
@@ -145,8 +146,8 @@ itself (it is, deliberately, the CLI-selectable set).
 
 - **3 features have no integration test at all**: configuration, deployment
   and attested-caller, and (on the qrdb-transport axis
-  specifically) etcd-compatibility and row-locking are additionally gapped
-  even though their own wire protocol is tested.
+  specifically) etcd-compatibility, async-replica and row-locking are
+  additionally gapped even though their own wire protocol is tested.
 - **release**, **desktop-gui**, and **typescript-sdk** are deliberately out of scope for this
   harness (process, Playwright-covered, and TypeScript/Vitest-covered, respectively), not silent gaps.
 - **api-server** now has a self-spawned, non-Docker suite
