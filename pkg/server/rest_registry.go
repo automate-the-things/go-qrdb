@@ -105,6 +105,15 @@ type restServiceRegistry struct {
 	// compositeCollectionCache and Server.buildServiceRegistry.
 	collections *compositeCollectionCache
 
+	// homeCollectionCache is collections for the services built over barrier
+	// tenants' homes (homeCollections). It is separate because the shared
+	// store's service of the same database is cached under the same prefix.
+	homeCollectionCache *compositeCollectionCache
+
+	// homeWork is the server's record of the homes that may hold collection
+	// work, shared by every registry it builds. nil outside a server.
+	homeWork *homeWork
+
 	// clusterSeal refuses a tenant or database whose cluster seal record is
 	// sealed, and ends a watch when its barrier is sealed or this node is cut
 	// off. nil when the server enforces no cluster seals.
@@ -123,12 +132,22 @@ type restServiceRegistry struct {
 	// withSQLiteAdmission). nil when the tenant service checks no
 	// entitlements, provides no quotas or records no usage.
 	sqliteAdm *sqliteAdmission
+
+	// collectionMeter holds the collection services this registry builds to
+	// their tenant's collection limit. nil when the tenant service records
+	// no usage.
+	collectionMeter *collectionMeter
 }
 
 // withClusterSealRegistry makes the registry enforce cluster seals; see
 // WithClusterSeal.
 func withClusterSealRegistry(cs ClusterSeal) RESTRegistryOption {
 	return func(r *restServiceRegistry) { r.clusterSeal = cs }
+}
+
+// withHomeWork makes the collection services over tenant homes report to w.
+func withHomeWork(w *homeWork) RESTRegistryOption {
+	return func(r *restServiceRegistry) { r.homeWork = w }
 }
 
 // withNodeRefusal makes StreamRefusal ask the server's node refusal (the
@@ -180,11 +199,20 @@ func newRESTRegistry(
 		systemTenant:   systemTenant,
 		dedicatedStore: newDedicatedStoreServiceCache(),
 		collections:    newCompositeCollectionCache(),
+
+		homeCollectionCache: newCompositeCollectionCache(),
 	}
 	for _, opt := range opts {
 		opt(r)
 	}
 	r.sqliteAdm = newSQLiteAdmission(r.tenantSvc)
+	r.collectionMeter = newCollectionMeter(r.tenantSvc, r.countTenantCollections)
+	r.collections.meter = r.collectionMeter
+	r.homeCollectionCache.meter = r.collectionMeter
+	r.dedicatedStore.meter = r.collectionMeter
+	if r.raftBackend != nil {
+		r.raftBackend.collectionMeter.bind(r.collectionMeter)
+	}
 	return r
 }
 
@@ -485,7 +513,16 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 		}
 	}
-	return r.resolveShared(tenantID, db, info, managed)
+	return r.resolveShared(tenantID, db, isolation, info, managed)
+}
+
+// sharedServices returns the shared service set that serves db, or nil when
+// none is registered.
+func (r *restServiceRegistry) sharedServices(db string) *DatabaseServices {
+	if svcs := r.dbReg.GetOrDefault(db); svcs != nil {
+		return svcs
+	}
+	return r.dbReg.Default()
 }
 
 // resolveShared returns (tenant, db)'s composite-namespaced, quota-wrapped
@@ -495,13 +532,10 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 // the existence check reads this NODE's catalog, which a node other than the
 // one that created the database does not hold -- while the shared store
 // itself is replicated and reachable from every node.
-func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.TenantInfo, managed managedRecord) (*DatabaseServices, error) {
-	svcs := r.dbReg.GetOrDefault(db)
+func (r *restServiceRegistry) resolveShared(tenantID, db string, isolation tenant.IsolationType, info *tenant.TenantInfo, managed managedRecord) (*DatabaseServices, error) {
+	svcs := r.sharedServices(db)
 	if svcs == nil {
-		svcs = r.dbReg.Default()
-		if svcs == nil {
-			return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
-		}
+		return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
 	}
 
 	// The composite prefix is uniform and non-empty for every (tenant, db)
@@ -513,7 +547,8 @@ func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.Te
 	if err != nil {
 		return nil, err
 	}
-	out := r.applyQuota(r.applyComposite(svcs, tenantID, db, fence), tenantID, info)
+	view := r.homeCollections(r.applyComposite(svcs, tenantID, db, fence), tenantID, db, isolation, fence)
+	out := r.applyQuota(view, tenantID, info)
 	out.Placement = service.StorePlacementShared
 	return out, nil
 }
@@ -1175,6 +1210,9 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 	if svcs.Index != nil {
 		idx := newNamespacedIndexService(svcs.Index, prefix)
 		idx.dbGuard = g
+		if prefix == "" {
+			idx.positionScope = dedicatedPositionScope(f.binding.Tenant, f.binding.Database, svcs.ShardID)
+		}
 		out.Index = idx
 	}
 	if svcs.Vector != nil {

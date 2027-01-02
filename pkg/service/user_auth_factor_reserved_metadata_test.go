@@ -45,6 +45,13 @@ func reservedMetadataFactor(id string, userID uint64, key []byte, md map[string]
 // a naming collision.
 func assertReservedRejected(t *testing.T, err error, wantKey string) {
 	t.Helper()
+	assertPrefixRejected(t, err, wantKey, auth.ReservedMetadataPrefix)
+}
+
+// assertPrefixRejected is assertReservedRejected for a key of either
+// server-owned namespace.
+func assertPrefixRejected(t *testing.T, err error, wantKey, wantPrefix string) {
+	t.Helper()
 	if err == nil {
 		t.Fatal("call succeeded with a server-owned metadata key present")
 	}
@@ -58,8 +65,8 @@ func assertReservedRejected(t *testing.T, err error, wantKey string) {
 	if reserved.Key != wantKey {
 		t.Errorf("error names key %q, want %q", reserved.Key, wantKey)
 	}
-	if reserved.Prefix != auth.ReservedMetadataPrefix {
-		t.Errorf("error names prefix %q, want %q", reserved.Prefix, auth.ReservedMetadataPrefix)
+	if reserved.Prefix != wantPrefix {
+		t.Errorf("error names prefix %q, want %q", reserved.Prefix, wantPrefix)
 	}
 }
 
@@ -461,6 +468,157 @@ func TestRotateAttested_RefusesCallerSuppliedReservedKeys(t *testing.T) {
 	assertReservedRejected(t, err, "attest_aaguid")
 	if old, err := svc.Get(ctx, "old"); err != nil || old.RevokedAt != nil {
 		t.Fatalf("old factor after refused RotateAttested: %+v, %v", old, err)
+	}
+}
+
+// passkeyMetadata is the record of one passkey, well formed.
+func passkeyMetadata() map[string]string {
+	return map[string]string{
+		auth.MetadataPasskeyPublicKey: "pQECAyYgASFYIA",
+		auth.MetadataPasskeyFlags:     "69",
+		auth.MetadataPasskeySignCount: "4294967295",
+	}
+}
+
+// TestAddConditional_PasskeyKeyRefused: a conditional add is a caller's add. A
+// fido2 factor and a condition that holds give it no way into the namespace.
+func TestAddConditional_PasskeyKeyRefused(t *testing.T) {
+	for key, value := range passkeyMetadata() {
+		t.Run(key, func(t *testing.T) {
+			svc, kv := newTestUserAuthFactorService(t, nil)
+			factor := fido2Factor("f1", 7, []byte("cred-1"))
+			factor.Metadata = map[string]string{key: value}
+
+			_, err := svc.AddConditional(context.Background(), 7, factor, auth.FactorAddCondition{NoActiveOfType: true})
+			assertPrefixRejected(t, err, key, auth.PasskeyMetadataPrefix)
+			if n := len(kv.store); n != 0 {
+				t.Errorf("%d KV entries after a refused AddConditional, want 0", n)
+			}
+		})
+	}
+}
+
+// TestAddAttested_PasskeyKeysFido2Only: the recorder is the one path into the
+// passkey namespace, and it takes exactly the three keys, in their one form,
+// on the one factor type a passkey is. Every refusal is of AddAttested and of
+// RotateAttested alike, and writes nothing.
+func TestAddAttested_PasskeyKeysFido2Only(t *testing.T) {
+	ctx := context.Background()
+	proved := auth.VerifiedAttestation{Level: auth.AttestationLevelHardware}
+
+	t.Run("recorded on fido2", func(t *testing.T) {
+		svc, _ := newTestUserAuthFactorService(t, nil)
+		rec := svc.(AttestationRecorder)
+
+		added := fido2Factor("f1", 7, []byte("cred-1"))
+		added.Metadata = passkeyMetadata()
+		added.Metadata["transports"] = "usb"
+		if err := rec.AddAttested(ctx, 7, added, proved); err != nil {
+			t.Fatalf("AddAttested: %v", err)
+		}
+		rotated := fido2Factor("f2", 7, []byte("cred-2"))
+		rotated.Metadata = passkeyMetadata()
+		rotated.Metadata[auth.MetadataPasskeySignCount] = "0"
+		if err := rec.RotateAttested(ctx, "f1", rotated, proved); err != nil {
+			t.Fatalf("RotateAttested: %v", err)
+		}
+
+		for id, signCount := range map[string]string{"f1": "4294967295", "f2": "0"} {
+			want := passkeyMetadata()
+			want[auth.MetadataPasskeySignCount] = signCount
+			got := persistedMetadata(t, svc, id)
+			for key, value := range want {
+				if got[key] != value {
+					t.Errorf("%s: %s = %q, want %q", id, key, got[key], value)
+				}
+			}
+		}
+		if got := persistedMetadata(t, svc, "f1"); got["transports"] != "usb" {
+			t.Errorf("ordinary metadata lost: %v", got)
+		}
+	})
+
+	// refused proposes the factor through both recorder methods and returns
+	// their errors, after checking that neither wrote anything.
+	refused := func(t *testing.T, build func(id string, userID uint64, key []byte) *auth.AuthFactor, md map[string]string) []error {
+		t.Helper()
+		svc, kv := newTestUserAuthFactorService(t, nil)
+		rec := svc.(AttestationRecorder)
+
+		f := build("new", 7, []byte("cred-new"))
+		f.Metadata = md
+		addErr := rec.AddAttested(ctx, 7, f, proved)
+		if n := len(kv.store); n != 0 {
+			t.Errorf("%d KV entries after a refused AddAttested, want 0", n)
+		}
+
+		if err := svc.Add(ctx, 7, mtlsFactor("old", 7, []byte("cred-old"))); err != nil {
+			t.Fatalf("seed Add: %v", err)
+		}
+		f = build("new", 7, []byte("cred-new"))
+		f.Metadata = md
+		rotateErr := rec.RotateAttested(ctx, "old", f, proved)
+		got, err := svc.List(ctx, 7)
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(got) != 1 || got[0].ID != "old" || got[0].RevokedAt != nil {
+			t.Errorf("a refused RotateAttested changed the factor set: %+v", got)
+		}
+		return []error{addErr, rotateErr}
+	}
+
+	for key, value := range passkeyMetadata() {
+		t.Run("another type refuses "+key, func(t *testing.T) {
+			for _, err := range refused(t, mtlsFactor, map[string]string{key: value}) {
+				assertPrefixRejected(t, err, key, auth.PasskeyMetadataPrefix)
+			}
+		})
+	}
+
+	for _, key := range []string{"passkey_not_defined_yet", "Passkey_Flags"} {
+		t.Run("fido2 refuses "+key, func(t *testing.T) {
+			md := passkeyMetadata()
+			md[key] = "1"
+			for _, err := range refused(t, fido2Factor, md) {
+				assertPrefixRejected(t, err, key, auth.PasskeyMetadataPrefix)
+			}
+		})
+	}
+
+	t.Run("fido2 refuses attest_level beside them", func(t *testing.T) {
+		md := passkeyMetadata()
+		md[auth.MetadataAttestLevel] = "hardware"
+		for _, err := range refused(t, fido2Factor, md) {
+			assertReservedRejected(t, err, auth.MetadataAttestLevel)
+		}
+	})
+
+	for _, tc := range []struct{ name, key, value string }{
+		{"empty public key", auth.MetadataPasskeyPublicKey, ""},
+		{"padded public key", auth.MetadataPasskeyPublicKey, "pQ=="},
+		{"standard alphabet public key", auth.MetadataPasskeyPublicKey, "+/+/"},
+		{"public key with a line break", auth.MetadataPasskeyPublicKey, "pQEC\n"},
+		{"flags beyond a byte", auth.MetadataPasskeyFlags, "256"},
+		{"hexadecimal flags", auth.MetadataPasskeyFlags, "0x45"},
+		{"sign count beyond 32 bits", auth.MetadataPasskeySignCount, "4294967296"},
+		{"negative sign count", auth.MetadataPasskeySignCount, "-1"},
+		{"sign count with a leading zero", auth.MetadataPasskeySignCount, "07"},
+		{"empty sign count", auth.MetadataPasskeySignCount, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			md := passkeyMetadata()
+			md[tc.key] = tc.value
+			for _, err := range refused(t, fido2Factor, md) {
+				var invalid *auth.InvalidFactorError
+				if !errors.As(err, &invalid) {
+					t.Fatalf("error = %v (%T), want *auth.InvalidFactorError", err, err)
+				}
+				if !strings.Contains(invalid.Reason, tc.key) {
+					t.Errorf("reason %q does not name %s", invalid.Reason, tc.key)
+				}
+			}
+		})
 	}
 }
 
