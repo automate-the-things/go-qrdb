@@ -471,7 +471,7 @@ func New(cfg Config) (*Gate, error)
 func (g *Gate) Enabled(shardID uint64, f Feature) bool
 func (g *Gate) Supports(raftAddr string, f Feature) bool
 func (g *Gate) AdmitReplica(shardID uint64, raftAddr string) error // *UnsupportedReplicaError
-func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, error) // *release.GapError, *UnannouncedCandidateError, *UnknownMemberReleaseError, *UnsupportedReplicaError, *StoreError
+func (g *Gate) AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (ConfigBinding, error) // *release.GapError, *UnannouncedCandidateError, *UnknownMemberReleaseError, *UnsupportedReplicaError, *StoreError
 func (g *Gate) CheckConfigBinding(shardID uint64, b ConfigBinding) error // *StaleConfigurationError, *StoreError
 func (g *Gate) Activated(f Feature) bool
 func (g *Gate) AdvertisedSelf() (Self, error)

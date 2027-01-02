@@ -52,7 +52,7 @@ func newPGLockHandler(t *testing.T) *ParseHandler {
 
 func (h *ParseHandler) lockConn(t *testing.T) *pgLockConn {
 	t.Helper()
-	ctx, err := newConnectionSessionHandler()(context.Background())
+	ctx, err := newConnectionSessionHandler(h.sqlEngine.Variables())(context.Background())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = closeHandler(nil)(ctx) })
 	return &pgLockConn{t: t, h: h, ctx: ctx}
@@ -125,33 +125,42 @@ func TestPGWire_SetQrdbConcurrency_ReachesTheEngine(t *testing.T) {
 	writer.must("UPDATE accounts SET balance = 0 WHERE id = 1")
 }
 
+// TestPGWire_Deadlock_Is40P01_ThenAborted25P02 covers both ways a locking read
+// reaches the lock table: a primary-key lookup and a full scan.
 func TestPGWire_Deadlock_Is40P01_ThenAborted25P02(t *testing.T) {
-	h := newPGLockHandler(t)
-	setupPGAccounts(t, h)
-	c1, c2 := h.lockConn(t), h.lockConn(t)
+	for name, victim := range map[string]string{
+		"primary-key lookup": "SELECT * FROM accounts WHERE id = 1 FOR UPDATE",
+		"full scan":          "SELECT id, balance FROM accounts FOR UPDATE",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newPGLockHandler(t)
+			setupPGAccounts(t, h)
+			c1, c2 := h.lockConn(t), h.lockConn(t)
 
-	c1.must("BEGIN")
-	c1.must("SELECT * FROM accounts WHERE id = 1 FOR UPDATE")
-	c2.must("BEGIN")
-	c2.must("SELECT * FROM accounts WHERE id = 2 FOR UPDATE")
-	waiting := c1.async("SELECT * FROM accounts WHERE id = 2 FOR UPDATE")
-	select {
-	case err := <-waiting:
-		t.Fatalf("c1 returned while it should wait: %v", err)
-	case <-time.After(200 * time.Millisecond):
+			c1.must("BEGIN")
+			c1.must("SELECT * FROM accounts WHERE id = 1 FOR UPDATE")
+			c2.must("BEGIN")
+			c2.must("SELECT * FROM accounts WHERE id = 2 FOR UPDATE")
+			waiting := c1.async("SELECT * FROM accounts WHERE id = 2 FOR UPDATE")
+			select {
+			case err := <-waiting:
+				t.Fatalf("c1 returned while it should wait: %v", err)
+			case <-time.After(200 * time.Millisecond):
+			}
+
+			assert.Equal(t, "40P01", psqlErrorCode(c2.exec(victim)))
+			assert.Equal(t, "25P02", psqlErrorCode(c2.exec("SELECT * FROM accounts WHERE id = 2")))
+			c2.must("ROLLBACK")
+
+			select {
+			case err := <-waiting:
+				require.NoError(t, err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the survivor never acquired its lock")
+			}
+			c1.must("COMMIT")
+		})
 	}
-
-	assert.Equal(t, "40P01", psqlErrorCode(c2.exec("SELECT * FROM accounts WHERE id = 1 FOR UPDATE")))
-	assert.Equal(t, "25P02", psqlErrorCode(c2.exec("SELECT * FROM accounts WHERE id = 2")))
-	c2.must("ROLLBACK")
-
-	select {
-	case err := <-waiting:
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the survivor never acquired its lock")
-	}
-	c1.must("COMMIT")
 }
 
 func TestPGWire_SkipLocked_Is0A000(t *testing.T) {
