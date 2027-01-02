@@ -271,15 +271,12 @@ sdk() {
 	# Put package.json back however this ends: the version is set for the
 	# pack alone and never committed, and so are the licence files.
 	trap 'cp "$saved" "$sdkdir/package.json"; rm -f "$saved"; for l in $licences; do rm -f "$sdkdir/$l"; done' EXIT
-	# npm pack keeps the group and other bits of the files it packs, the ones
-	# prepack builds and the licence files alike, so the builder's umask would
-	# change the tarball's bytes (#2783).
-	for l in $licences; do
-		cp "$l" "$sdkdir/$l"
-		chmod 0644 "$sdkdir/$l"
-	done
+	# npm pack keeps the group and other bits of the files prepack builds and
+	# of the licence files copied in, so the builder's umask would change the
+	# tarball's bytes (#2783).
 	(
 		umask 022
+		for l in $licences; do cp "$l" "$sdkdir/$l"; done
 		cd "$sdkdir"
 		npm ci --no-audit --no-fund
 		npm pkg set version="$ver"

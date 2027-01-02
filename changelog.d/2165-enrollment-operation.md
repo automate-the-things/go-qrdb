@@ -1,0 +1,4 @@
+Added:
+
+- **A tenant's enrollment settings are read and set on every transport (#2165).** `qrdb tenant enrollment get` and `qrdb tenant enrollment set --ek-required=<true|false>`, REST `GET` and `PUT /v1/tenants/{id}/enrollment`, gRPC and the Unix socket `TenantGetEnrollment` and `TenantSetEnrollment`, QUIC `tenant.GetEnrollment` and `tenant.SetEnrollment`, MCP `qrdb_tenant_get_enrollment` and `qrdb_tenant_set_enrollment`, and the Go SDK `GetTenantEnrollment` and `SetTenantEnrollment` work standalone and in Raft mode. A read needs `tenants:read` and a change `tenants:set_enrollment`; another tenant's settings need the `:cross` form of either, and a strict tenant's are neither read nor set from outside it.
+- **A set that keeps losing to other setters is refused with `EnrollmentContendedError` (#2165).** It changes nothing and answers `ABORTED`, or 409 on REST.

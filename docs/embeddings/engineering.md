@@ -74,11 +74,16 @@ Wired into every protocol server with `server.WithEmbedding()`.
 - **Empty `Provider` means the configured `default_provider`; empty `Model`
   means that provider's configured model.** The response always names the model
   actually used, so a caller can record it alongside the vector.
-- **Cache keys are the `(model, text)` pair.** The same text embedded under two
-  models yields two entries; one is never served for the other. The lookup
-  uses the request's `Model` and the store uses the model the provider
-  reports, so a request with an empty `Model` never hits the cache: a cache
-  hit needs `Model` set explicitly.
+- **A provider's reply is complete or refused.** It must hold exactly one
+  non-empty vector for each text sent. A missing, repeated, negative or too
+  large index, or an empty vector, fails the request; nothing of that reply is
+  returned or cached.
+- **Cache keys are the tenant, the provider registration, the model and the
+  text.** The same text embedded under two models yields two entries; one is
+  never served for the other. An empty `Model` is keyed as the provider's
+  configured model, so it shares an entry with a request that names that model.
+- **The cache answers a call only when it holds every text of it.** Otherwise
+  all the texts go to the provider and all the results are stored.
 - **`Cached` is reported on the response** so a caller can tell a cache hit from
   a provider call.
 - **The cache has no TTL** and is cleared on service shutdown. It retains
@@ -157,11 +162,13 @@ Source: the types are in `pkg/service/embedding_errors.go` and
 | `*EmbeddingProviderNotFoundError` | the requested provider is not registered | **yes** — no substitution |
 | `*EmbeddingProviderRegistrationError` | the provider name is already registered; wraps `*EmbeddingProviderAlreadyRegisteredError` | yes |
 | `*EmbeddingServiceClosedError` | a call after `Close` | yes |
+| `*embedding.EmptyResponseError` | the provider's reply holds no vectors; the error for an incomplete or misnumbered reply unwraps to it. The Voyage client reports an index out of range as `*embedding.VoyageInvalidIndexError` and a missing vector as `*embedding.VoyageMissingEmbeddingError` | yes — nothing is cached |
 | `*EmbeddingCloseError` | `Close` could not close one or more providers; carries every provider's error | n/a — the service is closed either way |
 
 | Condition | Behavior |
 |---|---|
 | Provider unreachable after `max_retries` | request fails; no partial embeddings returned |
+| Provider reply incomplete or misnumbered | request fails with an internal error; nothing returned or cached |
 | Missing `embedding:embed` / `embedding:list_models` | permission denied |
 | No providers configured | the capability is unavailable rather than silently degraded |
 
@@ -181,7 +188,10 @@ it produces are persisted only if a caller stores them — see
 - **Error tests** per function, happy path plus error path.
 - **Integration**: `TestEmbedding_CLI_PerProtocol`
   (`make integration-test-embeddings`) runs every CLI verb on every transport,
-  on the not-configured refusal path only. `test/integration/api/embedding_rag_test.go`
+  on the not-configured refusal path. With a stub provider configured,
+  `TestEmbedding_CLI_BatchEmbedSplitsOversize_PerProtocol` covers batch
+  splitting and `TestEmbedding_CLI_IncompleteReplyRefused_PerProtocol` covers a
+  short reply to an embed, a batch and a RAG ingest. `test/integration/api/embedding_rag_test.go`
   (Docker, a real Ollama sidecar) drives a configured provider end to end.
 
 ## Observability
