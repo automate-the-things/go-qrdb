@@ -53,17 +53,23 @@ break a public surface below.
 
 One exception holds within a MAJOR: a security fix may break a public surface,
 only when no compatible fix exists. The project owner approves each case, and
-the release notes name the break, the reason and what to use instead. An
-approved break must be recorded in a list beside this page, with the surface,
+the release notes name the break, the reason and what to use instead. Planned
+(row `public-surface-stability`, #2205), and on main before `1.0.0`: an
+approved break is recorded in a list beside this page, with the surface,
 the exact change, the release, the reason, what to use instead and the
 reference of the approval. A guard accepts exactly that change. Until
 its release an entry that matches no difference fails the build; then it stays
 in the released part of the list as the record, for the guards that compare
-with older releases. The project owner approves each entry, and writing a golden again accepts no break. The list is part of
-row `public-surface-stability` (#2205).
+with older releases. The project owner approves each entry, and writing a golden again accepts no
+break. Until the list exists the guards compare with their goldens, and no break
+is approved through them.
 
-When a draft standard a surface follows changes, the new form is added beside
-the old one, and both are written and tested until the old one may go.
+When a draft standard a surface follows changes after `1.0.0`, the new form is
+added beside the old one, and both are written and tested until the old one may
+go, which is when any replaced thing may ([Deprecation](#deprecation), choice
+B): in a MAJOR, and at least two MINOR releases after the one that deprecates
+it. Before `1.0.0` a release speaks the current draft alone (row
+`current-standards`), so version 1 starts with one form.
 
 ### Public surfaces
 
