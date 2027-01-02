@@ -18,9 +18,9 @@ import "github.com/jeremyhahn/go-qrdb/pkg/storage"
 // Request is a read of a named log a state machine answers in its Lookup,
 // beside audit.QueryRequest and audit.VerifyRequest. Every request is
 // answered from committed storage alone, so every replica answers it alike.
-// The set is closed: HeadRequest, GetRequest, InclusionRequest,
-// ConsistencyRequest, CheckpointRequest, DescriptorRequest, ListRequest,
-// KeyRequest and IncarnationRequest.
+// The set is closed: HeadRequest, CosignedHeadRequest, GetRequest,
+// InclusionRequest, ConsistencyRequest, CheckpointRequest, DescriptorRequest,
+// ListRequest, KeyRequest and IncarnationRequest.
 type Request interface {
 	read(r storage.Reader) (any, error)
 }
@@ -28,6 +28,14 @@ type Request interface {
 // HeadRequest reads a log's head; Read answers a *Head.
 type HeadRequest struct {
 	ID LogID
+}
+
+// CosignedHeadRequest reads a log's head with the report on its checkpoint's
+// cosignatures; Read answers a *CosignedHead. Cosigned asks for the newest
+// checkpoint that meets the log's threshold in place of the latest one.
+type CosignedHeadRequest struct {
+	ID       LogID
+	Cosigned bool
 }
 
 // GetRequest reads up to Limit entries from index From; Read answers an
@@ -86,6 +94,10 @@ func ReadSnapshot(s Snapshotter, req Request) (any, error) {
 		return nil, &TableReadError{Err: cerr}
 	}
 	return v, err
+}
+
+func (q CosignedHeadRequest) read(r storage.Reader) (any, error) {
+	return ReadCosignedHead(r, q.ID, q.Cosigned)
 }
 
 func (q HeadRequest) read(r storage.Reader) (any, error) {

@@ -2657,6 +2657,7 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodGet, "/vlog/proof/consistency", permission.VlogProof, s.handleVlogProveConsistency)
 	s.route(http.MethodGet, "/vlog/head", permission.VlogHead, s.handleVlogHead)
 	s.route(http.MethodPost, "/vlog/head/sign", permission.VlogSignHead, s.handleVlogSignHead)
+	s.route(http.MethodPost, "/vlog/cosignatures", permission.VlogCosign, s.handleVlogAddCosignatures)
 	s.route(http.MethodPost, "/vlog/key/rotate", permission.VlogSignHead, s.handleVlogRotateKey)
 	s.route(http.MethodPost, "/vlog/expire", permission.VlogExpire, s.handleVlogExpireBodies)
 
@@ -2681,6 +2682,9 @@ func (s *Server) registerRoutes() {
 	// Database per-database path-param routes (the handler nil-checks the
 	// database service). The config sub-resources are updated with PATCH.
 	s.route(http.MethodGet, "/v1/databases/{name}", permission.DatabasesRead, s.handleDatabaseByName)
+	// The same read at a path no database name shares: /v1/databases/list is
+	// the listing, so a database named list is read here.
+	s.route(http.MethodGet, "/v1/databases/{name}/info", permission.DatabasesRead, s.handleDatabaseByName)
 	s.route(http.MethodDelete, "/v1/databases/{name}", permission.DatabasesDelete, s.handleDatabaseByName)
 	s.route(http.MethodPatch, "/v1/databases/{name}/barrier", permission.DatabasesUpdate, s.handleDatabaseByName)
 	s.route(http.MethodPatch, "/v1/databases/{name}/connection", permission.DatabasesUpdate, s.handleDatabaseByName)

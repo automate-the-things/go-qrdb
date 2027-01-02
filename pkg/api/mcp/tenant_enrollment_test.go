@@ -58,6 +58,13 @@ func TestTenantEnrollment_RoundTrip(t *testing.T) {
 	if got := f.enrollment(t, getEnrollment, map[string]any{"id": "acme"}); got != stored {
 		t.Fatalf("read back %+v, want %+v", got, stored)
 	}
+	both := f.enrollment(t, setEnrollment, map[string]any{"id": "acme", "endorsement_enabled": true})
+	if !both.EndorsementEnabled || !both.EndorsementEnabledSet || both.EKRequired || !both.Set {
+		t.Fatalf("set of endorsement_enabled answered %+v, want it stored beside the opt-out", both)
+	}
+	if got := f.enrollment(t, getEnrollment, map[string]any{"id": "acme"}); got != both {
+		t.Fatalf("read back %+v, want %+v", got, both)
+	}
 }
 
 func TestTenantEnrollment_Refusals(t *testing.T) {
@@ -71,6 +78,8 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 		"set of a string value":      {"id": "acme", "ek_required": "false"},
 		"set of a null value":        {"id": "acme", "ek_required": nil},
 		"set of a number as a value": {"id": "acme", "ek_required": 0},
+		"opt-in by a string value":   {"id": "acme", "endorsement_enabled": "true"},
+		"opt-in beside a bad value":  {"id": "acme", "endorsement_enabled": true, "ek_required": "false"},
 	} {
 		if res := f.call(t, setEnrollment, args); !res.IsError {
 			t.Errorf("%s succeeded", tool)
@@ -82,10 +91,11 @@ func TestTenantEnrollment_Refusals(t *testing.T) {
 
 	f.as(&auth.Identity{Subject: "nobody", TenantID: "acme"})
 	wantToolCode(t, "set without tenants:set_enrollment", f.call(t, setEnrollment, optOut("acme")), wire.CodePermissionDenied)
+	wantToolCode(t, "opt-in without tenants:set_enrollment", f.call(t, setEnrollment, map[string]any{"id": "acme", "endorsement_enabled": true}), wire.CodePermissionDenied)
 	wantToolCode(t, "get without tenants:read", f.call(t, getEnrollment, map[string]any{"id": "acme"}), wire.CodePermissionDenied)
 
 	f.operator()
-	if got := f.enrollment(t, getEnrollment, map[string]any{"id": "acme"}); got.Set {
+	if got := f.enrollment(t, getEnrollment, map[string]any{"id": "acme"}); got.Set || got.EndorsementEnabledSet {
 		t.Fatalf("a refused set stored %+v", got)
 	}
 	wantToolCode(t, "a set that keeps losing", f.call(t, setEnrollment, optOut("globex")), wire.CodeAborted)

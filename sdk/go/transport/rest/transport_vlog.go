@@ -144,19 +144,29 @@ func (t *Transport) VlogProveConsistency(ctx context.Context, req *vlogwire.Cons
 }
 
 // VlogHead returns a log's head. Maps to GET /vlog/head.
-func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (t *Transport) VlogHead(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
 	if req == nil {
 		return nil, vlogNilRequest("VlogHead")
 	}
-	return vlogGet[vlogwire.Head](t, ctx, "VlogHead", "/vlog/head", url.Values{"log": {req.Log}})
+	q := url.Values{"log": {req.Log}}
+	if req.Cosigned {
+		q.Set("cosigned", "true")
+	}
+	return vlogGet[vlogwire.Head](t, ctx, "VlogHead", "/vlog/head", q)
 }
 
 // VlogSignHead signs a log's head. Maps to POST /vlog/head/sign.
 func (t *Transport) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.SignHeadResult, error) {
 	return vlogPost[vlogwire.SignHeadResult](t, ctx, "VlogSignHead", "/vlog/head/sign", req, req == nil)
+}
+
+// VlogAddCosignatures stores cosignatures with the checkpoint they cover. Maps
+// to POST /vlog/cosignatures.
+func (t *Transport) VlogAddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	return vlogPost[vlogwire.AddCosignaturesResult](t, ctx, "VlogAddCosignatures", "/vlog/cosignatures", req, req == nil)
 }
 
 // VlogRotateKey rotates a log's head-signing key. Maps to

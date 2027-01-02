@@ -15,9 +15,11 @@ package abac
 
 import (
 	"context"
+	"strconv"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
+	"github.com/jeremyhahn/go-qrdb/internal/reservedperm"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -70,6 +72,9 @@ func WithLiveReload() Option {
 //  1. Explicit DENY rule match  → deny immediately (overrides RBAC allow).
 //  2. Explicit ALLOW rule match → allow immediately (grants beyond RBAC).
 //  3. No rule matched           → delegate to inner (RBAC decides).
+//
+// A permission reserved for a service principal is outside 2: no policy
+// gives one (see Decorator.Authorize).
 //
 // When no policies are configured and WithLiveReload was not supplied,
 // Decorate returns inner unchanged so an unconfigured deployment pays zero
@@ -166,6 +171,23 @@ func (d *Decorator) Reload(policies []*Policy) error {
 	return nil
 }
 
+// reservedDeniedError is returned for a permission reserved for a service
+// principal (permission.ReserveFor) that another identity asks for.
+type reservedDeniedError struct {
+	Subject  string
+	Resource string
+	Action   string
+}
+
+// Error returns a human-readable description of the denial.
+func (e *reservedDeniedError) Error() string {
+	return "qrdb/auth/abac: " + strconv.Quote(e.Subject) + " denied " + e.Resource + ":" + e.Action +
+		": the permission is reserved for a service principal"
+}
+
+// Unwrap exposes auth.ErrUnauthorized.
+func (e *reservedDeniedError) Unwrap() error { return auth.ErrUnauthorized }
+
 // Authorize evaluates the request against the ABAC policies of the target
 // tenant (from tenant.FromContext) plus the reserved system tenant's
 // platform-wide policies, then applies the hybrid decision:
@@ -173,6 +195,11 @@ func (d *Decorator) Reload(policies []*Policy) error {
 //   - explicit deny  → *PolicyDeniedError (wraps auth.ErrUnauthorized)
 //   - explicit allow → nil
 //   - no match       → delegate to the inner authorizer
+//
+// A permission reserved for a service principal (permission.ReserveFor) is
+// refused to every other identity before any policy is evaluated. For the
+// principal itself an explicit deny stands, and an explicit allow gives
+// nothing: the inner authorizer decides.
 //
 // The check subject is built from the identity: Subject/TenantID/Roles map
 // directly, and Authenticated is true only for a non-nil identity. A nil
@@ -200,6 +227,14 @@ func (d *Decorator) Reload(policies []*Policy) error {
 // a policy written against the authenticated value of that name — whether or
 // not the authenticator set it.
 func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, resource, action string) error {
+	reserved, isHolder := reservedperm.Check(identity, permission.Permission(resource+":"+action))
+	if reserved && !isHolder {
+		if identity == nil {
+			return auth.ErrUnauthenticated
+		}
+		return &reservedDeniedError{Subject: identity.Subject, Resource: resource, Action: action}
+	}
+
 	target := tenant.FromContext(ctx)
 
 	subject := Subject{Authenticated: identity != nil}
@@ -247,6 +282,8 @@ func (d *Decorator) Authorize(ctx context.Context, identity *auth.Identity, reso
 	}
 
 	switch {
+	case resp.Allowed && reserved:
+		return d.inner.Authorize(ctx, identity, resource, action)
 	case resp.Allowed:
 		return nil
 	case resp.MatchedPolicy != "":
