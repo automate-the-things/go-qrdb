@@ -332,6 +332,13 @@ var authFailureRules = []struct {
 		var e *auth.TrustStateUnavailableError
 		return AuthFailureUnavailable, errors.As(err, &e)
 	}},
+	// The record or secret behind a service login could not be read: the
+	// credential was never judged. Ahead of auth.AuthError because the
+	// wrapped cause is a store's own error.
+	{"auth.ServiceLoginUnavailableError", func(err error) (AuthFailureClass, bool) {
+		var e *auth.ServiceLoginUnavailableError
+		return AuthFailureUnavailable, errors.As(err, &e)
+	}},
 	// The read behind an authenticator met its shard electing a leader or
 	// moving it (service.LeadershipTransient): the credential was never
 	// judged, and the next attempt, after the election, can succeed. Ahead of

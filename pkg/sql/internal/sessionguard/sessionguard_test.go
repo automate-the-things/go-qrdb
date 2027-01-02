@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 )
 
@@ -105,6 +106,8 @@ func (a *countingAdmission) Revoked(context.Context, string) bool {
 	a.n.Add(1)
 	return false
 }
+
+func (a *countingAdmission) CallerRevoked(context.Context, *auth.Identity) bool { return false }
 
 // TestWatchAdmission_SealedSkipsTheAdmission drives both watch loops
 // against a sealed probe until each has read it several times: the

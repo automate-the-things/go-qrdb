@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 )
 
@@ -29,7 +30,8 @@ import (
 // suspended PostgreSQL portal is resumed inside psql-wire, so what such a
 // connection already holds would otherwise keep serving rows. A status the
 // chain cannot read revokes nothing; the connection's next statement is
-// refused for it.
+// refused for it. A service principal is asked about by itself
+// (CallerRevoked).
 func TenantAdmission(mw *authmw.AuthMiddleware) Admission {
 	return tenantAdmission{mw: mw}
 }
@@ -46,4 +48,12 @@ var _ Admission = tenantAdmission{}
 func (a tenantAdmission) Revoked(ctx context.Context, tenantID string) bool {
 	var notActive *authmw.TenantNotActiveError
 	return errors.As(a.mw.AdmitTenant(ctx, tenantID), &notActive)
+}
+
+// CallerRevoked implements Admission: a service principal the chain no longer
+// admits loses its connection, one whose record it cannot read included. The
+// guard's own Stop is no refusal.
+func (a tenantAdmission) CallerRevoked(ctx context.Context, caller *auth.Identity) bool {
+	err := a.mw.AdmitIdentity(ctx, caller)
+	return err != nil && ctx.Err() == nil
 }

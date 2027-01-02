@@ -246,6 +246,13 @@ func (c *Client) ABACPolicies() transport.ABACPolicyClient {
 	return capability[transport.ABACPolicyClient](c, "ABACPolicies")
 }
 
+// ServicePrincipals returns a ServicePrincipalClient for the tenant's service
+// accounts, the records a policy's service subjects name: create, get, list,
+// disable and delete.
+func (c *Client) ServicePrincipals() transport.ServicePrincipalClient {
+	return capability[transport.ServicePrincipalClient](c, "ServicePrincipals")
+}
+
 // Collections returns a CollectionClient for document collection
 // management operations.
 func (c *Client) Collections() transport.CollectionClient {

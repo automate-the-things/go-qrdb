@@ -129,6 +129,7 @@ type etcdScopeFixture struct {
 	srv       *Server
 	shared    *sharedMVCC
 	mgr       *database.Manager
+	reg       *DatabaseServiceRegistry
 	clientTLS *tls.Config
 }
 
@@ -162,7 +163,7 @@ func newEtcdScopeFixture(t *testing.T, withAuth bool, extra ...ServerOption) *et
 			authmw.WithAuthenticator(&etcdPeerIdentity{identity: &auth.Identity{Subject: "alice", TenantID: "acme"}}))))
 	}
 	srv := New(testConfig(t, false, false), newMockKVService(), &mockAdminService{}, append(opts, extra...)...)
-	return &etcdScopeFixture{srv: srv, shared: shared, mgr: mgr, clientTLS: clientTLS}
+	return &etcdScopeFixture{srv: srv, shared: shared, mgr: mgr, reg: reg, clientTLS: clientTLS}
 }
 
 // kv dials the listener with cfg and returns its KV client.

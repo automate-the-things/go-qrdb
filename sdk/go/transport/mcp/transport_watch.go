@@ -352,8 +352,8 @@ var retryablePollCodes = map[wire.Code]bool{
 // transport.ClassifyWatchError) plus the legacy "watch canceled" text some
 // server-side paths still use, and every refusal by the tool itself: an
 // uncoded one (an argument refusal, such as a missing key) and one whose code
-// is not in retryablePollCodes. A call that got no answer from the tool stays
-// transient.
+// is not in retryablePollCodes. A caller the server refuses to authenticate is
+// terminal too. A call that got no answer from the tool stays transient.
 func classifyWatchPollError(err error) (reason string, terminal bool) {
 	if err == nil {
 		return "", false
@@ -379,6 +379,13 @@ func classifyWatchPollError(err error) (reason string, terminal bool) {
 	var coded *transport.RequestError
 	if errors.As(err, &coded) && retryablePollCodes[wire.Code(coded.StatusCode)] {
 		return "", false
+	}
+	// A caller the server no longer accepts -- a disabled service, a revoked
+	// certificate -- has lost its watch, as it loses an open stream on the
+	// other transports. A server that could not decide answers unavailable
+	// instead, and that is retried.
+	if coded != nil && coded.StatusCode == int(wire.CodeUnauthenticated) {
+		return err.Error(), true
 	}
 	var refused *toolResultError
 	if errors.As(err, &refused) {

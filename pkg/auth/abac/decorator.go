@@ -32,6 +32,7 @@ type decoratorOptions struct {
 	policyDirs []string
 	policies   []*Policy
 	liveReload bool
+	services   ServiceResolver
 }
 
 // WithPolicyDir loads every YAML policy file directly inside dir at
@@ -91,6 +92,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 	}
 
 	evaluator := NewPolicyEvaluator()
+	evaluator.services = o.services
 	for _, dir := range o.policyDirs {
 		policies, err := LoadDir(dir)
 		if err != nil {
@@ -110,7 +112,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 		return inner, nil
 	}
 
-	d := &Decorator{inner: inner}
+	d := &Decorator{inner: inner, services: o.services}
 	d.evaluator.Store(evaluator)
 	return d, nil
 }
@@ -126,6 +128,7 @@ func Decorate(inner auth.Authorizer, opts ...Option) (auth.Authorizer, error) {
 type Decorator struct {
 	inner     auth.Authorizer
 	evaluator atomic.Pointer[PolicyEvaluator]
+	services  ServiceResolver
 }
 
 // Compile-time interface checks.
@@ -159,6 +162,7 @@ type PolicyReloader interface {
 // half-built policy set.
 func (d *Decorator) Reload(policies []*Policy) error {
 	next := NewPolicyEvaluator()
+	next.services = d.services
 	if err := next.AddPolicies(policies...); err != nil {
 		return err
 	}

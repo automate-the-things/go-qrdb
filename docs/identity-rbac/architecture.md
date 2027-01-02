@@ -1082,7 +1082,8 @@ host's own in-process work, and never reaches tenant data.
 **Shape chosen: a certificate, not a token.** A delegation is a short-lived
 client certificate the tenant's login CA issues, in the spirit of RFC 3820
 proxy certificates and SPIFFE X.509-SVIDs. It adds one **critical** extension
-(`DelegationGrant`, DER: version, tenant, principal, scope). Critical, so a
+(`DelegationGrant`, DER: version, tenant, principal, scope, and the service
+principal records it rests on). Critical, so a
 verifier that does not understand it refuses the certificate (RFC 5280
 §4.2) rather than reading it as a user login. The existing mTLS chain
 authenticates it on every transport, the CA's existing revocation revokes it,
@@ -1116,6 +1117,12 @@ signature code of its own.
   setting: issuance refuses a longer request and the verifier refuses a longer
   certificate whatever the issuing CA wrote. The issuer may only ask for less.
   `ca revoke --serial` refuses one before then.
+- **Void with the service that holds or made it.** Where the principal or the
+  maker has a service principal record, the certificate names it by identifier,
+  and each call reads it again. A disabled or deleted record voids the
+  delegation on every member at once, and a later record of the same name does
+  not revive it. A standing policy keeps its maker the same way and mints
+  nothing once that is disabled or gone.
 - **Every use is audited to the tenant's trail.** Each authorization decision
   for a delegated request, allowed or denied, is recorded under the
   delegating tenant with the principal, serial and scope. With no audit logger,
@@ -1219,6 +1226,7 @@ the policy is that grant written down.
 |---|---|---|
 | User model, lifecycle state, cert bindings, role bindings, attributes | `pkg/user` | go-qrdb |
 | Roles | `pkg/role` | go-qrdb |
+| Service principals (tenant records at `__sys:service_principals/`, their names and bound certificates at `__sys:service_principal_idx/`, their client credentials' secrets in `pkg/credentials`; the ABAC evaluator resolves service subjects to them, and a login proves one) | `pkg/serviceprincipal` | go-qrdb |
 | Permission vocabulary and registry | `pkg/permission` | go-qrdb |
 | The RBAC PDP, ABAC, middleware, authenticators | `pkg/auth` | go-qrdb |
 | Stored ABAC policies (tenant records at `__sys:abac_policy/<name>`; not yet read by the evaluator) | `pkg/service` (`PolicyServicer`) | go-qrdb |

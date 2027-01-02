@@ -62,6 +62,8 @@ func (m *AuthMiddleware) EvaluateAuthorization(ctx context.Context, target *auth
 			return nil, err
 		}
 		subject = target
+	} else if err := m.revalidate(ctx, caller); err != nil {
+		return nil, err
 	}
 	// The decision is the one the subject's own operation would get from
 	// decide, tenant status first: a suspended or disabled tenant's identity

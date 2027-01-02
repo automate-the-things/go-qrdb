@@ -470,10 +470,33 @@ const KeyHistoryErase feature.Feature = "key-history-erase"
 // standalone ledger, while still placing replicas outside the signed set.
 const ServingSetPlacement feature.Feature = "serving-set-placement"
 
+// ServicePrincipalRecords is the service principal record
+// (pkg/serviceprincipal; go-qrdb#3011) under "__sys:service_principals/". A
+// binary that predates it neither serves the record nor reads it when a policy
+// names a service, so members would answer one call differently. Until every
+// member advertises this feature a create is refused.
+const ServicePrincipalRecords feature.Feature = "service-principal-records"
+
+// ServicePrincipalCredentials is the list of credentials in a service
+// principal record and the claim of a bound certificate
+// (pkg/serviceprincipal; go-qrdb#3011). A binary that has the record but
+// predates its credentials drops them when it writes the record back, which
+// would leave a claim and a stored secret without a binding. Until every
+// member advertises this feature no credential is added.
+const ServicePrincipalCredentials feature.Feature = "service-principal-credentials"
+
+// ServicePrincipalDelegations is the delegation that names the service
+// principal records it rests on, version 2 of its certificate extension, and
+// the maker in a standing delegation policy (pkg/auth/delegation;
+// go-qrdb#3011). A binary that predates it refuses such a certificate and
+// mints without the maker of a policy it reads. Until every member advertises
+// this feature no delegation that names a record is issued.
+const ServicePrincipalDelegations feature.Feature = "service-principal-delegations"
+
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures, ServicePrincipalRecords, ServicePrincipalCredentials, ServicePrincipalDelegations}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

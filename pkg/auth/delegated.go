@@ -188,7 +188,10 @@ func (a *MTLSAuthenticator) VerifyDelegation(ctx context.Context, der []byte) (*
 //     both are required;
 //   - the tenant is not the system tenant: the platform cannot be delegated
 //     to, and no platform CA can mint a delegation;
-//   - the leaf's direct issuer is that tenant's own registered login CA.
+//   - the leaf's direct issuer is that tenant's own registered login CA;
+//   - every service principal record the delegation rests on, its holder's
+//     and its maker's, is there and not disabled, read now
+//     (checkDelegationRecords).
 func (a *MTLSAuthenticator) authenticateDelegation(ctx context.Context, chain []*x509.Certificate, g delegation.Grant) (*Identity, error) {
 	leaf := chain[0]
 	if err := a.checkDelegatedPrincipal(ctx, g.Principal); err != nil {
@@ -238,6 +241,9 @@ func (a *MTLSAuthenticator) authenticateDelegation(ctx context.Context, chain []
 	if err := tv.VerifyTenantIssuer(ctx, g.Tenant, chain[1]); err != nil {
 		return nil, &DelegationRefusedError{Reason: "issuer is not tenant " + quoteTenant(g.Tenant) + "'s login CA", Err: err}
 	}
+	if err := a.checkDelegationRecords(ctx, g); err != nil {
+		return nil, err
+	}
 
 	serial := ""
 	if leaf.SerialNumber != nil {
@@ -276,6 +282,67 @@ func (a *MTLSAuthenticator) checkDelegatedPrincipal(ctx context.Context, princip
 	}
 	if !accepted {
 		return &DelegationRefusedError{Reason: "names principal " + principal, Err: ErrForeignDelegationPrincipal}
+	}
+	return nil
+}
+
+// checkDelegationRecords refuses g when a service principal it rests on is
+// disabled or gone. A node that reads no records accepts only a delegation
+// that names none.
+func (a *MTLSAuthenticator) checkDelegationRecords(ctx context.Context, g delegation.Grant) error {
+	if a.services == nil {
+		if g.NamesRecords() {
+			return &DelegationRefusedError{Reason: "this node reads no service principal records"}
+		}
+		return nil
+	}
+	holders, err := DelegationHolders(ctx, a.services, g.Tenant, g.Principal)
+	if err != nil {
+		return err
+	}
+	for _, r := range g.Holders {
+		if !slices.Contains(holders, r) {
+			return &DelegationRefusedError{Reason: "the service principal it was issued to is gone"}
+		}
+	}
+	return CheckDelegationMaker(ctx, a.services, g.Maker)
+}
+
+// DelegationHolders returns the records of the service principal named
+// principal that a delegation in tenantID rests on: the system tenant's and
+// tenantID's own, those of the two that exist. A disabled one is a
+// *DelegationRefusedError, and a read that failed a
+// *ServiceLoginUnavailableError.
+func DelegationHolders(ctx context.Context, records ServiceRecords, tenantID, principal string) ([]delegation.Record, error) {
+	var holders []delegation.Record
+	for _, home := range []string{tenantid.System, tenantID} {
+		rec, found, err := records.ServiceRecordByName(ctx, home, principal)
+		if err != nil {
+			return nil, &ServiceLoginUnavailableError{Err: err}
+		}
+		if !found {
+			continue
+		}
+		if !rec.Active {
+			return nil, &DelegationRefusedError{Reason: "the service principal " + principal + " is disabled"}
+		}
+		holders = append(holders, delegation.Record{Tenant: rec.TenantID, ID: rec.PrincipalID})
+	}
+	return holders, nil
+}
+
+// CheckDelegationMaker refuses, as DelegationHolders does, a delegation whose
+// maker is disabled or gone. A zero maker is a user's delegation and passes.
+func CheckDelegationMaker(ctx context.Context, records ServiceRecords, maker delegation.Record) error {
+	if maker.IsZero() {
+		return nil
+	}
+	rec, found, err := records.ServiceRecordByID(ctx, maker.Tenant, maker.ID)
+	if err != nil {
+		return &ServiceLoginUnavailableError{Err: err}
+	}
+	if !found || !rec.Active {
+		return &DelegationRefusedError{Reason: "the service principal that made it is disabled or gone"}
 	}
 	return nil
 }

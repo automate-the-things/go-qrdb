@@ -939,7 +939,7 @@ func TestRelayAdmitted_RenewalHoldsForWhatItsAdmissionAnswers(t *testing.T) {
 	done := make(chan error, 1)
 	admit := func() (time.Duration, error) { return admitter.AdmitStream(context.Background(), nil) }
 	go func() {
-		done <- relayAdmitted(in, make(chan int), stop, clk, admit, func(int) bool { return false })
+		done <- relayAdmitted(in, make(chan int), stop, clk, admission{admit: admit}, func(int) bool { return false })
 	}()
 	awaitAdmissions(t, admitter, 1)
 	lapseAfter(t, clk, admitter, testStatusTTL)
@@ -957,12 +957,92 @@ func TestRelayAdmitted_RenewalHoldsForWhatItsAdmissionAnswers(t *testing.T) {
 	}
 }
 
+// oneService knows one service principal, whatever it is asked for.
+type oneService struct{ auth.ServiceCredentials }
+
+func (oneService) ServiceByCredential(_ context.Context, tenantID, principalID, credentialID string) (auth.ServiceLogin, error) {
+	return auth.ServiceLogin{TenantID: tenantID, PrincipalID: principalID, CredentialID: credentialID, Name: "billing"}, nil
+}
+
+// TestAdmittedWatch_IdleServiceStreamEndsWhenRefused: a service principal's
+// watch and entity watch end, with nothing delivered, once its admission is
+// refused, while a user's idle watch is not asked again.
+func TestAdmittedWatch_IdleServiceStreamEndsWhenRefused(t *testing.T) {
+	clk := clocktest.New()
+	admitter := newSignalAdmitter()
+	inner := newAdmitTestWatcher()
+	svc := newAdmittedWatch(&admitTestService{watcher: inner, entity: make(chan WatchEntityEvent)}, admitter, clk)
+
+	userCtx, _ := acmeIdentityCtx()
+	userWatch, err := newAdmittedWatch(&admitTestService{watcher: newAdmitTestWatcher()}, admitter, clk).Watch(userCtx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer userWatch.Close()
+
+	service, err := auth.ForwardedServiceLogin(context.Background(), oneService{}, "acme", "sp-1", "cred-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(auth.WithIdentity(context.Background(), service), 30*time.Second)
+	defer cancel()
+	w, err := svc.Watch(ctx, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	awaitAdmissions(t, admitter, 1)
+	entities, err := svc.WatchEntity(ctx, &WatchEntityRequest{EntityType: admitTestEntity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitAdmissions(t, admitter, 1)
+
+	refusal := &tenantRefusedError{tenantID: "acme"}
+	admitter.set(refusal)
+	if err := clk.BlockUntil(ctx, 2); err != nil {
+		t.Fatalf("the lapse timers never armed: %v", err)
+	}
+	clk.Advance(testStatusTTL)
+	select {
+	case resp, ok := <-w.Events():
+		if ok {
+			t.Fatalf("event %+v on an idle refused watch", resp)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the refused watch is still open")
+	}
+	var got *tenantRefusedError
+	if !errors.As(w.Err(), &got) {
+		t.Fatalf("Err = %v, want the refusal", w.Err())
+	}
+	select {
+	case ev := <-entities:
+		if !ev.Canceled || ev.CancelReason != refusal.Error() {
+			t.Fatalf("entity event = %+v, want the refusal", ev)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the refused entity watch is still open")
+	}
+	ids, _ := admitter.seen()
+	for _, id := range ids {
+		if !auth.ServiceHeld(id) {
+			t.Fatalf("an idle watch of %s was admitted again", id.Subject)
+		}
+	}
+	select {
+	case _, ok := <-userWatch.Events():
+		t.Fatalf("the user's watch moved (open = %v)", ok)
+	default:
+	}
+}
+
 func TestRelayAdmitted_BacklogOverflowEndsTheRelay(t *testing.T) {
 	in := make(chan int, admittedBacklog+1)
 	for i := range admittedBacklog + 1 {
 		in <- i
 	}
-	err := relayAdmitted(in, make(chan int), make(chan struct{}), clocktest.New(), func() (time.Duration, error) { return testStatusTTL, nil }, func(int) bool { return false })
+	err := relayAdmitted(in, make(chan int), make(chan struct{}), clocktest.New(), admission{admit: func() (time.Duration, error) { return testStatusTTL, nil }}, func(int) bool { return false })
 	var canceled *WatchCanceledError
 	if !errors.As(err, &canceled) {
 		t.Fatalf("relayAdmitted = %v, want *WatchCanceledError", err)
@@ -978,7 +1058,7 @@ func TestRelayAdmitted_StopEndsAWaitingDelivery(t *testing.T) {
 	admitted := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- relayAdmitted(in, make(chan int), stop, clocktest.New(), func() (time.Duration, error) { admitted <- struct{}{}; return testStatusTTL, nil }, func(int) bool { return false })
+		done <- relayAdmitted(in, make(chan int), stop, clocktest.New(), admission{admit: func() (time.Duration, error) { admitted <- struct{}{}; return testStatusTTL, nil }}, func(int) bool { return false })
 	}()
 	<-admitted
 	close(stop)

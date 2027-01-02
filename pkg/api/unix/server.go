@@ -63,6 +63,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -96,6 +97,7 @@ type Server struct {
 	credentialSvc     service.CredentialServicer
 	dekSvc            service.DEKServicer
 	policySvc         service.PolicyServicer
+	servicePrincipals serviceprincipal.Store
 	collectionSvc     service.CollectionServicer
 	mvccSvc           service.MVCCKVServicer
 	txSvc             service.TransactionServicer
@@ -486,6 +488,12 @@ func WithPolicyService(svc service.PolicyServicer) ServerOption {
 	return func(s *Server) { s.policySvc = svc }
 }
 
+// WithServicePrincipals configures the Unix socket server with the service
+// principal store.
+func WithServicePrincipals(store serviceprincipal.Store) ServerOption {
+	return func(s *Server) { s.servicePrincipals = store }
+}
+
 // WithCollectionService configures the Unix socket server with a collection service.
 func WithCollectionService(svc service.CollectionServicer) ServerOption {
 	return func(s *Server) { s.collectionSvc = svc }
@@ -834,6 +842,9 @@ func (s *Server) Start() error {
 	}
 	if s.policySvc != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterPolicyService(s.policySvc))
+	}
+	if s.servicePrincipals != nil {
+		regOpts = append(regOpts, grpcpkg.WithRegisterServicePrincipals(s.servicePrincipals))
 	}
 	if s.collectionSvc != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterCollectionService(s.collectionSvc))

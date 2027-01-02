@@ -74,6 +74,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/serviceprincipal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
@@ -316,6 +317,7 @@ type serverOptions struct {
 	userSvc            user.UserServicer
 	roleSvc            role.RoleServicer
 	groupSvc           group.GroupServicer
+	servicePrincipals  serviceprincipal.Store
 	certProv           cert.CertProvider
 	certEnroll         service.CertEnrollmentServicer
 	invitations        service.InvitationServicer
@@ -797,6 +799,12 @@ func WithUserService(svc user.UserServicer) ServerOption {
 // servers that support it.
 func WithRoleService(svc role.RoleServicer) ServerOption {
 	return func(o *serverOptions) { o.roleSvc = svc }
+}
+
+// WithServicePrincipals configures the service principal store for every
+// protocol server.
+func WithServicePrincipals(store serviceprincipal.Store) ServerOption {
+	return func(o *serverOptions) { o.servicePrincipals = store }
 }
 
 // WithGroupService configures the IAM group store for every protocol server.
@@ -2831,6 +2839,9 @@ func (s *Server) startREST() error {
 	if s.opts.policySvc != nil {
 		restOpts = append(restOpts, rest.WithPolicyService(s.opts.policySvc))
 	}
+	if s.opts.servicePrincipals != nil {
+		restOpts = append(restOpts, rest.WithServicePrincipals(s.opts.servicePrincipals))
+	}
 	if s.opts.ceremonyCA != nil {
 		restOpts = append(restOpts, rest.WithCeremonyCA(s.opts.ceremonyCA))
 	}
@@ -3148,6 +3159,9 @@ func (s *Server) startGRPC() error {
 	if s.opts.policySvc != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithPolicyService(s.opts.policySvc))
 	}
+	if s.opts.servicePrincipals != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithServicePrincipals(s.opts.servicePrincipals))
+	}
 	if s.opts.auditLogger != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithAuditLogger(s.opts.auditLogger))
 	}
@@ -3410,6 +3424,9 @@ func (s *Server) startQUIC() error {
 	if s.opts.policySvc != nil {
 		quicOpts = append(quicOpts, quicapi.WithPolicyService(s.opts.policySvc))
 	}
+	if s.opts.servicePrincipals != nil {
+		quicOpts = append(quicOpts, quicapi.WithServicePrincipals(s.opts.servicePrincipals))
+	}
 	if reg := s.buildServiceRegistry(); reg != nil {
 		quicOpts = append(quicOpts, quicapi.WithServiceRegistry(reg))
 	}
@@ -3517,6 +3534,9 @@ func (s *Server) startUnix() error {
 	}
 	if s.opts.policySvc != nil {
 		unixOpts = append(unixOpts, unixapi.WithPolicyService(s.opts.policySvc))
+	}
+	if s.opts.servicePrincipals != nil {
+		unixOpts = append(unixOpts, unixapi.WithServicePrincipals(s.opts.servicePrincipals))
 	}
 	if s.opts.collectionSvc != nil {
 		unixOpts = append(unixOpts, unixapi.WithCollectionService(s.opts.collectionSvc))
@@ -3723,6 +3743,9 @@ func (s *Server) buildMCP() (*mcpapi.Server, error) {
 	}
 	if s.opts.policySvc != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithPolicyService(s.opts.policySvc))
+	}
+	if s.opts.servicePrincipals != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithServicePrincipals(s.opts.servicePrincipals))
 	}
 	if s.opts.ceremonyCA != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithCeremonyCA(s.opts.ceremonyCA))

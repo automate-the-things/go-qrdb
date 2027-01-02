@@ -106,11 +106,20 @@ type StreamGuard interface {
 	GuardStream(ctx context.Context) (unserved <-chan struct{}, refusal func() error, err error)
 }
 
+// StreamHolder is implemented by a RequestAuthorizer whose caller can stop
+// being admitted while its stream is open. ServeStream runs handler over ss,
+// whose context the authorizer enriched, and ends the stream with a gRPC
+// status once the caller is refused.
+type StreamHolder interface {
+	ServeStream(srv any, ss grpc.ServerStream, handler grpc.StreamHandler) error
+}
+
 // streamAuthorize is the stream interceptor every etcd stream passes
 // through. The authorization is made when the stream opens; when the
 // authorizer is a StreamGuard, the stream also ends -- with the database's
 // typed refusal -- the moment its database is sealed or dropped, instead of
-// running on over a database every new request is refused. A change to the
+// running on over a database every new request is refused. A StreamHolder
+// also ends the stream of a caller it no longer admits. A change to the
 // caller's roles takes effect on its next stream, not on one already open.
 func (s *Server) streamAuthorize(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 	actx, err := s.authorizeRPC(ss.Context(), info.FullMethod)
@@ -124,6 +133,9 @@ func (s *Server) streamAuthorize(srv any, ss grpc.ServerStream, info *grpc.Strea
 			return err
 		}
 		stream.unserved, stream.refusal = unserved, refusal
+	}
+	if holder, ok := s.opts.authorizer.(StreamHolder); ok {
+		return holder.ServeStream(srv, stream, handler)
 	}
 	return handler(srv, stream)
 }

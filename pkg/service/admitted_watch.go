@@ -47,7 +47,9 @@ type StreamAdmitter interface {
 // carrying the reason, the same shape any reasoned end takes.
 //
 // The check runs on delivery. A stream with nothing to deliver holds no
-// data the tenant may no longer read, and is refused on its next event. A
+// data the tenant may no longer read, and is refused on its next event; a
+// service principal's (auth.ServiceHeld) is also admitted again each time its
+// admission lapses, so it ends once the principal is disabled or deleted. A
 // delivery its consumer is not taking keeps both guards while it waits (see
 // relayAdmitted): the admission is renewed each time it lapses, and the
 // inner stream ending -- a seal, a drop, a refusal beneath -- ends it.
@@ -83,10 +85,20 @@ func newAdmittedWatch(svc WatchServicer, admitter StreamAdmitter, clk clock.Cloc
 // its outcome reflects the tenant rather than a client that hung up; the
 // admitter bounds it with its own timeout. A context with no identity is
 // refused by the admitter.
-func (a *admittedWatch) admit(ctx context.Context) func() (time.Duration, error) {
+func (a *admittedWatch) admit(ctx context.Context) admission {
 	identity := auth.IdentityFromContext(ctx)
 	checkCtx := context.WithoutCancel(ctx)
-	return func() (time.Duration, error) { return a.admitter.AdmitStream(checkCtx, identity) }
+	return admission{
+		admit: func() (time.Duration, error) { return a.admitter.AdmitStream(checkCtx, identity) },
+		idle:  auth.ServiceHeld(identity),
+	}
+}
+
+// admission is the check a relay runs for the identity of its stream.
+type admission struct {
+	admit func() (time.Duration, error)
+	// idle keeps the admission renewed while nothing waits for delivery.
+	idle bool
 }
 
 // Watch opens a key watch whose events are each admitted before delivery.
@@ -143,13 +155,13 @@ func (a *admittedWatch) admitEntityWatch(ctx context.Context, entityType EntityT
 // relayAdmitted. A refusal delivers one terminal Canceled event carrying the
 // admitter's error and closes the channel. However the relay ends, it calls
 // release, which cancels the context the producer of in was opened under.
-func admitEntityEvents(ctx context.Context, entityType EntityType, in <-chan WatchEntityEvent, clk clock.Clock, admit func() (time.Duration, error), release context.CancelFunc) <-chan WatchEntityEvent {
+func admitEntityEvents(ctx context.Context, entityType EntityType, in <-chan WatchEntityEvent, clk clock.Clock, adm admission, release context.CancelFunc) <-chan WatchEntityEvent {
 	out := make(chan WatchEntityEvent)
 	go func() {
 		defer close(out)
 		defer release()
 		terminal := func(ev WatchEntityEvent) bool { return ev.Canceled }
-		if err := relayAdmitted(in, out, ctx.Done(), clk, admit, terminal); err != nil {
+		if err := relayAdmitted(in, out, ctx.Done(), clk, adm, terminal); err != nil {
 			sendTerminalEntityEvent(ctx, entityType, err.Error(), out)
 		}
 	}()
@@ -175,11 +187,19 @@ func admitEntityEvents(ctx context.Context, entityType EntityType, in <-chan Wat
 // only once what it held is handed over (see deliverAdmitted): those were
 // admitted before the refusal and reach the consumer ahead of its end.
 // Holding more than admittedBacklog items ends the relay with a
-// WatchCanceledError.
-func relayAdmitted[T any](in <-chan T, out chan<- T, stop <-chan struct{}, clk clock.Clock, admit func() (time.Duration, error), terminal func(T) bool) error {
+// WatchCanceledError. With adm.idle the admission is renewed while nothing
+// waits too, from the start of the relay on, and a refusal ends the relay.
+func relayAdmitted[T any](in <-chan T, out chan<- T, stop <-chan struct{}, clk clock.Clock, adm admission, terminal func(T) bool) error {
 	lapse := clk.NewTimer(0)
-	lapse.Stop()
 	defer lapse.Stop()
+	lapse.Stop()
+	if adm.idle {
+		holds, err := adm.admit()
+		if err != nil {
+			return err
+		}
+		lapse.Reset(holds)
+	}
 	var held []T
 	for {
 		var send chan<- T
@@ -187,6 +207,8 @@ func relayAdmitted[T any](in <-chan T, out chan<- T, stop <-chan struct{}, clk c
 		var lapsed <-chan time.Time
 		if len(held) > 0 {
 			send, head, lapsed = out, held[0], lapse.C()
+		} else if adm.idle {
+			lapsed = lapse.C()
 		}
 		select {
 		case <-stop:
@@ -199,7 +221,7 @@ func relayAdmitted[T any](in <-chan T, out chan<- T, stop <-chan struct{}, clk c
 			if len(held) == admittedBacklog {
 				return &WatchCanceledError{Reason: "watch consumer fell behind"}
 			}
-			holds, err := admit()
+			holds, err := adm.admit()
 			if err != nil {
 				deliverAdmitted(held, in, out, stop, lapse.C(), terminal)
 				return err
@@ -211,7 +233,7 @@ func relayAdmitted[T any](in <-chan T, out chan<- T, stop <-chan struct{}, clk c
 			held[0] = zero
 			held = held[1:]
 		case <-lapsed:
-			holds, err := admit()
+			holds, err := adm.admit()
 			if err != nil {
 				return err
 			}
@@ -274,13 +296,13 @@ type admittedWatcher struct {
 
 var _ watch.Watcher = (*admittedWatcher)(nil)
 
-func newAdmittedWatcher(inner watch.Watcher, clk clock.Clock, admit func() (time.Duration, error)) *admittedWatcher {
+func newAdmittedWatcher(inner watch.Watcher, clk clock.Clock, adm admission) *admittedWatcher {
 	w := &admittedWatcher{
 		inner:  inner,
 		events: make(chan watch.WatchResponse),
 		stop:   make(chan struct{}),
 	}
-	go w.forward(clk, admit)
+	go w.forward(clk, adm)
 	return w
 }
 
@@ -288,10 +310,10 @@ func newAdmittedWatcher(inner watch.Watcher, clk clock.Clock, admit func() (time
 // it closes, the watcher is closed, or the relay is refused. However the
 // relay ends, it closes the inner watcher, releasing what it holds at once
 // rather than when the caller gets round to Close.
-func (w *admittedWatcher) forward(clk clock.Clock, admit func() (time.Duration, error)) {
+func (w *admittedWatcher) forward(clk clock.Clock, adm admission) {
 	defer close(w.events)
 	terminal := func(resp watch.WatchResponse) bool { return resp.Canceled && len(resp.Events) == 0 }
-	if err := relayAdmitted(w.inner.Events(), w.events, w.stop, clk, admit, terminal); err != nil {
+	if err := relayAdmitted(w.inner.Events(), w.events, w.stop, clk, adm, terminal); err != nil {
 		w.errMu.Lock()
 		w.err = err
 		w.errMu.Unlock()

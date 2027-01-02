@@ -26,6 +26,7 @@ import (
 	"github.com/dolthub/vitess/go/sqltypes"
 	querypb "github.com/dolthub/vitess/go/vt/proto/query"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/internal/sessionguard"
 )
@@ -234,10 +235,10 @@ func TestSealedSessions_RebuiltSessionDoesNotLeak(t *testing.T) {
 	defer g.Stop()
 	s := &sealedSessions{guard: g}
 	c := &mysql.Conn{ConnectionID: 7}
-	if err := s.openConn(c, "acme"); err != nil {
+	if err := s.openConn(c, &auth.Identity{TenantID: "acme"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.openConn(c, "acme"); err != nil { // COM_RESET_CONNECTION
+	if err := s.openConn(c, &auth.Identity{TenantID: "acme"}); err != nil { // COM_RESET_CONNECTION
 		t.Fatal(err)
 	}
 	if g.Len() != 1 || streams.Len() != 1 {

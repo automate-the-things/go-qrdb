@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
@@ -251,7 +252,14 @@ func (a *etcdRequestAuthorizer) refuseIfNodeRefuses() error {
 var (
 	_ etcd.RequestAuthorizer = (*etcdRequestAuthorizer)(nil)
 	_ etcd.StreamGuard       = (*etcdRequestAuthorizer)(nil)
+	_ etcd.StreamHolder      = (*etcdRequestAuthorizer)(nil)
 )
+
+// ServeStream implements etcd.StreamHolder: the stream of a service principal
+// ends once the principal is disabled or its record cannot be read.
+func (a *etcdRequestAuthorizer) ServeStream(srv any, ss grpc.ServerStream, handler grpc.StreamHandler) error {
+	return a.mw.ServeHeld(srv, ss, handler)
+}
 
 // GuardStream implements etcd.StreamGuard: a Watch or LeaseKeepAlive stream
 // ends, with the sealed refusal or the dropped database's not-found, the

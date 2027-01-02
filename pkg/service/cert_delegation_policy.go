@@ -159,8 +159,12 @@ func (s *CertEnrollmentService) PutDelegationPolicy(ctx context.Context, req *De
 	if err != nil {
 		return nil, err
 	}
-	p := delegation.Policy{Tenant: own, Principal: req.Principal, Scope: slices.Clone(req.Scope), TTL: req.TTL}
-	if err := validateDelegationRequest(p.Grant(), p.TTL); err != nil {
+	p := delegation.Policy{Tenant: own, Principal: req.Principal, Scope: slices.Clone(req.Scope), TTL: req.TTL, Maker: delegationMaker(ctx)}
+	g := p.Grant()
+	if err := validateDelegationRequest(g, p.TTL); err != nil {
+		return nil, err
+	}
+	if err := s.pinDelegation(ctx, &g); err != nil {
 		return nil, err
 	}
 	ev := certEnrollmentEvent(ctx, own, ActionCertDelegationPolicyPut, map[string]any{
@@ -265,6 +269,9 @@ func (s *CertEnrollmentService) MintDelegation(ctx context.Context, req *MintDel
 		return nil, &DelegationRequestError{Field: "policy", Reason: "the request exceeds the tenant's delegation policy", Err: err}
 	}
 	if err := validateDelegationRequest(g, ttl); err != nil {
+		return nil, err
+	}
+	if err := s.pinDelegation(ctx, &g); err != nil {
 		return nil, err
 	}
 	pub, err := cert.ParseCSR(req.CSRPEM)

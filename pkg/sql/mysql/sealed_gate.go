@@ -28,6 +28,7 @@ import (
 	querypb "github.com/dolthub/vitess/go/vt/proto/query"
 	"github.com/dolthub/vitess/go/vt/sqlparser"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/internal/sessionguard"
@@ -246,13 +247,14 @@ type sealedSessions struct {
 	open  sync.Map // connection ID (uint32) -> *sessionguard.Session
 }
 
-// open registers conn, of tenantID, with the guard. While the node is sealed
+// openConn registers conn, which caller authenticated, with the guard; a nil
+// caller is the system tenant's. While the node is sealed
 // it refuses with *BarrierSealedError.
-func (s *sealedSessions) openConn(conn *mysql.Conn, tenantID string) error {
+func (s *sealedSessions) openConn(conn *mysql.Conn, caller *auth.Identity) error {
 	if s == nil {
 		return nil
 	}
-	sess, err := s.guard.Open(tenantID, conn.Close)
+	sess, err := s.guard.OpenFor(caller, conn.Close)
 	if err != nil {
 		return wireRefusal(err)
 	}

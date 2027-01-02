@@ -362,7 +362,10 @@ func projectGRPCMethod(fullMethod string, impl any, md grpc.MethodDesc) methodHa
 // The returned status is the one the call ended with, for the request log.
 func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.StreamDesc) streamMethodHandler {
 	return func(ctx context.Context, stream servedStream, requestID uint64, payload []byte) uint16 {
-		callCtx, cancel := context.WithCancel(ctx)
+		// A service principal's call ends once the principal is disabled.
+		held := s.authMW.HoldStream(ctx)
+		defer held.Close()
+		callCtx, cancel := context.WithCancel(held.Context(ctx))
 		defer cancel()
 		watchDone := make(chan struct{})
 		go func() {
@@ -371,7 +374,11 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 			case <-stream.Context().Done():
 			case <-s.stopping:
 			case <-callCtx.Done():
-				return
+				// The method returned, unless a refusal ended the call: a
+				// blocked send is woken for that as for a hang-up.
+				if held.Refused() == nil {
+					return
+				}
 			}
 			cancel()
 			// A send already blocked on flow control -- a client that keeps
@@ -387,8 +394,13 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 			stream:    stream,
 			requestID: requestID,
 			payload:   payload,
+			held:      held,
 		}
 		panicked, err := runModuleStreamMethod(fullMethod, sd.Handler, impl, ss)
+		refused := held.Refused()
+		if refused != nil {
+			err = refused
+		}
 		// Settle the watcher before the call's end is written, so the
 		// deadline it may set cannot land on the terminal frame; that frame
 		// gets its own bound instead (endModuleStreamWithError), for a client
@@ -411,7 +423,9 @@ func (s *Server) projectGRPCServerStream(fullMethod string, impl any, sd grpc.St
 			// bounded error-or-reset path, answering the internal error the
 			// server answers any recovered handler panic with.
 			st, body := errorFrameBody(wire.StatusError, wire.ErrorPayload{Message: internalErrorMessage})
-			if !panicked {
+			if refused != nil {
+				st, body = errorFrame(authnStatus(refused), refused)
+			} else if !panicked {
 				st, body = mapServiceError(err)
 			}
 			if wErr := endModuleStreamWithError(stream, requestID, st, body); wErr != nil {
@@ -520,6 +534,9 @@ type moduleServerStream struct {
 	// failed records that a message frame write failed, possibly after
 	// part of the frame reached the stream.
 	failed bool
+
+	// held admits each message of a service principal's call.
+	held *authmw.HeldStream
 }
 
 // writeFailed reports whether a message frame write failed.
@@ -583,6 +600,9 @@ func (m *moduleServerStream) SendMsg(v any) error {
 	}
 	if m.failed {
 		return fmt.Errorf("quic: send %s message: %w", m.method, errModuleStreamBroken)
+	}
+	if err := m.held.Admit(); err != nil {
+		return err
 	}
 	if err := wire.WriteResponse(m.stream, m.requestID, wire.StatusOK, data); err != nil {
 		// Only a failed stream write can leave a torn frame; a message

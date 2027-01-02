@@ -44,14 +44,16 @@ func WithTenantStatusReader(r TenantStatusReader) Option {
 
 // AdmitIdentity refuses an identity already authenticated -- the principal of
 // an open SQL session -- whose tenant is no longer active, with
-// *TenantNotActiveError, the refusal its next authentication would get. A
+// *TenantNotActiveError, or whose service principal may no longer log in
+// (revalidate), the refusal its next authentication would get. A
 // front end whose operations do not each pass the chain's authorization calls
 // it before each one. The system tenant is never refused.
 func (m *AuthMiddleware) AdmitIdentity(ctx context.Context, identity *auth.Identity) error {
 	if identity == nil {
 		return auth.ErrUnauthenticated
 	}
-	return m.AdmitTenant(ctx, identity.TenantID)
+	_, err := m.AdmitStream(ctx, identity)
+	return err
 }
 
 // AdmitStream is AdmitIdentity for a stream that holds deliveries while its
@@ -60,13 +62,17 @@ func (m *AuthMiddleware) AdmitIdentity(ctx context.Context, identity *auth.Ident
 // is left of the status cache's entry, or TenantStatusTTL after a fresh read.
 // A delivery still held when that runs out is admitted again, so none is
 // handed over later than TenantStatusTTL after the status read that refuses
-// it could first have seen a change.
+// it could first have seen a change. A service principal's record is read by
+// every call (revalidate).
 func (m *AuthMiddleware) AdmitStream(ctx context.Context, identity *auth.Identity) (time.Duration, error) {
 	if identity == nil {
 		return 0, auth.ErrUnauthenticated
 	}
 	ctx, cancel := context.WithTimeout(ctx, admitIdentityTimeout)
 	defer cancel()
+	if err := m.revalidate(ctx, identity); err != nil {
+		return 0, err
+	}
 	return m.tenantActiveFor(ctx, identity.TenantID)
 }
 

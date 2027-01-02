@@ -5164,6 +5164,7 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		StrictSeparation:    strictSoD,
 		ClusterTrustDomain:  cfg.Auth.EffectiveClusterTrustDomain(),
 		Tenants:             svcNode.Tenant,
+		ServiceCredentials:  svcNode.ServicePrincipals.Logins,
 		AuditLogger:         decisionAudit,
 		AuditFailurePolicy:  auditFailure,
 		ExtraAuthenticators: n.extraAuthenticators,
@@ -5559,6 +5560,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.Policy != nil {
 		opts = append(opts, embedded.WithPolicyService(svcNode.Policy))
 	}
+	if svcNode.ServicePrincipals.Store != nil {
+		opts = append(opts, embedded.WithServicePrincipals(svcNode.ServicePrincipals.Store))
+	}
 	if svcNode.User != nil {
 		opts = append(opts, embedded.WithUserService(svcNode.User))
 	}
@@ -5581,7 +5585,7 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 		// authorizer is the SINGLE provider handed to the embedded
 		// transport, so every embedded consumer sees the composed
 		// decision. Load/compile failures abort the boot (fail closed).
-		authorizer, err := n.decorateABAC(rbacAuthz)
+		authorizer, err := n.decorateABAC(rbacAuthz, svcNode.ServicePrincipals.Resolver)
 		if err != nil {
 			return nil, err
 		}
@@ -5695,11 +5699,14 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 // abac.Decorate to wrap even with zero initial policies; also true when at
 // least one policy was actually loaded from abacPolicies/abacPolicyDir),
 // the reload seam is retained on n.abacDecorator for ABACPolicyReloader.
-func (n *Node) decorateABAC(inner auth.Authorizer) (auth.Authorizer, error) {
+//
+// services resolves the policies' service subjects.
+func (n *Node) decorateABAC(inner auth.Authorizer, services abac.ServiceResolver) (auth.Authorizer, error) {
 	if len(n.abacPolicies) == 0 && n.abacPolicyDir == "" && !n.abacLiveReload {
 		return inner, nil
 	}
-	decoratorOpts := make([]abac.Option, 0, 3)
+	decoratorOpts := make([]abac.Option, 0, 4)
+	decoratorOpts = append(decoratorOpts, abac.WithServiceResolver(services))
 	if n.abacPolicyDir != "" {
 		decoratorOpts = append(decoratorOpts, abac.WithPolicyDir(n.abacPolicyDir))
 	}
@@ -5906,6 +5913,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 	}
 	if svcNode.Group != nil {
 		opts = append(opts, server.WithGroupService(svcNode.Group))
+	}
+	if svcNode.ServicePrincipals.Store != nil {
+		opts = append(opts, server.WithServicePrincipals(svcNode.ServicePrincipals.Store))
 	}
 	if svcNode.Barrier != nil {
 		opts = append(opts, server.WithBarrierService(svcNode.Barrier))

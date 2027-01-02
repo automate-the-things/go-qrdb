@@ -28,7 +28,8 @@
 // A tenant's suspension reaches an open session the same way: the statement
 // gate refuses its next statement, and a guard built WithAdmission closes the
 // connections of a tenant its Admission revokes, ending the cursor the gate
-// never sees.
+// never sees. A service principal's connection is closed the same way once
+// the principal is disabled (OpenFor).
 package sessionguard
 
 import (
@@ -37,7 +38,9 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // DefaultProbeInterval is how often a guard asks the seal probe. The probe is
@@ -88,6 +91,10 @@ type Admission interface {
 	// a definitive refusal only: a status it cannot read revokes nothing.
 	// It returns once ctx is done, which the guard's Stop brings about.
 	Revoked(ctx context.Context, tenantID string) bool
+	// CallerRevoked reports whether the open session of caller, a service
+	// principal, must end: it is no longer admitted, or its record cannot
+	// be read. It returns once ctx is done, revoking nothing.
+	CallerRevoked(ctx context.Context, caller *auth.Identity) bool
 }
 
 // Option configures a Guard.
@@ -95,7 +102,8 @@ type Option func(*Guard)
 
 // WithAdmission makes the guard ask a, every interval the seal probe is
 // open, about the tenant of each open session, once per tenant, and close the
-// sessions of every tenant a revokes. It asks from a watch of its own, apart
+// sessions of every tenant a revokes, and then about each service principal
+// that holds a session (OpenFor), closing those it revokes. It asks from a watch of its own, apart
 // from the seal probe's, so a slow answer never delays a seal.
 func WithAdmission(a Admission) Option {
 	return func(g *Guard) { g.admission = a }
@@ -221,7 +229,25 @@ func Refusal(p Probe) error {
 // SubscribeTenantServing), so a seal landing as the session opens either
 // refuses it or ends it: a seal closes its gate before it ends streams.
 func (g *Guard) Open(tenantID string, closeConn func()) (*Session, error) {
-	s := &Session{guard: g, tenantID: tenantID, closeConn: closeConn, released: make(chan struct{})}
+	return g.open(tenantID, nil, closeConn)
+}
+
+// OpenFor is Open for a connection caller authenticated, in its tenant. A
+// service principal's connection also ends once the admission revokes the
+// principal itself.
+func (g *Guard) OpenFor(caller *auth.Identity, closeConn func()) (*Session, error) {
+	tenantID := tenantid.System
+	if caller != nil {
+		tenantID = tenantid.Normalize(caller.TenantID)
+	}
+	if !auth.ServiceHeld(caller) {
+		caller = nil
+	}
+	return g.open(tenantID, caller, closeConn)
+}
+
+func (g *Guard) open(tenantID string, caller *auth.Identity, closeConn func()) (*Session, error) {
+	s := &Session{guard: g, tenantID: tenantID, caller: caller, closeConn: closeConn, released: make(chan struct{})}
 	if g.streams != nil {
 		sub, err := g.streams.SubscribeTenantServing(tenantID, g.refuses)
 		if err != nil {
@@ -254,8 +280,8 @@ func (g *Guard) endAll() {
 }
 
 // endRevoked closes the open sessions of every tenant the admission revokes,
-// asking it once per tenant, under ctx. Once ctx is done it asks no further
-// tenant.
+// asking it once per tenant, under ctx, and the open session of every service
+// principal it revokes. Once ctx is done it asks no further.
 func (g *Guard) endRevoked(ctx context.Context) {
 	if g.admission == nil {
 		return
@@ -270,11 +296,11 @@ func (g *Guard) endRevoked(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !g.admission.Revoked(ctx, tenantID) {
-			continue
-		}
+		revoked := g.admission.Revoked(ctx, tenantID)
 		for _, s := range open {
-			s.end()
+			if revoked || s.caller != nil && g.admission.CallerRevoked(ctx, s.caller) {
+				s.end()
+			}
 		}
 	}
 }
@@ -290,6 +316,7 @@ func (g *Guard) Len() int {
 type Session struct {
 	guard     *Guard
 	tenantID  string
+	caller    *auth.Identity // the service principal it is of, else nil
 	closeConn func()
 	sub       *clusterseal.Subscription
 

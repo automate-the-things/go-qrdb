@@ -41,6 +41,11 @@ const (
 	StagedKeyPrefix  = "__sys:credential-staged/"
 )
 
+// ServicePrincipalNamePrefix starts the name of a credential that holds the
+// secret of a service principal's client credential (pkg/serviceprincipal).
+// service.CredentialService refuses these names to its callers.
+const ServicePrincipalNamePrefix = "__sys:service-principal/"
+
 // CredentialService manages named credentials using a configurable strategy.
 // The manual strategy stores credentials in-memory with blocking retrieval
 // semantics. The barrier strategy delegates to a seal.StorageBarrier for
