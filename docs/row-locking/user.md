@@ -1,6 +1,6 @@
 # Row Locking — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 QRDB's SQL transactions are optimistic by default: two transactions that write
@@ -53,6 +53,7 @@ The in-process driver, and GORM over it, do not read the database setting. Put
 the mode in the DSN so every pooled connection gets it:
 
 ```go
+// import _ "github.com/jeremyhahn/go-qrdb/sdk/go/driver/node" registers node://
 dialector, err := qrdbgorm.Open("node://memory?database=shop&concurrency=pessimistic")
 if err != nil {
 	return err
