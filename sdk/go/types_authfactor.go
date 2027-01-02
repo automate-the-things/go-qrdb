@@ -55,13 +55,35 @@ const (
 var CredentialKey = auth.CredentialKey
 
 // ---------------------------------------------------------------------------
-// Attestation (the server-owned attest_* metadata namespace)
+// Attestation (the server-owned attest_* and passkey_* metadata namespaces)
 // ---------------------------------------------------------------------------
 
 // ReservedMetadataPrefix is the AuthFactor.Metadata namespace only the server
 // writes. Caller-supplied keys under it are refused on Add and Rotate over
 // every transport; see ReservedMetadataKeyError.
 const ReservedMetadataPrefix = auth.ReservedMetadataPrefix
+
+// PasskeyMetadataPrefix is the server-owned AuthFactor.Metadata namespace of
+// the passkey record. Keys under it are refused on Add and Rotate over every
+// transport; see ReservedMetadataKeyError.
+const PasskeyMetadataPrefix = auth.PasskeyMetadataPrefix
+
+// Metadata keys inside PasskeyMetadataPrefix, on a fido2 factor. The host that
+// ran the enrollment ceremony hands them to AttestationRecorder, the one path
+// that accepts them.
+const (
+	// MetadataPasskeyPublicKey holds the credential's COSE public key, as
+	// base64 raw-URL.
+	MetadataPasskeyPublicKey = auth.MetadataPasskeyPublicKey
+
+	// MetadataPasskeyFlags holds the authenticator data flags byte seen at
+	// enrollment, in decimal.
+	MetadataPasskeyFlags = auth.MetadataPasskeyFlags
+
+	// MetadataPasskeySignCount holds the authenticator's 32-bit signature
+	// counter, in decimal.
+	MetadataPasskeySignCount = auth.MetadataPasskeySignCount
+)
 
 // Metadata keys inside ReservedMetadataPrefix that the server writes. Read
 // them with these names; never write them -- AttestationRecorder is the one
@@ -111,8 +133,9 @@ type InvalidAttestationError = auth.InvalidAttestationError
 var ErrInvalidAttestation = auth.ErrInvalidAttestation
 
 // ReservedMetadataKeyError is returned by Add and Rotate when caller-supplied
-// factor metadata carries a key inside ReservedMetadataPrefix. It names the
-// key and the prefix.
+// factor metadata carries a key inside ReservedMetadataPrefix or
+// PasskeyMetadataPrefix, and by AttestationRecorder for a key there it does not
+// accept. It names the key and the prefix.
 type ReservedMetadataKeyError = auth.ReservedMetadataKeyError
 
 // ErrReservedMetadata is the sentinel ReservedMetadataKeyError unwraps to.

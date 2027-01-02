@@ -73,6 +73,7 @@ type Reporter struct {
 	// (seal.WithVolumeKeyProvider). Nil means none was: volume keys derive
 	// from the node barrier.
 	VolumeKeys volume.KeyProvider
+
 	// RaftLog is the node's Raft log, whose shared WAL is written through
 	// NodeBarrier. Nil on a node that runs none.
 	RaftLog *database.RaftWAL
@@ -80,6 +81,7 @@ type Reporter struct {
 	// RaftShards lists the shards of a tenant's own store. Without it the
 	// reports of tenants that have one do not state an encrypted-format log.
 	RaftShards raftShardSource
+
 	// Credentials is the node's credential service, from which every tenant's
 	// is derived. Unset, a report does not state the credential store. A tenant
 	// without a barrier of its own has no credential store, so its report
