@@ -1,0 +1,3 @@
+Added:
+
+- **The rules of the system shard give a vote only to system nodes (#3770).** The rules by which a cluster repairs and grows its Raft groups read whether the join ledger records a node as a node of the system tenant. In the system shard they promote a caught-up observer, add one that shall vote and replace a lost voter on such a node only. Every other admitted node is added as an observer and stays one. Where no system node is free, the shard keeps the voters it has and names a system node as what it waits for. The rules of a tenant's groups do not read the mark. Nothing uses the rules yet.
