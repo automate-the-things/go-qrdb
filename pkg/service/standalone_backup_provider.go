@@ -166,8 +166,9 @@ type StandaloneUnitProvider interface {
 	// no permission: the caller must authorise access to the unit, and must
 	// have authenticated data.
 	RestoreUnit(ctx context.Context, unit BackupUnit, data []byte) error
-	// RestoreAudit writes data, the audit trail as Capture read it, as the
-	// node's trail. A trail that holds a byte is refused with
+	// RestoreAudit puts data, the audit trail as Capture framed it, back as
+	// the node's trail with its rotated files, before the node opens it. A
+	// trail that holds a byte or a rotated file is refused with
 	// *RestoreTargetNotEmptyError, also when data is empty. It checks no
 	// permission: the caller must authorise a restore of the node's trail,
 	// and must have authenticated data.
@@ -692,11 +693,7 @@ func restoreTrail(path string, data []byte) (err error) {
 			return err
 		}
 		written = append(written, name)
-		_, err = f.Write(part.data)
-		if err == nil {
-			err = f.Sync()
-		}
-		if err := errors.Join(err, f.Close()); err != nil {
+		if err := errors.Join(writeTrail(f, part.data), f.Close()); err != nil {
 			return fmt.Errorf("write the trail file %s: %w", name, err)
 		}
 	}
@@ -767,13 +764,15 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 	return p.loadUnit(ctx, unit, storePart)
 }
 
-// RestoreAudit writes data as the node's audit trail, and refuses a trail
-// that holds a byte, also when data is empty: a backup of a node without a
-// trail must not be taken as the history of one that has records. It holds
-// the write fence from that check to the last byte, as loadUnit does. A write
-// that fails leaves the trail empty. It checks no permission: the caller must
-// authorise a restore of the node's trail, and must have authenticated data.
-func (p *LocalUnitProvider) RestoreAudit(ctx context.Context, data []byte) (err error) {
+// RestoreAudit puts data, the trail files as Capture framed them, back as the
+// node's audit trail, and refuses a trail that holds a byte or a rotated
+// file, also when data is empty: a backup of a node without a trail must not
+// be taken as the history of one that has records. It holds the write fence
+// from that check to the last byte, as loadUnit does. A write that fails
+// leaves no trail. It must run before the node opens its trail, whose active
+// file it replaces. It checks no permission: the caller must authorise a
+// restore of the node's trail, and must have authenticated data.
+func (p *LocalUnitProvider) RestoreAudit(ctx context.Context, data []byte) error {
 	p.serial.Lock()
 	defer p.serial.Unlock()
 	if len(data) == 0 {
@@ -790,16 +789,7 @@ func (p *LocalUnitProvider) RestoreAudit(ctx context.Context, data []byte) (err 
 	if err := refuseNonemptyAudit(p.auditPath); err != nil {
 		return err
 	}
-	f, err := openAuditTarget(p.auditPath)
-	if err != nil {
-		return auditFault(err)
-	}
-	defer func() {
-		if cerr := f.Close(); cerr != nil {
-			err = errors.Join(err, auditFault(fmt.Errorf("close it: %w", cerr)))
-		}
-	}()
-	if err := writeTrail(f, data); err != nil {
+	if err := restoreTrail(p.auditPath, data); err != nil {
 		return auditFault(err)
 	}
 	return nil
@@ -810,17 +800,17 @@ func auditFault(err error) error {
 	return restoreFault(BackupUnit{Kind: backupUnitAudit}, err)
 }
 
-// trailFile is what writeTrail needs of the audit trail file.
-type trailFile interface {
+// trailTarget is what writeTrail needs of the trail file it writes.
+type trailTarget interface {
 	io.Writer
 	Truncate(size int64) error
 	Sync() error
 }
 
-// writeTrail writes data to the empty trail f and syncs it. When either
+// writeTrail writes data to the empty trail file f and syncs it. When either
 // fails it empties f again: a part of a trail would read as all of it, and
 // would refuse the next restore.
-func writeTrail(f trailFile, data []byte) error {
+func writeTrail(f trailTarget, data []byte) error {
 	_, err := f.Write(data)
 	if err != nil {
 		err = fmt.Errorf("write it: %w", err)
@@ -836,9 +826,9 @@ func writeTrail(f trailFile, data []byte) error {
 	return err
 }
 
-// refuseNonemptyAudit refuses an audit trail at path that holds a byte, is
-// not a regular file, or is a link that leaves the trail's own directory. A
-// node without a trail, and a trail nothing was written to, pass.
+// refuseNonemptyAudit refuses an audit trail at path that holds a byte, has a
+// rotated file, or is not a regular file; a link is none. A node without a
+// trail, and a trail nothing was written to, pass.
 func refuseNonemptyAudit(path string) (err error) {
 	if path == "" {
 		return nil
@@ -855,8 +845,16 @@ func refuseNonemptyAudit(path string) (err error) {
 			err = errors.Join(err, auditFault(fmt.Errorf("close its directory: %w", cerr)))
 		}
 	}()
+	base := filepath.Base(path)
+	names, err := trailNames(root, path)
+	if err != nil {
+		return auditFault(fmt.Errorf("list its files: %w", err))
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return name != base }) {
+		return &RestoreTargetNotEmptyError{Unit: BackupUnit{Kind: backupUnitAudit}.Name()}
+	}
 	// The file is not opened to be looked at: a pipe would block.
-	fi, err := root.Stat(filepath.Base(path))
+	fi, err := root.Lstat(base)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil
@@ -868,24 +866,6 @@ func refuseNonemptyAudit(path string) (err error) {
 		return &RestoreTargetNotEmptyError{Unit: BackupUnit{Kind: backupUnitAudit}.Name()}
 	}
 	return nil
-}
-
-// openAuditTarget opens the audit trail at path to append to, and creates it
-// when nothing was written there yet. It opens the file inside its own
-// directory, so a link that leaves it is refused.
-func openAuditTarget(path string) (*os.File, error) {
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return nil, fmt.Errorf("open its directory: %w", err)
-	}
-	f, err := root.OpenFile(filepath.Base(path), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("open it: %w", err), root.Close())
-	}
-	if err := root.Close(); err != nil {
-		return nil, errors.Join(fmt.Errorf("close its directory: %w", err), f.Close())
-	}
-	return f, nil
 }
 
 // CheckRestoreTargets refuses a unit that holds a record, or that the node
@@ -1434,7 +1414,16 @@ func (s *BackupService) openStandaloneUnits(ctx context.Context, entry *backupEn
 		units = append(units, unit)
 		data[unit.Name()] = plain
 	}
-	if int64(len(trail)) != manifest.AuditOffset {
+	// The offset is the size of the active trail file, the last one.
+	files, err := decodeTrail(trail)
+	if err != nil {
+		return nil, nil, &BackupRestoreError{BackupID: id, Err: err}
+	}
+	var active int64
+	if n := len(files); n > 0 {
+		active = int64(len(files[n-1].data))
+	}
+	if active != manifest.AuditOffset {
 		return nil, nil, &BackupManifestInvalidError{BackupID: id}
 	}
 	units = unitsOfPart(units, opts.Part)
@@ -1536,7 +1525,8 @@ func checkStandaloneEncryption(opts BackupOptions) error {
 // own envelope. The units it returns are in artifact order.
 func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOptions, env *envelopeSetup, capture *StandaloneCapture) ([]backupManifestUnit, map[uint64][]byte, error) {
 	captured := slices.Clone(capture.Units)
-	if capture.AuditOffset > 0 {
+	// The active file is empty right after a rotation; the rotated ones count.
+	if len(capture.Audit) > 0 {
 		captured = append(captured, StandaloneUnitCapture{Unit: BackupUnit{Kind: backupUnitAudit}, Data: capture.Audit})
 	}
 	units := make([]backupManifestUnit, 0, len(captured))
