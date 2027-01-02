@@ -321,11 +321,14 @@ func TestStoreResolver_FenceTargetRoutesEachIsolationMode(t *testing.T) {
 // stubBarrierFence is a homeFenceSource whose every tenant's home group
 // resolves to kv, or err; it records the database it was asked for.
 type stubBarrierFence struct {
-	kv    *mockKVService
-	err   error
-	asks  []string
-	empty bool // the group's bundle has no engine
+	kv      *mockKVService
+	err     error
+	joining bool
+	asks    []string
+	empty   bool // the group's bundle has no engine
 }
+
+func (s *stubBarrierFence) IsShardJoining(uint64) bool { return s.joining }
 
 func (s *stubBarrierFence) Services(_ context.Context, _, db string) (*DatabaseServices, error) {
 	s.asks = append(s.asks, db)

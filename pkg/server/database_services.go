@@ -73,6 +73,10 @@ type DatabaseServices struct {
 	// layout is the cluster's, not one database's.
 	SQLDateMicroseconds service.TableLayoutGate
 
+	// home, when set, is the database's scope in its tenant's home store,
+	// which holds its distributed locks and named sequences.
+	home *databaseHome
+
 	// homeRecords lists the collection records of a database whose
 	// collections are in the tenant's home store; nil when KV holds them.
 	homeRecords collectionRecords

@@ -394,6 +394,7 @@ type serverOptions struct {
 	keyspaceReclaim       *service.KeyspaceReclaimService
 	reclaimSweeper        *service.ReclaimSweeper
 	tenantHosts           *TenantHostRegistry
+	tenantHomes           *TenantHostRegistryHolder
 	raftBackend           *RaftBackendFactory
 	quotaAccountant       *quota.Accountant
 	webUI                 http.Handler
@@ -1333,6 +1334,16 @@ func WithTenantHostRegistry(reg *TenantHostRegistry) ServerOption {
 	}
 }
 
+// WithTenantHomes sets the holder a standalone node's tenant homes are attached
+// to (lifecycle.AttachLocalTenantHomes), where barrier tenants' locks and named
+// sequences live. A node without a tenant host registry has no other way to
+// name them; without this option they are read from WithTenantHostRegistry's.
+func WithTenantHomes(homes *TenantHostRegistryHolder) ServerOption {
+	return func(o *serverOptions) {
+		o.tenantHomes = homes
+	}
+}
+
 // WithRaftBackendFactory sets the dedicated per-database raft shard factory.
 // When set, the transport-neutral service registry routes IsolationRaft tenants
 // to their database's dedicated Raft group (shard) on the shared system Host
@@ -1907,7 +1918,7 @@ func (s *Server) wireTenantDataProbe() {
 		return
 	}
 	if reg := s.buildServiceRegistry(); reg != nil {
-		w.SetTenantDataProbe(service.NewTenantDataProbe(reg))
+		w.SetTenantDataProbe(newHomeDataProbe(reg))
 	}
 }
 
@@ -1971,16 +1982,17 @@ func (s *Server) wireTenantHostShards() {
 //   - a raft-isolated tenant's database has a shard of its own, so its drop
 //     fence goes into that shard -- the Raft group its writes are guarded
 //     in;
-//   - a barrier-isolated tenant's collections and logs are in its home, so
-//     the drop fence of each of its databases goes there, and its
-//     collections are reclaimed from there.
+//   - a barrier-isolated tenant's collections, locks, named sequences and
+//     logs are in its home, so the drop fence of each of its databases goes
+//     there, and its collections, locks and sequences are reclaimed from
+//     there.
 //
 // It is a no-op without the reclaim service, because then there is nothing to
 // attach it to, and without any of those stores, because then every database's
 // data is in the system store the reclaim service already targets.
 func (s *Server) wireStoreResolver() {
 	dataStores := s.opts.tenantHosts != nil || s.opts.raftBackend != nil
-	if s.opts.keyspaceReclaim == nil || (!dataStores && homeSourceOf(s.opts.barrierRegistry) == nil) {
+	if s.opts.keyspaceReclaim == nil || (!dataStores && s.opts.tenantHomes == nil && homeSourceOf(s.opts.barrierRegistry) == nil) {
 		return
 	}
 	resolver := &storeResolver{
@@ -1990,6 +2002,8 @@ func (s *Server) wireStoreResolver() {
 		systemTenant: tenantid.System,
 		objstore:     catalogObjstoreLookup(s.opts.dbManager),
 		ownStore:     catalogLookup(s.opts.dbManager, recordHasOwnStore),
+		// A standalone node's tenant homes hold locks and named sequences.
+		localHomes: homesAttachedTo(s.opts.tenantHomes, s.opts.tenantHosts),
 	}
 	if s.opts.tenantHosts != nil {
 		resolver.hosts = s.opts.tenantHosts
@@ -3005,6 +3019,9 @@ func (s *Server) restRegistryOptions() []RESTRegistryOption {
 	}
 	if s.opts.tenantHosts != nil {
 		regOpts = append(regOpts, withTenantHostRegistry(s.opts.tenantHosts))
+	}
+	if s.opts.tenantHomes != nil {
+		regOpts = append(regOpts, withTenantHomes(s.opts.tenantHomes))
 	}
 	if s.opts.raftBackend != nil {
 		regOpts = append(regOpts, withRaftBackendFactory(s.opts.raftBackend))
