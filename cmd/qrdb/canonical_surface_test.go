@@ -16,8 +16,11 @@
 package main
 
 import (
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 // canonicalRootSubcommands lists the locked canonical command names
@@ -137,7 +140,7 @@ func TestCanonicalSurface_BarrierInitIsRealVerb(t *testing.T) {
 
 // TestCanonicalSurface_BarrierUnsealSecretOnly verifies that the
 // canonical `barrier unseal` accepts ONLY --passphrase. Shamir share
-// submission lives under the dedicated `barrier unseal-shares` verb.
+// submission lives under the authenticated `barrier quorum submit` verb.
 func TestCanonicalSurface_BarrierUnsealSecretOnly(t *testing.T) {
 	root := newRootCmd()
 	cmd, _, err := root.Find([]string{"barrier", "unseal"})
@@ -150,10 +153,130 @@ func TestCanonicalSurface_BarrierUnsealSecretOnly(t *testing.T) {
 	// Per the canonical surface, share submission is split out:
 	// `barrier unseal` is passphrase only.
 	if cmd.Flags().Lookup("share") != nil {
-		t.Error("barrier unseal must NOT carry --share; use barrier unseal-shares")
+		t.Error("barrier unseal must NOT carry --share; use barrier quorum submit")
 	}
 	if cmd.Flags().Lookup("shares") != nil {
-		t.Error("barrier unseal must NOT carry --shares; use barrier unseal-shares")
+		t.Error("barrier unseal must NOT carry --shares; use barrier quorum submit")
+	}
+}
+
+// helpCommandRef matches a command line that help text names: one written
+// after the binary's name, or one opened by a quote character.
+var helpCommandRef = regexp.MustCompile("(?:\\bqrdb |['\"`])([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)+)")
+
+// unregisteredHelpRefs returns the command lines named in text that start
+// with a command of root and then name a subcommand its group does not have,
+// and the number of command lines it checked. The binary's own name may open
+// a command line and is not part of the lookup.
+func unregisteredHelpRefs(root *cobra.Command, text string) (bad []string, checked int) {
+	for _, match := range helpCommandRef.FindAllStringSubmatch(text, -1) {
+		cmd := root
+		words := strings.Fields(match[1])
+		if words[0] == root.Name() {
+			words = words[1:]
+		}
+		for i, word := range words {
+			if !cmd.HasSubCommands() {
+				break
+			}
+			var next *cobra.Command
+			for _, sub := range cmd.Commands() {
+				if sub.Name() == word || sub.HasAlias(word) {
+					next = sub
+					break
+				}
+			}
+			if next == nil {
+				if i > 0 {
+					bad = append(bad, strings.Join(words[:i+1], " "))
+				}
+				break
+			}
+			cmd = next
+		}
+		if cmd != root {
+			checked++
+		}
+	}
+	return bad, checked
+}
+
+// TestCanonicalSurface_HelpNamesOnlyRegisteredCommands walks every command
+// and requires each command line its help names to be registered. The help of
+// `barrier unseal` once sent Shamir operators to `barrier unseal-shares`,
+// which no binary has.
+func TestCanonicalSurface_HelpNamesOnlyRegisteredCommands(t *testing.T) {
+	root := newRootCmd()
+	checked := 0
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		bad, n := unregisteredHelpRefs(root, strings.Join([]string{cmd.Short, cmd.Long, cmd.Example}, "\n"))
+		checked += n
+		for _, ref := range bad {
+			t.Errorf("help of %q names %q, which is not a registered command", cmd.CommandPath(), ref)
+		}
+		for _, sub := range cmd.Commands() {
+			walk(sub)
+		}
+	}
+	walk(root)
+	if checked == 0 {
+		t.Fatal("no command line was found in any help text; the pattern matches nothing")
+	}
+}
+
+// TestUnregisteredHelpRefs_QualifiedAndQuoted gives the help check command
+// lines with and without the binary's name, bare and quoted: each form of an
+// unregistered command is reported, and each form of a registered one is
+// checked and passes.
+func TestUnregisteredHelpRefs_QualifiedAndQuoted(t *testing.T) {
+	root := newRootCmd()
+	for _, tc := range []struct {
+		text string
+		bad  string
+	}{
+		{"run qrdb ca info first", "ca info"},
+		{"run 'ca info' first", "ca info"},
+		{"run 'qrdb ca info' first", "ca info"},
+		{"run \"qrdb ca info\" first", "ca info"},
+		{"run `qrdb ca info` first", "ca info"},
+		{"run 'qrdb barrier unseal-shares' first", "barrier unseal-shares"},
+		{"run 'qrdb ca list' first", ""},
+		{"run 'ca list' first", ""},
+		{"run qrdb barrier quorum submit --op unseal", ""},
+	} {
+		bad, checked := unregisteredHelpRefs(root, tc.text)
+		if checked != 1 {
+			t.Errorf("%q: checked %d command lines, want 1", tc.text, checked)
+		}
+		if got := strings.Join(bad, ","); got != tc.bad {
+			t.Errorf("%q: unregistered = %q, want %q", tc.text, got, tc.bad)
+		}
+	}
+}
+
+// TestCanonicalSurface_BarrierUnsealNamesShareCommand requires the help of
+// `barrier unseal` to name the command that takes a holder's share.
+func TestCanonicalSurface_BarrierUnsealNamesShareCommand(t *testing.T) {
+	root := newRootCmd()
+	cmd, _, err := root.Find([]string{"barrier", "unseal"})
+	if err != nil {
+		t.Fatalf("barrier unseal not registered: %v", err)
+	}
+	if !strings.Contains(cmd.Long, "barrier quorum submit --op unseal") {
+		t.Errorf("barrier unseal help does not name the share command:\n%s", cmd.Long)
+	}
+	// The example signs with a certificate key, which only the mtls factor
+	// takes; holders of another factor are sent to the command's own help. An
+	// envelope sealed to a separately enrolled key opens with that key only.
+	for _, want := range []string{"mTLS", "--encryption-key-file", "qrdb barrier quorum submit --help"} {
+		if !strings.Contains(cmd.Long, want) {
+			t.Errorf("barrier unseal help does not mention %q:\n%s", want, cmd.Long)
+		}
+	}
+	submit, remaining, err := root.Find([]string{"barrier", "quorum", "submit"})
+	if err != nil || len(remaining) != 0 || submit.RunE == nil {
+		t.Fatalf("barrier quorum submit is not a runnable command: remaining=%v err=%v", remaining, err)
 	}
 }
 

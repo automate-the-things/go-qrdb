@@ -23,37 +23,22 @@ import (
 
 // newCACmd builds the "ca" command group. It exposes:
 //
-//	info | bundle | list | issue | enroll | csr | delegate | revoke | export-bundle
+//	list | issue | enroll | csr | delegate | revoke | export-bundle
 //
 // per the locked canonical CLI surface.
 //
 // The command names "issue", "revoke", "list", "export-bundle" map
-// 1:1 to the existing certs handlers. "info" and "bundle" are currently
-// aliases of "list" (issued-certificate listing): standalone root-CA
-// introspection (DN/fingerprint/validity) and a CA+chain bundle export are
-// not yet exposed through the SDK CertClient contract on any transport
-// (pkg/cert.CertProvider.CACertPEM() exists server-side, but the CLI must
-// go through the SDK — see cmd/qrdb/CLAUDE.md — and adding it there is a
-// cross-transport (REST/gRPC/QUIC/MCP/unix) SDK surface change, not a CLI
-// fix). Until that ships, "info" and "bundle" are documented here as what
-// they actually do today rather than advertising CA-only semantics they
-// do not deliver.
+// 1:1 to the existing certs handlers.
 func newCACmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ca",
-		Short: "CA operations (info, bundle, list, issue, enroll, csr, delegate, revoke, export-bundle)",
+		Short: "CA operations (list, issue, enroll, csr, delegate, revoke, export-bundle)",
 		Long: `Post-init Certificate Authority operations.
 
 The ca command group is the canonical surface for CA management per
 docs/certificate-authority/cli.md. It replaces the legacy
 "certs" group. Subcommands:
 
-  info           Alias for "list": list issued certificates (CA-only
-                 metadata such as DN/fingerprint/validity is not yet
-                 exposed through the SDK; see newCACmd doc comment)
-  bundle         Alias for "list": list issued certificates (a standalone
-                 CA+chain bundle export is not yet exposed through the
-                 SDK; see newCACmd doc comment)
   list           List issued certificates
   issue          Issue a client certificate for an account of your tenant
                  (from --csr, or a key generated here; the key never leaves
@@ -65,10 +50,17 @@ docs/certificate-authority/cli.md. It replaces the legacy
                  principal of your tenant and the permissions delegated to it
   revoke         Revoke an issued certificate by serial
   export-bundle  Export a cert+key bundle as PKCS#12`,
+		// cobra answers an unknown name under a group that cannot run with
+		// the group's help and exit status 0, which a script reads as
+		// success. NoArgs refuses the name; the bare group still prints its
+		// help, and needs no server for it.
+		Args:        cobra.NoArgs,
+		Annotations: map[string]string{offlineAnnotation: "true"},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		},
 	}
 
-	cmd.AddCommand(newCAInfoCmd())
-	cmd.AddCommand(newCABundleCmd())
 	cmd.AddCommand(newCAListCmd())
 	cmd.AddCommand(newCAIssueCmd())
 	cmd.AddCommand(newCAEnrollCmd())
@@ -76,26 +68,6 @@ docs/certificate-authority/cli.md. It replaces the legacy
 	cmd.AddCommand(newCADelegateCmd())
 	cmd.AddCommand(newCARevokeCmd())
 	cmd.AddCommand(newCAExportBundleCmd())
-	return cmd
-}
-
-// newCAInfoCmd is a thin alias around the certs list handler. It does NOT
-// yet return CA-only metadata (DN/fingerprint/validity); see the newCACmd
-// doc comment for why.
-func newCAInfoCmd() *cobra.Command {
-	cmd := newCertsListCmd()
-	cmd.Use = "info"
-	cmd.Short = "List issued certificates (alias for \"list\"; CA-only metadata not yet available)"
-	return cmd
-}
-
-// newCABundleCmd is a thin alias around the certs list handler. It does NOT
-// yet return a standalone CA+chain bundle; see the newCACmd doc comment for
-// why.
-func newCABundleCmd() *cobra.Command {
-	cmd := newCertsListCmd()
-	cmd.Use = "bundle"
-	cmd.Short = "List issued certificates (alias for \"list\"; CA+chain bundle export not yet available)"
 	return cmd
 }
 

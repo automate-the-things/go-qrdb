@@ -13,7 +13,7 @@ require (
 	// requires, in lockstep with the root module (ruling 1979, #2991).
 	github.com/jeremyhahn/go-enclave v0.13.6-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
-	github.com/jeremyhahn/go-qrdb v0.59.1-alpha
+	github.com/jeremyhahn/go-qrdb v0.60.0-alpha
 	// go-quicraft: v1.0.36-alpha, the bump target of #2991, in lockstep with
 	// the root module (ruling 1979).
 	github.com/jeremyhahn/go-quicraft v1.0.36-alpha

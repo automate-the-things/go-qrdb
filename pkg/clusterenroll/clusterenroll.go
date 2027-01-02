@@ -488,31 +488,48 @@ func (e *MissingAdminPortError) Error() string {
 		": no admin port configured; set server.admin_port (or --admin-port)"
 }
 
-// EnrollmentUnavailableError is returned when this node is configured to
-// join an existing cluster (bootstrap flags set). Joining is unavailable in
-// this release, and the refusal is raised before any network dial and before
-// anything touches the data directory.
+// EnrollmentUnavailableError is returned by Join, and by Resolve for a node
+// with bootstrap flags, when member-side join is not configured
+// (BootstrapOptions.JoinConfigured reports false), and by ResolveCA for every
+// joining node, which never holds the cluster CA key. Join does not check
+// whether an anchor-fetch method is configured (BootstrapOptions.HasFlags), so
+// the message names both prerequisites of a join and claims neither is set. The
+// refusal is raised before any network dial and before anything touches the
+// data directory.
 //
 // Earlier releases enrolled a joining node by handing it the cluster CA
 // PRIVATE KEY -- over /v1/ca/bootstrap, a public route -- and letting it mint
 // its own leaf. That made every node, and anyone who could reach a first
 // node's admin port, a holder of the key that mints every cluster identity.
-// The key is no longer distributed in any form, and member-side issuance --
-// the joining node generates its key locally and submits a CSR that a running
-// member signs -- has not shipped yet. Until it does, the only way to add a
-// node is to issue its certificate on the node that holds the cluster CA and
-// start it with the explicit TLS file flags.
-type EnrollmentUnavailableError struct{}
+// The key is no longer distributed in any form. A joining node generates its
+// key locally and submits a CSR that a running member signs: see Join. A node
+// without that configuration is added by issuing its certificate on the node
+// that holds the cluster CA and starting it with the explicit TLS file flags.
+type EnrollmentUnavailableError struct {
+	// signingKey is set by ResolveCA, which was asked for the cluster CA
+	// signing key: no join configuration makes that request succeed.
+	signingKey bool
+}
 
 // Error returns a human-readable description that names the remedy.
 func (e *EnrollmentUnavailableError) Error() string {
-	return "clusterenroll: joining an existing cluster is unavailable in this release: " +
-		"the cluster CA private key is not distributed to joining nodes any more, and " +
-		"member-side certificate issuance (the joining node submits a CSR that a running " +
-		"member signs) has not shipped yet. To add a node now, issue its node certificate " +
-		"(with its SPIFFE node URI SAN) on the node that holds the cluster CA and start " +
-		"the new node with --tls-ca-file, --tls-cert-file and --tls-key-file instead of " +
-		"bootstrap flags"
+	if e.signingKey {
+		return "clusterenroll: ResolveCA has no cluster CA signing key to return on a joining " +
+			"node: the cluster CA private key is not distributed to joining nodes, whatever " +
+			"join endpoint is configured. Obtain a node certificate instead: Join, or JoinCSR " +
+			"for a node key held in a device, submits a CSR that a running member signs"
+	}
+	return "clusterenroll: joining an existing cluster is unavailable: no member join endpoint " +
+		"is configured. The cluster CA private key is not distributed to joining nodes; a " +
+		"joining node fetches the CA certificate and submits a CSR that a running member " +
+		"signs. A join needs both an anchor-fetch method (--bootstrap-noise-addr with " +
+		"--bootstrap-noise-key or --bootstrap-p256-key, --bootstrap-spki-pin with " +
+		"--bootstrap-addr, --bootstrap-dane-dns, or --bootstrap-direct-url) and a member " +
+		"join endpoint (--bootstrap-join-addr with --bootstrap-join-key or " +
+		"--bootstrap-join-p256-key, or --bootstrap-join-url). Without a join endpoint, " +
+		"issue the node certificate (with its SPIFFE node URI SAN) on the node that holds " +
+		"the cluster CA and start the new node with --tls-ca-file, --tls-cert-file and " +
+		"--tls-key-file instead of bootstrap flags"
 }
 
 // Resolve implements the 5-path cluster-TLS enrollment strategy and returns
@@ -574,7 +591,8 @@ func Resolve(ctx context.Context, opts *Options, logger *slog.Logger) (*clustert
 		return mat, nil, nil
 	}
 
-	// Path 4: joining an existing cluster. Refused in this release; see
+	// Path 4: joining an existing cluster by submitting a CSR to a running
+	// member; refused when member-side join is not configured. See Join and
 	// EnrollmentUnavailableError.
 	if opts.Bootstrap.HasFlags() {
 		mat, err := Join(ctx, opts, logger)
@@ -663,7 +681,7 @@ func ResolveCA(ctx context.Context, opts *Options, logger *slog.Logger) (caCertP
 	// Join: a joining node never receives the cluster CA key, so there is no
 	// CA signing key to resolve. Refused before any dial or write.
 	if opts.Bootstrap.HasFlags() {
-		return nil, nil, nil, &EnrollmentUnavailableError{}
+		return nil, nil, nil, &EnrollmentUnavailableError{signingKey: true}
 	}
 
 	// Single node or first node: generate a new CA and persist it. The

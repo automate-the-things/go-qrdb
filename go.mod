@@ -40,7 +40,7 @@ require (
 	// go-enclave tags and resolve to it by minimum version selection.
 	github.com/jeremyhahn/go-enclave v0.13.6-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.60.0-alpha
 	// go-quicraft: v1.0.36-alpha, the bump target of #2991 (ruling 1979).
 	github.com/jeremyhahn/go-quicraft v1.0.36-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
