@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/internal/sealhook"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 )
@@ -63,6 +64,7 @@ func (fs *FS) Create(name string) (filesys.File, error) {
 	}
 	base, err := fs.base.Create(name)
 	if err != nil {
+		h.settle()
 		return nil, err
 	}
 	enc, err := newWriteFile(base, h)
@@ -97,6 +99,7 @@ func isAppendLogName(name string) bool {
 // non-content files that may not have been written through the
 // encrypting FS.
 func (fs *FS) Open(name string) (filesys.File, error) {
+	defer fs.beginRead()()
 	base, err := fs.base.Open(name)
 	if err != nil {
 		return nil, err
@@ -117,6 +120,7 @@ func (fs *FS) Open(name string) (filesys.File, error) {
 // rewrites return ErrWriteAtUnsupported. If Pebble's I/O patterns
 // require mid-file WriteAt this will be lifted in a follow-up.
 func (fs *FS) OpenReadWrite(name string) (filesys.File, error) {
+	defer fs.beginRead()()
 	base, err := fs.base.OpenReadWrite(name)
 	if err != nil {
 		return nil, err
@@ -146,6 +150,16 @@ func (fs *FS) OpenReadWrite(name string) (filesys.File, error) {
 		return nil, err
 	}
 	return enc, nil
+}
+
+// beginRead is called before a file is opened, and the func it returns once
+// the DEK in the file's header is unwrapped. The key epoch the DEK is wrapped
+// under is not retired in between, even if the file is deleted meanwhile.
+func (fs *FS) beginRead() func() {
+	if sealhook.BeginRead == nil {
+		return func() {}
+	}
+	return sealhook.BeginRead(fs.barrier)
 }
 
 // openEncryptedRO reads the header from a base file and returns a
@@ -216,15 +230,23 @@ func (fs *FS) tornFramedHeader(base filesys.File, physicalSize int64) (*header, 
 	if err != nil {
 		return nil, err
 	}
+	torn := false
+	defer func() {
+		if !torn {
+			h.settle()
+		}
+	}()
 	again, err := fs.freshFramedHeader()
 	if err != nil {
 		return nil, err
 	}
+	again.settle()
 	want := h.totalSize()
 	if again.totalSize() != want || physicalSize > framedDataStart(h) {
 		return nil, nil
 	}
 	if physicalSize == 0 {
+		torn = true
 		return h, nil
 	}
 	buf := make([]byte, physicalSize)
@@ -244,6 +266,7 @@ func (fs *FS) tornFramedHeader(base filesys.File, physicalSize int64) (*header, 
 	if len(buf) >= offWrappedDEKLen+4 && int(binary.LittleEndian.Uint32(buf[offWrappedDEKLen:])) != want-fixedHeaderSize {
 		return nil, nil
 	}
+	torn = true
 	return h, nil
 }
 
@@ -313,8 +336,10 @@ func (fs *FS) freshFramedHeader() (*header, error) {
 // emptyFramedRO opens, read-only and empty, an append log torn inside its
 // header. The header is written before any record, and no record is
 // acknowledged before the file's first Sync, so such a file holds no
-// acknowledged record: it reads as a log of logical size 0.
+// acknowledged record: it reads as a log of logical size 0. h itself is never
+// written.
 func (fs *FS) emptyFramedRO(base filesys.File, h *header) (*encryptedFile, error) {
+	h.settle()
 	crypto, err := newBlockCrypto(h.DEK[:])
 	if err != nil {
 		return nil, err
@@ -336,6 +361,7 @@ func (fs *FS) emptyFramedRO(base filesys.File, h *header) (*encryptedFile, error
 // bytes, which are all shorter than h, so no byte past h exists to zero;
 // the result is an empty log that takes appends.
 func (fs *FS) freshOverTornHeader(base filesys.File, h *header, physicalSize int64) (*encryptedFile, error) {
+	defer h.settle()
 	start := framedDataStart(h)
 	if physicalSize > start {
 		// tornFramedHeader passed only a file no longer than the header

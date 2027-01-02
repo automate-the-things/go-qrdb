@@ -666,8 +666,10 @@ func (b *StorageBarrier) ReopenKeyed(ctx context.Context, strategy SealingStrate
 	if err != nil {
 		return nil, err
 	}
+	release := func() {}
 	if !b.rootKeyAdopted.Load() {
 		nb.reopenedFrom = b.id
+		release = b.retirement.reopening()
 	}
 	if strategy.ID() == StrategyShamir {
 		if shamirStrat, ok := strategy.(*ShamirStrategy); ok {
@@ -684,6 +686,8 @@ func (b *StorageBarrier) ReopenKeyed(ctx context.Context, strategy SealingStrate
 		return nb, nil
 	}
 	if err := nb.Unseal(ctx, creds); err != nil && !errors.Is(err, ErrAlreadyUnsealed) {
+		// Nobody gets nb, so nothing is ever written through it.
+		release()
 		return nil, err
 	}
 	return nb, nil

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-qrdb/internal/sealhook"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -242,6 +243,12 @@ func (h *homeStorage) Batch() storage.Batch {
 // only that copy; the snapshot decrypts the copy on its first read, which
 // the capture makes once the fence is released (#1777).
 func (h *homeStorage) Snapshot() (storage.Snapshot, error) {
+	// The copy is decrypted later, when its records may have left the store:
+	// the key epochs they are under stay until then.
+	endRead := func() {}
+	if sealhook.BeginRead != nil {
+		endRead = sealhook.BeginRead(h.kv)
+	}
 	sealed := memory.NewStorage()
 	err := h.kv.ScanStored(context.Background(), "", func(key string, stored []byte) error {
 		// The barrier's own records under the reserved prefix are stored
@@ -253,10 +260,11 @@ func (h *homeStorage) Snapshot() (storage.Snapshot, error) {
 		return sealed.Set([]byte(key), stored)
 	})
 	if err != nil {
+		endRead()
 		_ = sealed.Close()
 		return nil, fmt.Errorf("server: pin tenant home store: %w", err)
 	}
-	return &pinnedSnapshot{sealed: sealed, decrypt: h.kv.Decrypt}, nil
+	return &pinnedSnapshot{sealed: sealed, decrypt: h.kv.Decrypt, endRead: endRead}, nil
 }
 
 // Close does nothing: the barrier belongs to the registry.
@@ -268,6 +276,9 @@ func (h *homeStorage) Close() error { return nil }
 type pinnedSnapshot struct {
 	sealed  storage.Storage
 	decrypt func(stored []byte) ([]byte, error)
+	// endRead lets the key epochs of the pinned records be retired. once
+	// calls it, after the decryption or when the snapshot is closed unread.
+	endRead func()
 
 	once  sync.Once
 	plain storage.Storage
@@ -277,7 +288,10 @@ type pinnedSnapshot struct {
 // open decrypts the pinned records once. A record that does not decrypt
 // fails every read of the snapshot: it never serves a partial copy.
 func (s *pinnedSnapshot) open() (storage.Storage, error) {
-	s.once.Do(func() { s.plain, s.err = s.decryptAll() })
+	s.once.Do(func() {
+		defer s.endRead()
+		s.plain, s.err = s.decryptAll()
+	})
 	return s.plain, s.err
 }
 
@@ -323,7 +337,10 @@ func (s *pinnedSnapshot) NewIterator(opts *storage.IteratorOptions) storage.Iter
 // Close drops both copies. A read after it fails with
 // storage.ErrStorageClosed.
 func (s *pinnedSnapshot) Close() error {
-	s.once.Do(func() { s.err = storage.ErrStorageClosed })
+	s.once.Do(func() {
+		s.endRead()
+		s.err = storage.ErrStorageClosed
+	})
 	errs := []error{s.sealed.Close()}
 	if s.plain != nil {
 		errs = append(errs, s.plain.Close())

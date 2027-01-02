@@ -16,11 +16,13 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -525,5 +527,60 @@ func TestHomeStorage_RoundTripsThroughARealBarrier(t *testing.T) {
 		if err := errors.Join(it.Error(), it.Close()); err != nil || strings.Join(keys, ",") != "a,empty" {
 			t.Errorf("%s iterates %v, %v; want the data keys only", name, keys, err)
 		}
+	}
+}
+
+// TestHomeStorage_SnapshotKeepsItsEpoch proves the key a pinned copy is
+// encrypted under stays until the copy is decrypted, or closed unread.
+func TestHomeStorage_SnapshotKeepsItsEpoch(t *testing.T) {
+	for _, read := range []bool{true, false} {
+		t.Run(fmt.Sprintf("read %v", read), func(t *testing.T) {
+			ctx := context.Background()
+			strategy, err := seal.NewSoftwareStrategy(ctx, []byte("home-storage-pass"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tb, err := seal.NewTenantBarrier("acme", slog.New(slog.NewTextHandler(io.Discard, nil)), seal.NewMemoryBackend(), seal.BarrierConfig{}, strategy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tb.Initialize(ctx, seal.Credentials{}); err != nil {
+				t.Fatal(err)
+			}
+			h := newHomeStorage("acme", tb)
+			if err := h.Set([]byte("a"), []byte("old")); err != nil {
+				t.Fatal(err)
+			}
+			snap, err := h.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tb.Barrier().EpochBarrier().Rotate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Set([]byte("a"), []byte("new")); err != nil {
+				t.Fatal(err)
+			}
+
+			none := func(context.Context, func(uint64)) error { return nil }
+			short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer cancel()
+			if n, err := tb.Barrier().RetireUnreferencedEpochs(short, none); n != 0 || !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("retire with a pinned copy open = (%d, %v), want (0, %v)", n, err, context.DeadlineExceeded)
+			}
+			if read {
+				if v, err := snap.Get([]byte("a")); err != nil || string(v) != "old" {
+					t.Errorf("pinned a = %q, %v; want old", v, err)
+				}
+			} else if err := snap.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := tb.Barrier().RetireUnreferencedEpochs(ctx, none); n != 1 || err != nil {
+				t.Errorf("retire after the copy is done with = (%d, %v), want (1, nil)", n, err)
+			}
+			if err := snap.Close(); err != nil {
+				t.Errorf("Close: %v", err)
+			}
+		})
 	}
 }
