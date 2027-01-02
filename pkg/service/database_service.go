@@ -1554,7 +1554,13 @@ func (s *DatabaseService) Drop(ctx context.Context, name string) error {
 			tenantID = dropping.TenantID
 		}
 	}
+	return s.dropOwned(ctx, tenantID, name, s.manager.Drop)
+}
 
+// dropOwned drops tenantID's database name with drop, the manager's drop that
+// resolves it: the log check first, then the placement fence, the drop, and the
+// placement's teardown. A database with no tenant id has no placement.
+func (s *DatabaseService) dropOwned(ctx context.Context, tenantID, name string, drop func(context.Context, string) error) error {
 	if err := s.checkLogs(ctx, tenantID, name); err != nil {
 		return err
 	}
@@ -1568,7 +1574,7 @@ func (s *DatabaseService) Drop(ctx context.Context, name string) error {
 		}
 	}
 
-	if err := s.manager.Drop(ctx, name); err != nil {
+	if err := drop(ctx, name); err != nil {
 		if hadPlacement && owned && isReclamationFailure(err) {
 			s.clearRaftPlacementFence(ctx, tenantID, name)
 		}
@@ -2692,14 +2698,19 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 	}
 	tenantID := tenant.FromContext(ctx)
 	if tenantid.IsSystem(tenantID) {
-		// Bookkeeping, not ownership: ownedDatabase holds the system tenant to
-		// the one ownership rule like every tenant, but a system database was
+		// Bookkeeping, not ownership: GetForTenantIgnoringFence holds the
+		// system tenant to the one ownership rule like every tenant, and
+		// returns a database whose drop fence is set, so a repeated drop
+		// finishes an earlier one. A system database was
 		// never metered against a quota nor given a placement entry
 		// (CreateForTenant serves tenants), so there is nothing to release.
-		if _, err := s.ownedDatabase(ctx, name); err != nil {
+		// The manager drops it by owner and name too: another tenant's
+		// database of the same name is never the one dropped.
+		db, err := s.manager.GetForTenantIgnoringFence(ctx, name)
+		if err != nil {
 			return err
 		}
-		return s.Drop(ctx, name)
+		return s.dropOwned(ctx, db.TenantID(), name, s.manager.DropForTenant)
 	}
 
 	// wasRaft/replicaCount/wasDedicatedWAL back the quota release below.

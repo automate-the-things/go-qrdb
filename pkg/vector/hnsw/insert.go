@@ -16,86 +16,54 @@
 package hnsw
 
 import (
+	"cmp"
 	"container/heap"
+	"slices"
 	"sort"
 )
 
 // insert adds a node to the HNSW graph.
 func (idx *HNSWIndex) insert(node *HNSWNode) {
-	// Get entry point
-	entryPointID := idx.entryPoint.Load()
-	entryPointNode, ok := idx.nodes.Load(entryPointID)
-	if !ok {
-		return
-	}
+	idx.linkNearest(node, idx.nearestPerLayer(node))
+}
 
-	ep, ok := entryPointNode.(*HNSWNode)
-	if !ok {
-		return
+// nearestPerLayer returns the nodes nearest to node on each layer from 0 to
+// node.Layer, nearest first and without node itself. It changes nothing.
+func (idx *HNSWIndex) nearestPerLayer(node *HNSWNode) [][]*candidate {
+	ep, err := idx.Get(idx.entryPoint.Load())
+	if err != nil {
+		return nil
 	}
-	topLayer := int(idx.maxLayer.Load())
-
-	// Find nearest neighbors from top to target layer
 	nearest := []*candidate{
 		{id: ep.ID, distance: idx.distanceFunc(node.Vector, ep.Vector)},
 	}
 
 	// Search from top layer down to node.Layer + 1
-	for layer := topLayer; layer > node.Layer; layer-- {
+	for layer := int(idx.maxLayer.Load()); layer > node.Layer; layer-- {
 		nearest = idx.searchLayer(node.Vector, nearest, 1, layer)
 	}
 
-	// Insert node from node.Layer down to 0
+	perLayer := make([][]*candidate, node.Layer+1)
 	for layer := node.Layer; layer >= 0; layer-- {
-		// Find M nearest neighbors
-		m := idx.config.M
-		if layer == 0 {
-			m = idx.config.MMax
-		}
+		nearest = idx.searchLayer(node.Vector, nearest, idx.config.EfConstruction, layer)
+		// A replaced node, or one a concurrent insert already links to, is
+		// found by the search. It still leads the search on the next layer.
+		perLayer[layer] = slices.DeleteFunc(slices.Clone(nearest), func(c *candidate) bool {
+			return c.id == node.ID
+		})
+	}
+	return perLayer
+}
 
-		candidates := idx.searchLayer(node.Vector, nearest, idx.config.EfConstruction, layer)
-
-		// Select M neighbors - use simple selection for better connectivity
-		neighbors := idx.selectNeighborsSimple(candidates, m)
-
-		// Add bidirectional connections
-		for _, neighbor := range neighbors {
-			// A concurrent insert may already link to this node.
-			if neighbor.id == node.ID {
-				continue
-			}
-			node.AddConnection(layer, neighbor.id)
-
-			// Add reverse connection
-			neighborNode, ok := idx.nodes.Load(neighbor.id)
-			if !ok {
-				continue
-			}
-
-			n, ok := neighborNode.(*HNSWNode)
-			if !ok {
-				continue
-			}
-			n.AddConnection(layer, node.ID)
-
-			// Prune neighbors if necessary
-			// Use 2x the limit to allow for temporary over-connection
-			maxConnections := idx.config.M * 2
-			if layer == 0 {
-				maxConnections = idx.config.MMax * 2
-			}
-
-			if n.ConnectionCount(layer) > maxConnections {
-				// Prune back to the configured maximum
-				pruneLimit := idx.config.M
-				if layer == 0 {
-					pruneLimit = idx.config.MMax
-				}
-				idx.pruneConnections(n, layer, pruneLimit)
+// linkNearest links node on each layer with the nearest of the candidates that
+// nearestPerLayer returned for it.
+func (idx *HNSWIndex) linkNearest(node *HNSWNode, perLayer [][]*candidate) {
+	for layer, candidates := range perLayer {
+		for _, c := range idx.selectNeighborsSimple(candidates, idx.connectionLimit(layer)) {
+			if neighbor, err := idx.Get(c.id); err == nil {
+				idx.link(node, neighbor, layer)
 			}
 		}
-
-		nearest = candidates
 	}
 }
 
@@ -188,6 +156,8 @@ func (idx *HNSWIndex) selectNeighborsHeuristic(query []float32, candidates []*ca
 }
 
 // pruneConnections removes the worst connections to maintain the maximum number.
+// A node it drops stays reachable: one of the kept neighbors links to it, or is
+// linked to it here.
 func (idx *HNSWIndex) pruneConnections(node *HNSWNode, layer, maxConnections int) {
 	connections := node.GetConnections(layer)
 	if len(connections) <= maxConnections {
@@ -221,7 +191,46 @@ func (idx *HNSWIndex) pruneConnections(node *HNSWNode, layer, maxConnections int
 	for i, c := range selected {
 		newConnections[i] = c.id
 	}
+	// takers are the nodes that stay reachable from node, and reached holds
+	// them with everything they link to.
+	takers := make([]*HNSWNode, 0, len(candidates))
+	reached := make(map[uint64]bool, len(candidates))
+	for i, c := range candidates {
+		taker, err := idx.Get(c.id)
+		if err != nil {
+			continue
+		}
+		if i >= len(selected) && !reached[c.id] && len(takers) > 0 {
+			idx.takerFor(taker.Vector, takers, layer).AddConnection(layer, c.id)
+		}
+		takers = append(takers, taker)
+		reached[c.id] = true
+		for _, id := range taker.GetConnections(layer) {
+			reached[id] = true
+		}
+	}
 	node.SetConnections(layer, newConnections)
+}
+
+// takerFor returns the one of nodes, of which there is at least one, that is to
+// link to vector: the nearest with room for a link. Of equally near nodes it is
+// the one with the fewest links, so that of many equal vectors none collects
+// the links to all the others.
+func (idx *HNSWIndex) takerFor(vector []float32, nodes []*HNSWNode, layer int) *HNSWNode {
+	limit := 2 * idx.connectionLimit(layer)
+	return slices.MinFunc(nodes, func(a, b *HNSWNode) int {
+		aLinks, bLinks := a.ConnectionCount(layer), b.ConnectionCount(layer)
+		if aFull, bFull := aLinks >= limit, bLinks >= limit; aFull != bFull {
+			if aFull {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(
+			cmp.Compare(idx.distanceFunc(vector, a.Vector), idx.distanceFunc(vector, b.Vector)),
+			cmp.Compare(aLinks, bLinks),
+		)
+	})
 }
 
 // getNeighbors returns all neighbors of a node at a specific layer.

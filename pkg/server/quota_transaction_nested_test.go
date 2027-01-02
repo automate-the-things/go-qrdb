@@ -1,9 +1,26 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-qrdb.
+//
+// go-qrdb is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package server
 
 import (
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
 
 // nestedTxn wraps ops in a nested transaction whose compare holds when held
@@ -174,6 +191,57 @@ func TestQuotaTransactionService_DeleteCreditInOperationOrder(t *testing.T) {
 			if got := acct.Usage(lockTenantA); got != 7 {
 				t.Fatalf("usage after the binary-bound deletes = %d, want 7", got)
 			}
+			testPointDeleteCredit(t, txn, true)
 		})
+	}
+	t.Run("kv", func(t *testing.T) {
+		host := backend.NewLocalBackend(engine.NewKVEngine(memory.NewStorage()))
+		t.Cleanup(func() { _ = host.Close() })
+		testPointDeleteCredit(t, service.NewTransactionService(host, shard.ShardKV), false)
+	})
+}
+
+// testPointDeleteCredit checks over txn that a branch deleting one key twice,
+// and one putting a key and then deleting it, credit each value they removed
+// once. credits is false for a state machine that answers no read in a
+// transaction: it applies the same branches and credits none of them, an
+// over-count.
+func testPointDeleteCredit(t *testing.T, txn service.TransactionServicer, credits bool) {
+	t.Helper()
+	acct, _ := newTestAccountant(t, nil)
+	q := newQuotaTransactionService(txn, acct, lockTenantA, 1<<20)
+	q.credit = true
+	put := func(key string, n int) service.Op {
+		return service.Op{Type: service.OpPut, Key: []byte(key), Value: make([]byte, n)}
+	}
+	del := func(key string) service.Op { return service.Op{Type: service.OpDelete, Key: []byte(key)} }
+	// "pd/keep" stays charged throughout, so a value credited twice shows as
+	// usage below it.
+	usage := int64(0)
+	for _, step := range []struct {
+		name            string
+		ops             []service.Op
+		charged, credit int64
+	}{
+		{"put", []service.Op{put("pd/keep", 1000), put("pd/twice", 40)}, 1040, 0},
+		{"delete one key twice", []service.Op{del("pd/twice"), del("pd/twice")}, 0, 40},
+		{"put then delete one key", []service.Op{put("pd/brief", 30), del("pd/brief")}, 30, 30},
+		{"put, delete and delete one key", []service.Op{put("pd/brief", 30), del("pd/brief"), del("pd/brief")}, 30, 30},
+		{"delete an absent key", []service.Op{del("pd/twice"), del("pd/brief")}, 0, 0},
+	} {
+		resp, err := q.Execute(t.Context(), nil, step.ops, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if len(resp.Responses) != len(step.ops) {
+			t.Fatalf("%s: %d responses, want %d", step.name, len(resp.Responses), len(step.ops))
+		}
+		usage += step.charged
+		if credits {
+			usage -= step.credit
+		}
+		if got := acct.Usage(lockTenantA); got != usage {
+			t.Fatalf("usage after %s = %d, want %d", step.name, got, usage)
+		}
 	}
 }

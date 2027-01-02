@@ -114,8 +114,11 @@ RUN set -eu; \
     adduser -D -u 10001 -G dev -h /home/dev dev; \
     install -d -m 0755 -o 10001 -g 10001 /src
 COPY --from=modules /gomodcache /gomodcache
+# Unpack the pinned FIPS module (the Makefile's RELEASE_FIPS_MODULE) from GOROOT into the module cache: a
+# run's user cannot write there, and go unpacks it on the first GOFIPS140=<pin> command (#3118).
 # Pre-warm the race-instrumented standard library, then open the build cache to any uid.
 RUN set -eu; \
+    GOFIPS140=v1.26.0 go list std >/dev/null; \
     chmod -R a+rX /gomodcache; \
     go build -race std; \
     chmod -R a+rwX /gocache
