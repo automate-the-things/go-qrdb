@@ -1,6 +1,6 @@
 # Document Collections — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A collection is a named box for JSON documents inside a database. You create the
@@ -102,7 +102,8 @@ Put an `_id` in the document and it is used instead of a generated one. This
 is how you re-import documents under the IDs they already had. The `_id` must
 be a positive integer below 2^53: a JSON number decodes as a float, so a
 larger one loses precision. Any other `_id` — a string, `0`, a negative or a
-non-numeric value — is dropped and an ID is allocated instead.
+non-numeric value — is dropped and an ID is allocated instead. A fraction is
+cut off: `42.7` becomes `42`.
 
 ```bash
 qrdb collection doc insert events --database app \
@@ -136,7 +137,9 @@ back as that object's contents — add another field or rename it).
 ## Doing the same thing over SQL
 
 A collection is also a SQL table whose first column is `_id`, and the rules
-above are the collection's, not the CLI's — they hold identically here.
+above are the collection's, not the CLI's — they hold identically here. The
+other columns are the fields found in the stored documents, so a collection with
+no documents has only `_id`.
 
 ```sql
 -- Claim an id. Refused with a duplicate-key error (1062, or SQLSTATE 23505 on
@@ -147,7 +150,7 @@ INSERT INTO events (_id, kind) VALUES (42, 'deploy');
 INSERT INTO events (kind)      VALUES ('deploy');
 INSERT INTO events (_id, kind) VALUES (0, 'deploy');
 
--- Copy a collection and keep every id -- what a restore is made of.
+-- Copy a collection of at most 10,000 documents and keep every id.
 INSERT INTO archive (_id, kind) SELECT _id, kind FROM events;
 
 -- Replace, or update on collision, instead of being refused.
@@ -160,8 +163,11 @@ INSERT INTO events (_id, kind) VALUES (42, 'redeploy')
 UPDATE events SET _id = 99 WHERE _id = 42;
 ```
 
-Three things to know before you lean on it:
+Four things to know before you lean on it:
 
+- **A table scan reads at most 10,000 documents.** A statement over a larger
+  collection does not see the rest, and reports no error. Page through a larger
+  collection with `qrdb collection doc list`.
 - **A collection table is autocommit-only.** Any of these inside `BEGIN` fails
   rather than silently escaping the transaction.
 - **The primary key holds under concurrent writers.** Two clients claiming `42`

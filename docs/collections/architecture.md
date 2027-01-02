@@ -1,6 +1,6 @@
 # Document Collections — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -158,10 +158,10 @@ inserts claiming the same explicit `_id`: both would observe the ID free, both
 would write, and one document would be gone with no error anywhere. The guard is
 the write itself on every path.
 
-**`WriteMode` is not honoured for an insert that may not overwrite.** The
-guarded write is synchronous because its purpose is to report which caller won,
-and an asynchronous proposal has no answer to report. An insert that *may*
-overwrite makes no claim and still honours it.
+**`WriteMode` is not honoured for an insert.** The guarded write is synchronous
+because its purpose is to report which caller won, and an asynchronous proposal
+has no answer to report. An upsert is a guarded write too and ignores it the
+same way.
 
 **A backend without the guarded write refuses the insert rather than degrading
 to a read-then-write.** A store that does not implement the atomic
@@ -228,8 +228,9 @@ statement-level writes, not a wire field.
   `schema` map, but documents are free-form; the schema is descriptive, not a
   validator. Enforcing a schema here would duplicate what the relational layer
   ([../sql/](../sql/)) already does properly, with DDL and types.
-- **String document IDs.** Rejected: `uint64` keeps IDs cheap to encode and
-  order-preserving in key space. The JSON representation is a string
+- **String document IDs.** Rejected: `uint64` keeps IDs cheap to encode. The
+  key ends in the ID in decimal, so key order is text order, not numeric order.
+  The JSON representation is a string
   (`json:"id,string"`) so that large values survive JavaScript clients.
 - **Bulk document import.** Deliberately absent — see the scope fence below.
 - **Refusing an explicit `_id` on an `increment` collection outright.**
@@ -292,9 +293,9 @@ statement-level writes, not a wire field.
    collection is an unbounded set by construction.
 4. `DropCollection` marks the collection **dropping**, then reclaims everything
    it owns — irreversible. The order is fixed: **documents, then every
-   secondary index the collection owns, then the `increment` counter, then the
-   metadata**. The metadata is what makes the collection resolvable, so it goes
-   last and an interrupted drop is completed by re-issuing it — or by the
+   secondary index the collection owns, then its index ledger entry, then the
+   `increment` counter, then the metadata**. The metadata is what makes the
+   collection resolvable, so it goes last and an interrupted drop is completed by re-issuing it — or by the
    sweeper, without anyone re-issuing it. Documents go first because each
    delete retracts that document's index entries, so the indexes are already
    empty when they are dropped. A step that fails fails the whole drop rather
@@ -431,11 +432,13 @@ It costs its bytes of storage and nothing else.
 
 A teardown — a drop, a swept drop, a failed create's unwind — removes one dead
 incarnation's keyspace. It scans the incarnation's document prefix and deletes
-what it finds in the order the scan returned it, checking its deadline before
+what it finds in no particular order, checking its deadline before
 every delete so a bounded caller stops before its next write and the next
 attempt resumes from what is left. It needs no guard against another incarnation — none shares
 the keyspace — and takes none: no re-read of the metadata between batches and
-no sort of the keys, so its cost is linear in the collection's size.
+no sort of the keys, so its cost is linear in the collection's size. If documents
+changed under it, it scans again, up to four passes, and then fails with
+`CollectionDocumentsChangingError`.
 
 Each document delete is a compare-and-delete of the value scanned. That is
 bookkeeping, not protection: it is how the teardown knows that **its** delete
@@ -632,10 +635,13 @@ These compositions legitimately keep a single collection servicer:
   lifetime observable — and carries the database's drop-fence write guard on
   the context of each mutating call instead of through the engines it holds.
 - **A resolution that already reached a dedicated store** — a `raft`-isolated
-  tenant's per-database shard, a `volume`-isolated tenant's own Host, or a
-  database carrying its own barrier over its own store. Those bundles are built
-  over a store belonging to exactly one `(tenant, database)` pair already, and
-  the accessor returns their collection service unchanged.
+  tenant's per-database shard, or a database carrying its own barrier over its
+  own store. Those bundles are built over a store belonging to exactly one
+  `(tenant, database)` pair already, and the collection service is not rebuilt.
+
+A `volume`-isolated tenant's own Host holds all of that tenant's databases, so
+its collection service is rebuilt over the namespaced engines, as on the shared
+shard.
 
 ## What this feature deliberately does not do
 
