@@ -6068,7 +6068,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetAuditLogger	m
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetCredentialMetadata	method (*T)(ctx context.Context, name string, md map[string]string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetReleasePolicy	method (*T)(ctx context.Context, name string, policy github.com/jeremyhahn/go-qrdb/pkg/credentials.ReleasePolicy) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetRotationPolicy	method (*T)(ctx context.Context, name string, policy github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy) error
-github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetSealedFormatGate	method (*T)(active func() bool)
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetSealedFormatGate	method (*T)(active func() bool, writable ...func() bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SoftDeleteCredential	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.StoreCredential	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.Strategy	method (*T)() string
