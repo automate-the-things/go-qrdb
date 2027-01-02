@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble/v2"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
@@ -343,6 +344,64 @@ func TestPebbleStateMachine_TSRefusedCommand_NextApplies(t *testing.T) {
 
 // tooLongTags returns a tag that every write command can carry and no point
 // key can: each zero byte of its value takes two in the key.
+// TestPebbleStateMachine_TSLayoutRecord_OutOfClientReach: no client key-value
+// command on the shared store can add, read or remove the layout record, and a
+// snapshot carries it.
+func TestPebbleStateMachine_TSLayoutRecord_OutOfClientReach(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	record := []byte(timeseries.KeyLayoutRecord)
+	attack := func(s *PebbleStateMachine, index uint64) {
+		t.Helper()
+		for i, cmd := range [][]byte{
+			mustEncode(protocol.EncodeMVCCPut(record, []byte("x"), 0)),
+			mustEncode(protocol.EncodeMVCCDelete(record)),
+			mustEncode(protocol.EncodeDeleteRange([]byte{0}, []byte{0xff})),
+		} {
+			// A refusal may be an answer or an error; the state is what counts.
+			_ = s.Update(ctx, []sm.Entry{{Index: index + uint64(i), Cmd: cmd}}, make([]sm.Result, 1))
+		}
+		if got := lookupExtKey(t, s, timeseries.KeyLayoutRecord); got != nil {
+			t.Errorf("a client read of the record = %q, want not found", got)
+		}
+	}
+	stored := func(s *PebbleStateMachine) bool {
+		t.Helper()
+		_, closer, err := s.db.Get(record)
+		if errors.Is(err, pebble.ErrNotFound) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if err := closer.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		return true
+	}
+
+	fresh := openStoreWithTS(t)
+	attack(fresh, 1)
+	if stored(fresh) {
+		t.Error("a client put created the layout record")
+	}
+
+	s := openStoreWithTS(t)
+	applyExtEntries(t, s, []sm.Entry{{
+		Index: 1, Cmd: protocol.AppendTSMetricCap(mustEncode(protocol.EncodeTSWrite("m", at.UnixNano(), 1, nil)), 0, true),
+	}})
+	attack(s, 2)
+	if !stored(s) {
+		t.Error("a client command removed the layout record")
+	}
+
+	restored := openStoreWithTS(t)
+	snapshotInto(t, s, restored)
+	if !stored(restored) {
+		t.Error("the snapshot does not carry the layout record")
+	}
+}
+
 func tooLongTags() map[string]string {
 	return map[string]string{"k": strings.Repeat("\x00", protocol.MaxClientKeyLength/2)}
 }

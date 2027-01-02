@@ -41,7 +41,7 @@ func storedValues(t *testing.T, s *Storage, metric string) []float64 {
 	var out []float64
 	for ok := iter.SeekToFirst(); ok && iter.Valid(); ok = iter.Next() {
 		key := string(iter.Key())
-		if len(key) < len(KeyPrefixPoints) || key[:len(KeyPrefixPoints)] != KeyPrefixPoints || key == string(layoutRecordKey) {
+		if len(key) < len(KeyPrefixPoints) || key[:len(KeyPrefixPoints)] != KeyPrefixPoints {
 			continue
 		}
 		dp, err := decodeDataPoint(iter.Value())

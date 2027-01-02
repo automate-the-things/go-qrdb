@@ -56,3 +56,13 @@ const (
 	// storage: KeyPrefixRetention + metric.
 	KeyPrefixRetention = "retention:"
 )
+
+// KeyLayoutRecord is the key whose presence says that the store has left the
+// previous release's keys. It is stored with the first command that uses the
+// compound keys. It lies in the 0x00 namespace the state machines reserve for
+// their own records, so no client can write, read or delete it, and it is
+// replicated: a snapshot carries it and the replica hash covers it.
+const KeyLayoutRecord = "\x00qrdb.timeseries/layout"
+
+// IsLayoutRecord reports whether k is KeyLayoutRecord.
+func IsLayoutRecord(k []byte) bool { return string(k) == KeyLayoutRecord }

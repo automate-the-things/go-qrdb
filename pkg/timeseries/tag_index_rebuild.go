@@ -74,9 +74,6 @@ func scanPointTags(stg storage.Storage) (entries map[string]struct{}, err error)
 	entries = make(map[string]struct{})
 	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
 		key := it.Key()
-		if bytes.Equal(key, layoutRecordKey) {
-			continue // the one key under the prefix that is no point
-		}
 		// A seal during the copy leaves Value nil with the seal on Error:
 		// that is a retryable read failure, not a corrupt point.
 		raw := it.Value()
