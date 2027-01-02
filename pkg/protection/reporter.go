@@ -62,6 +62,12 @@ type Reporter struct {
 	// NodeBarrier is the node barrier.
 	NodeBarrier barrierSource
 
+	// Credentials is the node's credential service, from which every tenant's
+	// is derived. Unset, a report does not state the credential store. A tenant
+	// without a barrier of its own has no credential store, so its report
+	// states none either; the system tenant's is the node's.
+	Credentials credentialSource
+
 	// VolumePools is the catalog of volume pools.
 	VolumePools poolSource
 
@@ -94,6 +100,7 @@ func (r *Reporter) TenantStore(ctx context.Context, tenantID string) (*Report, e
 	if err != nil {
 		return nil, err
 	}
+	report.Credentials = r.credentialStore(tenantID, info.IsolationType)
 	return report, nil
 }
 
