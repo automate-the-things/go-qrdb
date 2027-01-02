@@ -16,6 +16,7 @@ package seal
 import (
 	"context"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 
@@ -51,6 +52,39 @@ func (b *StorageBarrier) KeyFingerprint(ctx context.Context) (string, error) {
 		return "", &KeyFingerprintError{Err: err}
 	}
 	return hex.EncodeToString(fingerprint), nil
+}
+
+// recordMACLabel is the HKDF info RecordMAC's key is derived under. It is
+// fixed: nothing else is derived under it, and changing it invalidates every
+// stored record.
+const recordMACLabel = "qrdb/seal/record-mac/v1"
+
+// RecordMAC returns HMAC-SHA-256 over data under a key derived from this
+// barrier's root key for this purpose alone. It authenticates a record kept
+// outside the encrypted region, such as a tenant's bootstrap record: only a
+// holder of this barrier's root key makes or verifies the value, and two
+// barriers never make the same one. Compare it with hmac.Equal. A barrier in
+// no-encryption mode draws a new root key at every start, so its MAC does not
+// verify after a restart. A sealed barrier returns ErrSealed.
+func (b *StorageBarrier) RecordMAC(ctx context.Context, data []byte) ([]byte, error) {
+	root, err := b.GetMasterKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(root)
+	return recordMAC(root, data)
+}
+
+// recordMAC is RecordMAC under root, which the caller wipes.
+func recordMAC(root, data []byte) ([]byte, error) {
+	key, err := hkdf.Key(sha256.New, root, nil, recordMACLabel, sha256.Size)
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(key)
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write(data)
+	return mac.Sum(nil), nil
 }
 
 // KeyFingerprintError is returned when a barrier's key fingerprint could not

@@ -36,6 +36,8 @@ type faultBackend struct {
 	seal.StorageBackend
 	failGet func(key string) bool
 	failPut func(key string) bool
+	// failDelete, when set, fails a Delete of the keys it matches.
+	failDelete func(key string) bool
 	// nilGet, when set, answers a Get of key with (nil, nil): the shape
 	// seal.StorageAdapter over Pebble returns for a missing key.
 	nilGet func(key string) bool
@@ -74,6 +76,13 @@ func (f *faultBackend) Put(ctx context.Context, key string, data []byte) error {
 	}
 	f.puts = append(f.puts, key)
 	return nil
+}
+
+func (f *faultBackend) Delete(ctx context.Context, key string) error {
+	if f.failDelete != nil && f.failDelete(key) {
+		return errBackendFault
+	}
+	return f.StorageBackend.Delete(ctx, key)
 }
 
 // TestPersistedStrategy_AbsentAndGarbage covers persistedStrategy's two defensive
@@ -272,6 +281,41 @@ func assertRecoveryUntouched(t *testing.T, mem *seal.MemoryBackend) {
 	}
 	if got := persistedStrategy(ctx, mem, "root-key"); got != seal.StrategyNone {
 		t.Fatalf("canonical strategy = %q, want none", got)
+	}
+}
+
+// TestRecoverInterruptedMigration_ForgetsTheReplacedKeysBootstrapRecord: the
+// roll-forward removes the bootstrap record of the key it replaces before it
+// adopts the staged key, which the record would refuse at the next unseal. A
+// record that cannot be removed stops it before the key is replaced.
+func TestRecoverInterruptedMigration_ForgetsTheReplacedKeysBootstrapRecord(t *testing.T) {
+	ctx := context.Background()
+	mem := stagedRecoveryFixture(t)
+	records := []string{"root-key.bootstrap-record", "root-key.bootstrap-record.pending"}
+	for _, key := range records {
+		if err := mem.Put(ctx, key, []byte("{}")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+
+	failing := &faultBackend{StorageBackend: mem, failDelete: func(key string) bool { return key == records[0] }}
+	if err := RecoverInterruptedMigration(ctx, failing, "root-key", nil); !errors.Is(err, errBackendFault) {
+		t.Fatalf("Recover err = %v, want %v", err, errBackendFault)
+	}
+	if got := persistedStrategy(ctx, mem, "root-key"); got != seal.StrategyNone {
+		t.Fatalf("canonical strategy after the fault = %q, want none", got)
+	}
+
+	if err := RecoverInterruptedMigration(ctx, mem, "root-key", nil); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	if got := persistedStrategy(ctx, mem, "root-key"); got != seal.StrategyPassphrase {
+		t.Fatalf("canonical strategy = %q, want passphrase", got)
+	}
+	for _, key := range records {
+		if exists, err := mem.Exists(ctx, key); err != nil || exists {
+			t.Errorf("%s exists = %v (err %v), want it removed", key, exists, err)
+		}
 	}
 }
 

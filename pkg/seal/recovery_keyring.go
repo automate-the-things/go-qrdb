@@ -364,6 +364,9 @@ func (b *StorageBarrier) replaceRecoveryKeyring(ctx context.Context, blob []byte
 		{Key: b.metadataPath(), Value: meta},
 		{Key: b.wrappedKeyPath(DomainUnseal), Delete: true},
 		{Key: b.recoveryDeletionPendingPath(), Delete: true},
+		// The replaced key's record; the next unseal writes the new key's.
+		{Key: b.bootstrapRecordPath(), Delete: true},
+		{Key: b.bootstrapRecordPendingPath(), Delete: true},
 	})
 	if err == nil && !swapped {
 		return sealed, ErrRecoveryKeyringReplaceConflict

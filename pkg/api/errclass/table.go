@@ -1341,6 +1341,10 @@ var tenantRules = []rule{
 	// has acknowledged its cleanup, so the create is retried after the
 	// delay the error names.
 	as(&tenant.TenantUndoPendingError{}, Unavailable),
+	// The tenant was sealed again on this node, whose sealed key is not the
+	// one its bootstrap record names: unavailable here until an operator
+	// restores the node's own record and key.
+	as(&tenant.BootstrapRecordMismatchError{}, Unavailable),
 	// A delete whose tenant_deleted another pass is still delivering:
 	// retryable, the re-issued delete finishes the delivery.
 	as(&tenant.TenantDeletedAuditPendingError{}, Unavailable),

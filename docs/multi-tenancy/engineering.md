@@ -1731,9 +1731,13 @@ Store key:
   - The challenge is single-use, expires after five minutes, and verifies
     only on the TLS 1.3 connection that asked for it. The embedded transport
     has no connection and asks no proof.
-- **The tenant bootstrap record is MAC-bound to the replica key.** It is
-  verified on every unseal against the home store's copy, and a mismatch
-  re-seals the tenant on that node.
+- **The tenant bootstrap record is MAC-bound to the replica key.** The record
+  lies beside the node's sealed key and names it by digest. It is written at
+  init and at every re-wrap, and verified on every unseal before the barrier
+  serves; a mismatch re-seals the tenant on that node. A sealed key with no
+  record, such as one an earlier build wrote, gets its record at the next
+  unseal, and the node logs a warning. Required: the record is also verified
+  against the home store's copy (row `tenant-records-home`).
 
 ### Data model
 
@@ -1778,6 +1782,7 @@ These conditions have a typed error today:
 | A CSR that does not parse | `*cert.InvalidCSRError` | 400 | `INVALID_ARGUMENT` | no |
 | Init proof of possession absent, stale, from another connection or by the wrong key | `*tenant.FirstAdminProofError{TenantID, Reason, Err}` | 401 | `UNAUTHENTICATED` | with a fresh nonce |
 | An isolated tenant's barrier is initialized before `per-node-barrier-keys` is activated | `*feature.NotActiveError{Feature: featuregate.PerNodeBarrierKeys}` | 503 | `UNAVAILABLE` | yes, after activation |
+| A tenant's bootstrap record does not match the key this node opened; the tenant is re-sealed on the node | `*tenant.BootstrapRecordMismatchError{TenantID, Err}` | 503 | `UNAVAILABLE` | after operator action |
 | A shard's dedicated WAL cannot be opened | `*database.TenantWALUnavailableError{TenantID, ShardID, Err}`; the shard does not start | 503 | `UNAVAILABLE` | after operator action |
 
 These conditions are required and have no error type yet:
@@ -1791,7 +1796,7 @@ These conditions are required and have no error type yet:
 | Operator access to identity records in a strict tenant | 403 | `PERMISSION_DENIED` | no |
 | Create without a first admin | 400 | `INVALID_ARGUMENT` | no |
 | Credential does not match this node's verifier | 403 | `PERMISSION_DENIED` | no |
-| Bootstrap record does not match the home store after unseal; the tenant is re-sealed on the node | 503 | `UNAVAILABLE` | after operator action |
+| Bootstrap record does not match the home store's copy after unseal; the tenant is re-sealed on the node | 503 | `UNAVAILABLE` | after operator action |
 | Database replica outside the serving set | 409 | `FAILED_PRECONDITION` | no |
 | A strict tenant's database requested without a dedicated WAL | 409 | `FAILED_PRECONDITION` | no |
 

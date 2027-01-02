@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/sealhook"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -91,6 +92,10 @@ type BarrierRegistry struct {
 	// barrier the registry holds carries every observer (OnTenantUnsealed).
 	unsealedMu        sync.Mutex
 	unsealedObservers []func(ctx context.Context, tenantID string)
+
+	// recordKeeper keeps every tenant barrier's bootstrap record (see
+	// bootstrap_record.go). Guarded by unsealedMu, as the observers are.
+	recordKeeper sealhook.BootstrapRecordKeeper
 
 	// homeServices is the source of the node's standalone tenant homes, set
 	// and read through internal/homecoord. This package never looks inside.
@@ -971,6 +976,7 @@ func (r *BarrierRegistry) ReplaceTenantBarrier(tenantID string, tb *TenantBarrie
 	if prev, isTB := old.(*TenantBarrier); isTB {
 		tb.incarnation = prev.incarnation
 	}
+	tb.keepBootstrapRecord(r.recordKeeper)
 	r.tenants.Store(tenantID, tb)
 	// The replacement is the same tenant over the same data: a volume
 	// tenant's data root follows it to the new barrier, so its stores (its
@@ -1168,6 +1174,7 @@ func (r *BarrierRegistry) registerTenant(
 
 	r.unsealedMu.Lock()
 	defer r.unsealedMu.Unlock()
+	tb.keepBootstrapRecord(r.recordKeeper)
 	if _, loaded := r.tenants.LoadOrStore(tenantID, tb); loaded {
 		_ = tb.Close()
 		return nil, ErrTenantAlreadyExists

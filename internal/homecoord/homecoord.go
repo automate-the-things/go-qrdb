@@ -58,6 +58,22 @@ func SameIncarnation(t, other *seal.TenantBarrier) bool {
 	return sealhook.SameIncarnation(t, other)
 }
 
+// KeepBootstrapRecords makes keeper the keeper of the bootstrap record of
+// every tenant barrier registry holds now or later: each init and re-wrap
+// writes the record, and each unseal checks it before the barrier serves. A
+// tenant already open is checked at once and sealed when its record is
+// refused.
+func KeepBootstrapRecords(registry *seal.BarrierRegistry, keeper sealhook.BootstrapRecordKeeper) {
+	sealhook.KeepBootstrapRecords(registry, keeper)
+}
+
+// ForgetBootstrapRecord deletes the bootstrap record stored beside the sealed
+// root key at rootKeyPath, for a caller that replaces that key without opening
+// a barrier. The next unseal writes the new key's record.
+func ForgetBootstrapRecord(ctx context.Context, backend seal.StorageBackend, rootKeyPath string) error {
+	return sealhook.ForgetBootstrapRecord(ctx, backend, rootKeyPath)
+}
+
 // SetHomeServices makes source the standalone homes of registry's tenants on
 // this node. It lives as long as the registry does: a source whose homes were
 // closed keeps refusing, so a tenant's data never goes to another store.

@@ -258,6 +258,8 @@ func TestRecoveryKeyring_ReplaceNeverLeavesTheBarrierWithoutItsRecords(t *testin
 		dst.metadataPath():                false,
 		dst.wrappedKeyPath(DomainUnseal):  true,
 		dst.recoveryDeletionPendingPath(): true,
+		dst.bootstrapRecordPath():         true,
+		dst.bootstrapRecordPendingPath():  true,
 	}; len(calls[0].writes) != len(want) || !maps.Equal(deletes, want) {
 		t.Fatalf("batch writes (true is a delete) = %v, want %v", deletes, want)
 	}

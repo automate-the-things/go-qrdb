@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/homecoord"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
@@ -1599,6 +1600,12 @@ func RecoverInterruptedMigration(ctx context.Context, backend seal.StorageBacken
 		// the wrapped key first, then the envelope (AdoptMigratedRootKey's
 		// order), so a canonical Shamir envelope never lacks its wrapped key.
 		if adopt {
+			// The bootstrap record names the key this replaces. It goes
+			// first, so no crash leaves it beside the staged key, which the
+			// next unseal would then refuse; that unseal writes a new one.
+			if ferr := homecoord.ForgetBootstrapRecord(ctx, backend, canonicalRootKeyPath); ferr != nil {
+				return ferr
+			}
 			if stagingWrapped != nil {
 				if perr := backend.Put(ctx, seal.WrappedRootKeyPath(canonicalRootKeyPath), stagingWrapped); perr != nil {
 					return perr

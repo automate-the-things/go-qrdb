@@ -203,6 +203,10 @@ type StorageBarrier struct {
 	// state: 0 = sealed, 1 = unsealed
 	state atomic.Int32
 
+	// records keeps a tenant barrier's bootstrap record (see
+	// bootstrap_record.go); nil for a barrier that has none.
+	records atomic.Pointer[bootstrapRecords]
+
 	// quiesce admits the encrypted stores' flushes, durable writes and
 	// compactions while unsealed; Seal closes and drains it before the
 	// EpochBarrier zeroes the key, and an unseal reopens it.
@@ -622,6 +626,18 @@ func (b *StorageBarrier) initializeWithStrategy(ctx context.Context, strategy Se
 		return err
 	}
 
+	// A failure here is handled as a failed metadata write is: the barrier
+	// stays initialized and sealed, and the next unseal writes the record.
+	if err := b.recordInitialKey(ctx, sealed); err != nil {
+		b.discardEpochKey()
+		emitAudit(b.config.AuditLogger, "initialize", "barrier", b.config.RootKeyPath,
+			"deny", map[string]string{"error": err.Error(), "strategy": string(strategy.ID())})
+		if strategy.ID() == StrategyShamir {
+			return b.undoShamirKey(ctx, blob, true, err)
+		}
+		return err
+	}
+
 	// Transition to unsealed. The observers run without the lock.
 	release()
 	b.markUnsealed()
@@ -743,6 +759,9 @@ func (b *StorageBarrier) unseal(ctx context.Context, chosen SealingStrategy, cre
 		emitAudit(b.config.AuditLogger, "unseal", "barrier", b.config.RootKeyPath,
 			"deny", map[string]string{"error": err.Error(), "strategy": string(sealed.Strategy)})
 		return err
+	}
+	if err := b.checkBootstrapRecord(ctx, &sealed); err != nil {
+		return b.refuseOpenedKey(sealed.Strategy, err)
 	}
 	release()
 
