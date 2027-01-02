@@ -46,7 +46,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
 )
@@ -80,10 +79,9 @@ func discardLogger() *slog.Logger {
 //   - N goroutines, one per cluster host, each running RegisterBuiltInRoles
 //     exactly as cmd/qrdbd's runFirstBoot does on every node at boot.
 //   - One more goroutine running role.RoleServicer.ReconcileBuiltInRoles
-//     directly, over a store built exactly as pkg/server/lifecycle's
-//     roleSeederAdapter now builds it (WithIdentityIndex/WithAtomicIdentity)
-//     — modeling CreateTenant's RoleSeeder racing first-boot's own loop,
-//     the second root cause this bug's investigation found.
+//     directly, over a store of its own — modeling another seeder racing
+//     first-boot's own loop, the second root cause this bug's investigation
+//     found.
 //
 // Every one of them must succeed, and every host must read back the
 // identical canonical definition for every built-in role afterward.
@@ -107,9 +105,8 @@ func TestRegisterBuiltInRoles_ConcurrentSeedersConverge(t *testing.T) {
 
 	// One role.RoleServicer per host, wired exactly like cmd/qrdbd's
 	// boot-time role store (bootRoleSvc in bootstrapUserRoleStores): a
-	// guarded, transaction-backed KVStore with an identity index built over
-	// that SAME store, and WithAtomicIdentity so CreateRole commits the
-	// claim and every write as one guarded batch.
+	// guarded, transaction-backed KVStore, and WithAtomicIdentity so CreateRole commits the
+	// record and its indexes as one guarded batch.
 	newAtomicRoleStore := func(hostIdx int) role.RoleServicer {
 		t.Helper()
 		host := raftbackend.New(c.Hosts[hostIdx])
@@ -121,11 +118,7 @@ func TestRegisterBuiltInRoles_ConcurrentSeedersConverge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewGuardedKVStoreAdapter(host %d): %v", hostIdx, err)
 		}
-		idx, err := tenant.NewIdentityIndex(guarded)
-		if err != nil {
-			t.Fatalf("NewIdentityIndex(host %d): %v", hostIdx, err)
-		}
-		svc, err := role.NewStore(guarded, role.WithIdentityIndex(idx), role.WithAtomicIdentity())
+		svc, err := role.NewStore(guarded, role.WithAtomicIdentity())
 		if err != nil {
 			t.Fatalf("role.NewStore(host %d): %v", hostIdx, err)
 		}
@@ -136,10 +129,8 @@ func TestRegisterBuiltInRoles_ConcurrentSeedersConverge(t *testing.T) {
 	for i := range hostCount {
 		roleSvcs[i] = newAtomicRoleStore(i)
 	}
-	// The tenant-seeder racer: a SEPARATE store construction over the same
-	// shard (host 0), mirroring roleSeederAdapter.ReconcileBuiltInRoles
-	// exactly — a fresh KVStore/identity-index pair, not a shared instance,
-	// since that is what CreateTenant builds fresh on every call.
+	// The reconciling racer: a SEPARATE store construction over the same
+	// shard (host 0), not a shared instance.
 	seederSvc := newAtomicRoleStore(0)
 
 	var wg sync.WaitGroup

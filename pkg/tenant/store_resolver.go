@@ -16,6 +16,7 @@ package tenant
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -110,7 +111,10 @@ type barrierLookup interface {
 }
 
 // Compile-time interface check.
-var _ StoreResolver = (*defaultStoreResolver)(nil)
+var (
+	_ StoreResolver    = (*defaultStoreResolver)(nil)
+	_ TombstoneChecker = (*defaultStoreResolver)(nil)
+)
 
 // defaultStoreResolver is the production StoreResolver. It holds the shared
 // system KVStore, the barrier registry, a tenant-metadata lookup for
@@ -256,10 +260,28 @@ func (r *defaultStoreResolver) refuseIfDeleted(ctx context.Context, tenantID str
 	return &TenantDeletedError{TenantID: tenantID, DeletedAt: at}
 }
 
-// liveness hands the identity index the tombstone source this
-// resolver refuses deleted tenants with; nil for a foreign TenantServicer.
-func (r *defaultStoreResolver) liveness() tombstoneLookup {
-	return r.tombstones
+// TenantTombstoned implements TombstoneChecker with the record Resolve refuses
+// deleted tenants by. The system tenant has none, and neither does a tenant of
+// a foreign TenantServicer.
+func (r *defaultStoreResolver) TenantTombstoned(ctx context.Context, tenantID string) (bool, error) {
+	if r.tombstones == nil || tenantid.IsSystem(tenantID) {
+		return false, nil
+	}
+	_, tombstoned, err := r.tombstones.deletedAt(ctx, tenantID)
+	return tombstoned, err
+}
+
+// usableLiveness returns v's tombstone reader, or nil when v has none or is
+// itself a typed nil, whose deletedAt would panic.
+func usableLiveness(v any) tombstoneLookup {
+	l, ok := v.(tombstoneLookup)
+	if !ok {
+		return nil
+	}
+	if rv := reflect.ValueOf(l); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return nil
+	}
+	return l
 }
 
 // IdentityNamespace returns the keyspace prefix a tenant's IDENTITY records

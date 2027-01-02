@@ -67,10 +67,10 @@ mode (`barrier`, `volume` or `raft`) resolves to its own home store, and a
 lookup that cannot reach that store fails closed rather than falling back to
 the shared one.
 
-Enrolment routes on the tenant that owns the USER, not on the enrolling
-context, so a record lands where the login that follows will look for it. A
-caller that may not reach the owning tenant is refused rather than redirected
-into its own — see [engineering.md](engineering.md#which-id-a-call-routes-on).
+Enrolment routes on the enrolling caller's tenant, like every other call: a
+factor written for another tenant's user id stays in the caller's own store and
+gives nothing in the other tenant — see
+[engineering.md](engineering.md#which-id-a-call-routes-on).
 
 **The ceremony-time custodian surface (`Client.AuthFactors()`) is routed the
 same way.** Its records are per-tenant too — a custodian is

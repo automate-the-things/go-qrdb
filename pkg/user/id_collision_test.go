@@ -20,14 +20,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // TestCreateUser_Sequential_TakenIDRefused reproduces go-qrdb#2608: two
 // creates handed the same generated id, with different usernames, in a
-// store that takes no identity claim — the shape of an isolated tenant,
-// whose records live in its home store and are never entered in the system
-// identity index. The second create must be refused with UserIDExistsError
+// store without atomic identity — the shape of every tenant but the system
+// tenant. The second create must be refused with UserIDExistsError
 // and leave the first user's record, and its indexes, exactly as they were;
 // before the fix it overwrote the primary record and reported success, so
 // GetUser on the second user's id returned the second record and the first
@@ -177,26 +176,20 @@ func TestCreateUser_Sequential_TakenIDKeepsAdoptedEmail(t *testing.T) {
 }
 
 // TestCreateUser_Atomic_OccupiedPrimaryRefused: an atomic create handed an id
-// whose primary record exists with NO identity claim naming it (the record of
-// a tenant whose users live in its home store, or any record written before a
-// claim), with fresh handles. Only the primary-key guard of the batch can
-// refuse it: the claim and handle guards all pass. It must be refused with
-// UserIDExistsError, leave the primary bytes as they were, and write no claim
-// and no index (go-qrdb#2628).
+// whose primary record exists, with fresh handles. Only the primary-key guard
+// of the batch can refuse it: the handle guards all pass. It must be refused
+// with UserIDExistsError, leave the primary bytes as they were, and write no
+// index (go-qrdb#2628).
 func TestCreateUser_Atomic_OccupiedPrimaryRefused(t *testing.T) {
 	kv := newMemKVStore()
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("tenant.NewIdentityIndex: %v", err)
-	}
-	svc, err := NewStore(kv, &fixedIDGen{id: 42}, WithIdentityIndex(idx), WithAtomicIdentity(),
+	svc, err := NewStore(kv, &fixedIDGen{id: 42}, WithAtomicIdentity(),
 		WithReconcilePolling(time.Millisecond, 50*time.Millisecond))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 	ctx := context.Background()
-	const tenantID = "acme"
-	seeded := []byte(`{"id":42,"username":"tenant-so","tenant_id":"acme"}`)
+	const tenantID = tenantid.System
+	seeded := []byte(`{"id":42,"username":"tenant-so","tenant_id":"system"}`)
 	if err := kv.Put(ctx, primaryKey(42), seeded); err != nil {
 		t.Fatalf("seed primary: %v", err)
 	}
@@ -212,9 +205,6 @@ func TestCreateUser_Atomic_OccupiedPrimaryRefused(t *testing.T) {
 	}
 	if got, _ := kv.Get(ctx, primaryKey(42)); !bytes.Equal(got, seeded) {
 		t.Errorf("primary record changed: %s", got)
-	}
-	if _, held, lerr := idx.Lookup(ctx, tenant.IdentityUser, identityID(42)); lerr != nil || held {
-		t.Errorf("identity claim for 42: held=%v err=%v, want none", held, lerr)
 	}
 	for _, key := range []string{
 		usernameIndexKey(tenantID, "provisioner"),

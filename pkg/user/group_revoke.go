@@ -19,6 +19,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -95,19 +96,15 @@ func (g *GroupMembership) Members(ctx context.Context, tenantID, groupID string)
 	return g.s.GroupMembers(ctx, tenantID, groupID)
 }
 
-// SetGroupMembership routes to the store that holds the user's tenant, found
-// the way GetUser finds it.
+// SetGroupMembership routes to the store of the caller's own tenant, as GetUser
+// does.
 func (r *routingUserService) SetGroupMembership(ctx context.Context, userID uint64, groupID string, member bool) (bool, error) {
 	return r.changeGroupMembership(ctx, userID, groupID, memberOp(member))
 }
 
-// changeGroupMembership routes to the store that holds the user's tenant.
+// changeGroupMembership routes to the store of the caller's own tenant.
 func (r *routingUserService) changeGroupMembership(ctx context.Context, userID uint64, groupID string, op membershipOp) (bool, error) {
-	target, err := r.targetTenant(ctx, userID, "group membership")
-	if err != nil {
-		return false, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return false, err
 	}

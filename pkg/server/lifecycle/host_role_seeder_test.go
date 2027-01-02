@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/internal/identityidx"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -48,31 +47,15 @@ func (f failingTenants) GetTenantRecord(context.Context, string) ([]byte, *tenan
 	return nil, nil, f.err
 }
 
-// newLiveIdentityIndex builds an identity index over store that reads the
-// tenants' tombstones from it, as the daemon's index reads them from its
-// tenant service: an index without a reader refuses a deletable tenant's
-// claim (Codex round 3 on #2075, finding 3).
-func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
-	live, err := tenant.NewKVTenantService(store, nil)
-	if err != nil {
-		return nil, err
-	}
-	return tenant.NewIdentityIndex(store, live)
-}
-
 // tenantRoleStore opens tenantID's role store over shared exactly as the
-// seeder and the first-boot adapter do, for reading back what they wrote.
+// seeder does, for reading back what they wrote.
 func tenantRoleStore(t *testing.T, shared kvstore.KVStore, tenantID string) role.RoleServicer {
 	t.Helper()
 	ns, err := kvstore.NewNamespacedKVStore(shared, tenant.IdentityNamespace(tenantID))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
-	idx, err := newLiveIdentityIndex(ns)
-	if err != nil {
-		t.Fatalf("NewIdentityIndex: %v", err)
-	}
-	store, err := role.NewStore(ns, role.WithIdentityIndex(idx), role.WithAtomicIdentity())
+	store, err := role.NewStore(ns)
 	if err != nil {
 		t.Fatalf("role.NewStore: %v", err)
 	}
@@ -157,12 +140,11 @@ func TestBuiltInRoleSeeder_SeedsFreshTenantWithoutIdentity(t *testing.T) {
 	}
 }
 
-// TestBuiltInRoleSeeder_HostFirstClaimsLandInTheSystemNamespace seeds a
-// tenant through the host seeder before any other seeder runs (Codex round 3
-// finding 4 on #2075): its claims and per-tenant entries must land in the
-// system namespace, where the CreateTenant seeder finds them held by the same
-// tenant and DeleteTenant's RemoveTenantClaims frees them.
-func TestBuiltInRoleSeeder_HostFirstClaimsLandInTheSystemNamespace(t *testing.T) {
+// TestBuiltInRoleSeeder_HostFirstThenCreateTenantSeederConverges seeds a
+// tenant through the host seeder before any other seeder runs: the roles land
+// in the tenant's own namespace with no id claimed, and the CreateTenant
+// seeder that runs afterwards finds them there and converges.
+func TestBuiltInRoleSeeder_HostFirstThenCreateTenantSeederConverges(t *testing.T) {
 	ctx := context.Background()
 	shared := newGuardedMemKVStore()
 	storeRecord(t, shared, "acme")
@@ -171,31 +153,12 @@ func TestBuiltInRoleSeeder_HostFirstClaimsLandInTheSystemNamespace(t *testing.T)
 	if _, err := seeder.ReconcileBuiltInRoles(ctx, "acme"); err != nil {
 		t.Fatalf("host ReconcileBuiltInRoles: %v", err)
 	}
-	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
+	assertBuiltInRolesInTenantOnly(t, shared, "acme")
 
-	// The CreateTenant seeder running after the host's sees every built-in
-	// claimed by acme already and converges without a conflict.
 	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "acme"); err != nil {
 		t.Fatalf("adapter ReconcileBuiltInRoles after the host seeder: %v", err)
 	}
-	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
-
-	system, err := kvstore.NewNamespacedKVStore(shared, "system/")
-	if err != nil {
-		t.Fatalf("NewNamespacedKVStore: %v", err)
-	}
-	index, err := newLiveIdentityIndex(system)
-	if err != nil {
-		t.Fatalf("NewIdentityIndex: %v", err)
-	}
-	releaser, ok := index.(tenant.IdentityReleaser)
-	if !ok {
-		t.Fatal("the identity index is not an IdentityReleaser")
-	}
-	if err := releaser.RemoveTenantClaims(ctx, "acme"); err != nil {
-		t.Fatalf("RemoveTenantClaims: %v", err)
-	}
-	assertNoIdentityKeysFor(t, shared, "acme")
+	assertBuiltInRolesInTenantOnly(t, shared, "acme")
 }
 
 // isolatedTenants reports every tenant it holds as barrier-isolated.
@@ -254,9 +217,7 @@ func TestBuiltInRoleSeeder_IsolatedTenantSeedsItsHomeStore(t *testing.T) {
 			t.Errorf("built-in role %q is not in the home store", r.Name)
 		}
 	}
-	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace); len(keys) != 0 {
-		t.Errorf("isolated tenant's keys in the system namespace: %v", keys)
-	}
+	assertNoIdentityIndexKeys(t, shared)
 	if keys := identityKeys(t, shared, "iso"); len(keys) != 0 {
 		t.Errorf("isolated tenant's keys in the shared store: %v", keys)
 	}
@@ -268,8 +229,8 @@ func TestBuiltInRoleSeeder_IsolatedTenantSeedsItsHomeStore(t *testing.T) {
 	if _, err := bare.ReconcileBuiltInRoles(ctx, "iso"); !errors.As(err, &refused) {
 		t.Fatalf("no resolver: err = %v, want *HostRoleSeederError", err)
 	}
-	if keys := seededIdentityKeys(t, shared, "system/"+identityidx.Keyspace); len(keys) != 0 {
-		t.Errorf("no resolver: keys in the system namespace: %v", keys)
+	if keys := identityKeys(t, shared, "iso"); len(keys) != 0 {
+		t.Errorf("no resolver: keys in the shared store: %v", keys)
 	}
 }
 

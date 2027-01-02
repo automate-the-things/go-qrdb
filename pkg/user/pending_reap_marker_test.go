@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // The audit action the docs promise, as a literal.
@@ -131,17 +130,12 @@ func TestPendingReaper_ResumesDeleteInterruptedAfterTenantIndex(t *testing.T) {
 	}
 }
 
-// A reap that stops right after the primary record is deleted leaves only
-// the identity claim and the marker; the next sweep releases the claim,
-// audits the reap and drops the marker.
+// A reap that stops right after the primary record is deleted leaves only the
+// marker; the next sweep audits the reap and drops the marker.
 func TestPendingReaper_ResumesDeleteInterruptedAfterPrimary(t *testing.T) {
 	kv := &crashOnPrimaryKV{memKVStore: newMemKVStore()}
-	idx, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("NewIdentityIndex: %v", err)
-	}
 	al := &fakeAuditLogger{}
-	svc, err := NewStore(kv, newTestIDGen(t), WithIdentityIndex(idx), WithAuditLogger(al))
+	svc, err := NewStore(kv, newTestIDGen(t), WithAuditLogger(al))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -160,8 +154,8 @@ func TestPendingReaper_ResumesDeleteInterruptedAfterPrimary(t *testing.T) {
 	if _, err := svc.GetUser(ctx, u.ID); err == nil {
 		t.Fatal("primary record survived the crash point")
 	}
-	if _, held, err := idx.Lookup(ctx, tenant.IdentityUser, identityID(u.ID)); err != nil || !held {
-		t.Fatalf("identity claim after the crash = held %v, %v; want still held", held, err)
+	if ids, err := svc.(PendingExpirer).ListExpiryClaims(ctx, "acme"); err != nil || len(ids) != 1 || ids[0] != u.ID {
+		t.Fatalf("ListExpiryClaims after the crash = %v, %v; want [%d]", ids, err, u.ID)
 	}
 	if got := countAudits(al, "pending_reaped"); got != 0 {
 		t.Fatalf("pending_reaped audited before the reap finished: %d", got)
@@ -170,9 +164,6 @@ func TestPendingReaper_ResumesDeleteInterruptedAfterPrimary(t *testing.T) {
 	n, err := r.Sweep(ctx, "acme")
 	if err != nil || n != 1 {
 		t.Fatalf("resuming sweep = %d, %v; want 1, nil", n, err)
-	}
-	if _, held, err := idx.Lookup(ctx, tenant.IdentityUser, identityID(u.ID)); err != nil || held {
-		t.Fatalf("identity claim after the finish = held %v, %v; want released", held, err)
 	}
 	if got := countAudits(al, "pending_reaped"); got != 1 {
 		t.Fatalf("pending_reaped audits = %d, want 1", got)
@@ -183,7 +174,8 @@ func TestPendingReaper_ResumesDeleteInterruptedAfterPrimary(t *testing.T) {
 }
 
 // crashOnPrimaryKV crashes right after the conditional delete of primary
-// lands, before anything after it -- the identity release -- runs.
+// lands, before anything after it -- the audit and the marker's removal --
+// runs.
 type crashOnPrimaryKV struct {
 	*memKVStore
 	primary string
@@ -198,86 +190,15 @@ func (s *crashOnPrimaryKV) CompareAndDelete(ctx context.Context, key string, exp
 	return ok, err
 }
 
-// forgetFailIndex fails every identity release while fail is set.
-type forgetFailIndex struct {
-	tenant.IdentityIndex
-	fail bool
-}
-
-func (f *forgetFailIndex) Forget(ctx context.Context, kind tenant.IdentityKind, id, token string) error {
-	if f.fail {
-		return errors.New("identity release failed")
-	}
-	return f.IdentityIndex.Forget(ctx, kind, id, token)
-}
-
-// A failed identity release after the primary delete is an error the sweep
-// reports, and the marker keeps the account for the next sweep, which
-// releases the claim and audits the reap once.
-func TestPendingReaper_ResumesFailedIdentityRelease(t *testing.T) {
-	kv := newMemKVStore()
-	base, err := newLiveIdentityIndex(kv)
-	if err != nil {
-		t.Fatalf("NewIdentityIndex: %v", err)
-	}
-	idx := &forgetFailIndex{IdentityIndex: base}
-	al := &fakeAuditLogger{}
-	svc, err := NewStore(kv, newTestIDGen(t), WithIdentityIndex(idx), WithAuditLogger(al))
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	ctx := context.Background()
-	clock := &fakeClock{now: time.Now().UTC().Add(time.Hour)}
-	u := createPending(t, svc, "unreleased", "acme", time.Minute)
-	r, err := NewPendingReaper(PendingReaperConfig{Users: svc, Now: clock.Now})
-	if err != nil {
-		t.Fatalf("NewPendingReaper: %v", err)
-	}
-
-	idx.fail = true
-	if n, err := r.Sweep(ctx, "acme"); err == nil || n != 0 {
-		t.Fatalf("sweep with a failing release = %d, %v; want 0 and the error", n, err)
-	}
-	if _, err := svc.GetUser(ctx, u.ID); err == nil {
-		t.Fatal("primary record survived the delete")
-	}
-	if ids, err := svc.(PendingExpirer).ListExpiryClaims(ctx, "acme"); err != nil || len(ids) != 1 {
-		t.Fatalf("ListExpiryClaims after the failed release = %v, %v; want the account", ids, err)
-	}
-	if got := countAudits(al, "pending_reaped"); got != 0 {
-		t.Fatalf("pending_reaped audited before the release: %d", got)
-	}
-
-	idx.fail = false
-	if n, err := r.Sweep(ctx, "acme"); err != nil || n != 1 {
-		t.Fatalf("resuming sweep = %d, %v; want 1, nil", n, err)
-	}
-	if _, held, err := base.Lookup(ctx, tenant.IdentityUser, identityID(u.ID)); err != nil || held {
-		t.Fatalf("identity claim after the finish = held %v, %v; want released", held, err)
-	}
-	if got := countAudits(al, "pending_reaped"); got != 1 {
-		t.Fatalf("pending_reaped audits = %d, want 1", got)
-	}
-	if ids, err := svc.(PendingExpirer).ListExpiryClaims(ctx, "acme"); err != nil || len(ids) != 0 {
-		t.Fatalf("reap marker left after the delete finished: %v, %v", ids, err)
-	}
-}
-
 // An earlier sweep judges the account not yet expired and pauses before it
 // drops the reap marker. A later sweep claims the account, deletes the
-// primary and fails to release the identity claim, so its marker is the only
-// recovery record. The earlier sweep must leave that marker in place, and the
-// next sweep must finish the release from it.
-func TestClaimExpiredPending_EarlierSweepKeepsMarkerOfUnreleasedDelete(t *testing.T) {
+// primary and fails to remove its marker, so the marker is the only recovery
+// record. The earlier sweep must leave that marker in place, and the next
+// sweep must finish the reap from it.
+func TestClaimExpiredPending_EarlierSweepKeepsMarkerOfUnfinishedDelete(t *testing.T) {
 	ctx := context.Background()
-	mem := newMemKVStore()
-	base, err := newLiveIdentityIndex(mem)
-	if err != nil {
-		t.Fatalf("NewIdentityIndex: %v", err)
-	}
-	idx := &forgetFailIndex{IdentityIndex: base}
-	kv := &lcfaultKV{memKVStore: mem, prefix: keyPrefixReap}
-	svc, err := NewStore(kv, newTestIDGen(t), WithIdentityIndex(idx))
+	kv := &lcfaultKV{memKVStore: newMemKVStore(), prefix: keyPrefixReap}
+	svc, err := NewStore(kv, newTestIDGen(t))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -291,9 +212,9 @@ func TestClaimExpiredPending_EarlierSweepKeepsMarkerOfUnreleasedDelete(t *testin
 		if _, lateErr = exp.ClaimExpiredPending(ctx, u.ID, late); lateErr != nil {
 			return
 		}
-		idx.fail = true
+		kv.deleteErr = errors.New("marker delete failed")
 		_, deleteErr = exp.DeleteExpiredPending(ctx, u.ID, late)
-		idx.fail = false
+		kv.deleteErr = nil
 	}
 
 	var notPending *AccountNotPendingError
@@ -301,7 +222,7 @@ func TestClaimExpiredPending_EarlierSweepKeepsMarkerOfUnreleasedDelete(t *testin
 		t.Fatalf("early sweep = %v, want AccountNotPendingError", err)
 	}
 	if lateErr != nil || deleteErr == nil {
-		t.Fatalf("late sweep claim = %v, delete = %v; want a claim and a failed release", lateErr, deleteErr)
+		t.Fatalf("late sweep claim = %v, delete = %v; want a claim and an unfinished reap", lateErr, deleteErr)
 	}
 	if _, err := svc.GetUser(ctx, u.ID); err == nil {
 		t.Fatal("primary record survived the late sweep's delete")
@@ -313,11 +234,8 @@ func TestClaimExpiredPending_EarlierSweepKeepsMarkerOfUnreleasedDelete(t *testin
 	if _, err := exp.DeleteExpiredPending(ctx, u.ID, late); err != nil {
 		t.Fatalf("next sweep's reap: %v", err)
 	}
-	if _, held, err := base.Lookup(ctx, tenant.IdentityUser, identityID(u.ID)); err != nil || held {
-		t.Fatalf("identity claim after the next sweep = held %v, %v; want released", held, err)
-	}
 	if ids, err := exp.ListExpiryClaims(ctx, "acme"); err != nil || len(ids) != 0 {
-		t.Fatalf("reap marker left after the release: %v, %v", ids, err)
+		t.Fatalf("reap marker left after the reap finished: %v, %v", ids, err)
 	}
 }
 

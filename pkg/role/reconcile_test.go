@@ -18,7 +18,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -448,16 +447,15 @@ func TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants(t *testing.T) {
 // awaitMatchingRole, and report success rather than propagating the raw
 // RoleNameExistsError/RoleIDExistsError.
 //
-// Uses newAtomicTestStore (WithIdentityIndex/WithAtomicIdentity), the same
-// construction production composes for both callers that can run this
-// concurrently: a node's own first-boot and pkg/server/lifecycle's
-// roleSeederAdapter. See the firstboot package's own
+// Uses newAtomicTestStore (WithAtomicIdentity), the construction the daemon
+// composes for the system tenant's store, which every node seeds at its first
+// boot. See the firstboot package's own
 // TestRegisterBuiltInRoles_ConcurrentSeedersConverge for the real-Raft,
 // cross-process version of this same race.
 func TestReconcileBuiltInRoles_ConcurrentCallersConverge(t *testing.T) {
 	kv := newMemKVStore()
 	svc := newAtomicTestStore(t, kv)
-	const tenantID = "fresh-concurrent"
+	const tenantID = tenantid.System
 
 	const callers = 4
 	var wg sync.WaitGroup
@@ -1220,15 +1218,9 @@ func TestRoutingReconcileBuiltInRoles_RoutesToTenantStore(t *testing.T) {
 		t.Fatal("reconciliation did not write to the tenant's own store")
 	}
 
-	// The shared store may hold only identity-index entries, never a role
-	// record: the same containment the create path is held to.
-	const identityIndexPrefix = "__sys:identity_idx/tenant/"
-	for k := range shared.m {
-		// The claim's per-tenant entry (by-tenant/, go-qrdb#1787) is an index
-		// key too, holding the same token.
-		if !strings.HasPrefix(k, "__sys:identity_idx/") {
-			t.Fatalf("shared store holds non-index key %q (leak)", k)
-		}
+	// Nothing of the tenant's reaches the shared store.
+	if len(shared.m) != 0 {
+		t.Fatalf("shared store holds %v, want nothing", shared.m)
 	}
 }
 

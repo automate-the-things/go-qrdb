@@ -22,7 +22,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // memQuota is a quotaReserver over a per-tenant count. Like the node's own, it
@@ -86,6 +85,19 @@ func (f *quotaFaultKV) Get(ctx context.Context, key string) ([]byte, error) {
 		}
 	}
 	return f.memKVStore.Get(ctx, key)
+}
+
+// HasGuardedBatch reports that the store has none, so a create writes one key
+// at a time and putErr can fail one of them (kvstore.GuardedBatchReporter).
+func (f *quotaFaultKV) HasGuardedBatch() bool { return false }
+
+func (f *quotaFaultKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if f.putErr != nil {
+		if err := f.putErr(key); err != nil {
+			return false, err
+		}
+	}
+	return f.memKVStore.PutIfAbsent(ctx, key, value)
 }
 
 func (f *quotaFaultKV) Put(ctx context.Context, key string, value []byte) error {
@@ -369,13 +381,9 @@ func TestRoleQuota_AFailedDeleteKeepsTheSlot(t *testing.T) {
 // rest of the delete runs.
 func TestRoleQuota_DeleteWhoseAnswerWasLostFreesTheSlot(t *testing.T) {
 	kv := &quotaFaultKV{memKVStore: newMemKVStore()}
-	idx, err := newLiveIdentityIndex(kv.memKVStore)
-	if err != nil {
-		t.Fatalf("newLiveIdentityIndex: %v", err)
-	}
 	q := newMemQuota(1)
 	al := &fakeAuditLogger{}
-	s, err := NewStore(kv, WithHolderRevoker(noHolders{}), WithQuota(q), WithIdentityIndex(idx), WithAuditLogger(al))
+	s, err := NewStore(kv, WithHolderRevoker(noHolders{}), WithQuota(q), WithAuditLogger(al))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
@@ -410,9 +418,6 @@ func TestRoleQuota_DeleteWhoseAnswerWasLostFreesTheSlot(t *testing.T) {
 	}
 	q.requireCount(t, "acme", 0, 1)
 	requireRoleStored(t, kv.memKVStore, "ops-id", false)
-	if _, held, err := idx.Lookup(context.Background(), tenant.IdentityRole, "ops-id"); err != nil || held {
-		t.Fatalf("identity claim held = %t (%v), want it released", held, err)
-	}
 	if _, ok := al.findByAction("delete"); !ok {
 		t.Fatal("no delete audit event")
 	}

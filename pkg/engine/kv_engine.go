@@ -652,12 +652,9 @@ func (e *KVEngine) putKV(cmd kv.Command, indexed bool) (sm.Result, error) {
 // It mirrors PebbleStateMachine's pebbleHandlePutIfAbsent and MVCCEngine's
 // handleBaseKVPutIfAbsent, which is where this opcode's semantics are defined.
 // Without a handler here, every conditional write against a KVEngine-backed
-// store failed the entire proposal with UnsupportedOperationError — including
-// the claim tenant.IdentityIndex takes before writing an identity record
-// (#41). That claim is what stops one tenant from creating a role carrying
-// ANOTHER tenant's caller-supplied role id, capturing that id's entry in the
-// system-plane index, and silently redirecting every by-id operation an
-// administrator performs on it.
+// store failed the entire proposal with UnsupportedOperationError (#41) —
+// including the create of a role, whose record is written only when its id is
+// unused.
 func kvHandlePutIfAbsent(e *KVEngine, cmd kv.Command) (sm.Result, error) {
 	if res, refused := statemachine.ReservedKeyRefusal(cmd.Key); refused {
 		return res, nil

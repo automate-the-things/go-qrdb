@@ -85,7 +85,7 @@ func TestEmbeddedProbe_KVRequiresAPermissionGrant(t *testing.T) {
 // probeUserRoleRecords is a mockUserServicer/mockRoleServicer pair seeded
 // with one user and one role in EACH of two tenants, confined to the
 // caller's own tenant exactly as the routed production services confine a
-// by-id lookup (pkg/user/pkg/role's tenant.OwningTenant): a record that
+// by-id lookup (pkg/user, pkg/role): a record that
 // belongs to another tenant is reported not found rather than reached. The
 // entry-level authorization check (authorizeUserTarget/authorizeRoleTarget)
 // runs in the caller's own tenant only -- a RoleBinding names only its

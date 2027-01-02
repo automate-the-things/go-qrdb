@@ -513,7 +513,7 @@ func TestDeleteTenant_ReplicatedTrailFailureRetried(t *testing.T) {
 	for mode, build := range identityTeardownModes(t) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := adminCtx()
-			f := newTeardownFixture(t, ctx, build(t), false, true)
+			f := newTeardownFixture(t, ctx, build(t), false)
 			local := &trailSink{}
 			replicated := &faultSink{trailSink: &trailSink{}, fail: true}
 			f.svc.SetTeardownAuditor(NewTeardownAuditor(

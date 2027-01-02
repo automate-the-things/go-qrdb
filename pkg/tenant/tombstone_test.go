@@ -574,6 +574,40 @@ func TestStoreResolver_TombstoneReadFailureFailsClosed(t *testing.T) {
 	}
 }
 
+// TestStoreResolver_TenantTombstoned: the resolver answers TombstoneChecker
+// from the deletion record. A read that fails is an error, and the system
+// tenant has no such record.
+func TestStoreResolver_TenantTombstoned(t *testing.T) {
+	ctx := context.Background()
+	backend := &failingBackend{inner: seal.NewMemoryBackend()}
+	svc, _ := newTestServiceWithStore(t, backend)
+	resolver, err := NewStoreResolver(kvstore.NewMemoryKVStore(), nil, svc)
+	if err != nil {
+		t.Fatalf("NewStoreResolver: %v", err)
+	}
+	checker, ok := resolver.(TombstoneChecker)
+	if !ok {
+		t.Fatalf("%T is no TombstoneChecker", resolver)
+	}
+	if deleted, err := checker.TenantTombstoned(ctx, "acme"); err != nil || deleted {
+		t.Errorf("TenantTombstoned before the delete = (%v, %v), want (false, nil)", deleted, err)
+	}
+	if err := backend.Put(ctx, tombstoneKey("acme"), []byte("{}")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if deleted, err := checker.TenantTombstoned(ctx, "acme"); err != nil || !deleted {
+		t.Errorf("TenantTombstoned = (%v, %v), want (true, nil)", deleted, err)
+	}
+
+	backend.failGet = true
+	if _, err := checker.TenantTombstoned(ctx, "acme"); err == nil {
+		t.Error("TenantTombstoned must fail when the deletion record cannot be read")
+	}
+	if deleted, err := checker.TenantTombstoned(ctx, tenantid.System); err != nil || deleted {
+		t.Errorf("TenantTombstoned(system) = (%v, %v), want (false, nil)", deleted, err)
+	}
+}
+
 // TestStoreResolver_ForeignTenantServicerSkipsTheTombstoneCheck states what a
 // composition supplying its own TenantServicer gets: metadata-only
 // resolution, relying on CreateTenant's refusal alone. The tombstone method

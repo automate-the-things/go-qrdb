@@ -23,12 +23,9 @@
 package main
 
 import (
-	"context"
 	"errors"
-	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -41,9 +38,7 @@ import (
 // one keyspace, which is the defect go-qrdb#393 closes.
 var ErrNoTenantStoreResolver = errors.New("qrdbd: user auth-factor service requires a tenant store resolver")
 
-// buildUserAuthFactorServiceOption migrates any legacy untenanted auth-factor
-// records into their owning tenants and returns the server.ServerOption that
-// wires the tenant-routed service into every protocol server (REST, gRPC,
+// buildUserAuthFactorServiceOption returns the server.ServerOption that wires the tenant-routed service into every protocol server (REST, gRPC,
 // QUIC, MCP, Unix).
 //
 // UserStateUpdater is left nil, exactly matching the embedded-transport
@@ -51,30 +46,17 @@ var ErrNoTenantStoreResolver = errors.New("qrdbd: user auth-factor service requi
 // just does not flip a user-active flag on this path either, keeping the
 // daemon and embedded surfaces identical.
 //
-// The legacy store is handed to the service rather than migrated here: the
-// service runs the migration once, before it answers anything, which makes
-// serving-before-migrating unrepresentable and puts the read at a moment the
-// Raft store can serve it. Refusals are logged at ERROR and do not block the
-// surface; nothing is ever placed in a guessed tenant. See
-// service.NewRoutingUserAuthFactorService.
-//
-// Returns an error when no resolver is available or when the store itself
-// failed. Callers log it and continue booting without the M14 surface rather
-// than aborting startup: it is an additive capability layered on top of the
-// always-present user/role management services, and serving it unrouted is
-// the defect, not the fallback.
-func buildUserAuthFactorServiceOption(_ context.Context, resolver tenant.StoreResolver, legacyStore kvstore.KVStore, trail audit.AuditLogger, logger *slog.Logger) (server.ServerOption, error) {
+// Returns an error when no resolver is available. Callers log it and continue
+// booting without the M14 surface rather than aborting startup: it is an
+// additive capability layered on top of the always-present user/role
+// management services, and serving it unrouted is the defect, not the fallback.
+func buildUserAuthFactorServiceOption(resolver tenant.StoreResolver, trail audit.AuditLogger) (server.ServerOption, error) {
 	if resolver == nil {
 		return nil, ErrNoTenantStoreResolver
 	}
-	if logger == nil {
-		logger = slog.Default()
-	}
 	svc, err := service.NewRoutingUserAuthFactorService(service.RoutingUserAuthFactorServiceConfig{
 		Resolver:    resolver,
-		LegacyStore: legacyStore,
 		AuditLogger: trail,
-		Logger:      logger,
 	})
 	if err != nil {
 		return nil, err

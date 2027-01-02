@@ -15,7 +15,6 @@ package user
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -54,15 +53,13 @@ var _ PendingActivator = (*routingUserService)(nil)
 // resolved KVStore pointer identity, so repeated calls for the same tenant
 // reuse one store instance without locking on the hot path.
 //
-// Operations that name a user by its globally unique ID resolve the tenant
-// that holds it through a tenant.IdentityIndex before routing (see
-// targetTenant). The router both READS that index here and, by passing
-// WithIdentityIndex down to every per-tenant store it builds, ensures the
-// store that writes a user is the one that writes its index entry.
+// Operations that name a user by ID act on the caller's own tenant, the
+// tenant bound to the request context: an id another tenant holds is not
+// found, whoever asks (docs/multi-tenancy/architecture.md, "Identity routing
+// without a global index").
 type routingUserService struct {
 	resolver tenant.StoreResolver
 	idgen    dao.IDGenerator
-	identity tenant.IdentityIndex
 	opts     []Option // applied to every per-tenant kvUserStore (e.g. audit logger)
 	stores   sync.Map // map[kvstore.KVStore]UserServicer: the store every operation uses
 
@@ -92,18 +89,10 @@ func NewRoutingService(resolver tenant.StoreResolver, idgen dao.IDGenerator, opt
 	if idgen == nil {
 		return nil, &StoreError{Op: "new_routing", Detail: "id generator must not be nil"}
 	}
-	index, err := tenant.NewResolvedIdentityIndex(resolver)
-	if err != nil {
-		return nil, &StoreError{Op: "new_routing", Detail: "identity index", Err: err}
-	}
 	return &routingUserService{
 		resolver: resolver,
 		idgen:    idgen,
-		identity: index,
-		// The identity-index option is appended LAST so a routed deployment
-		// cannot be configured without it: every per-tenant store this
-		// router builds maintains the index the router reads.
-		opts: append(append([]Option(nil), opts...), WithIdentityIndex(index)),
+		opts:     slices.Clone(opts),
 	}, nil
 }
 
@@ -115,28 +104,6 @@ func (r *routingUserService) PendingTTLActive() error {
 		o(&probe)
 	}
 	return probe.PendingTTLActive()
-}
-
-// targetTenant returns the tenant whose store holds the user with this id.
-//
-// A user id is globally unique but user STORAGE is per-tenant, so an
-// operation carrying only an id — every by-id method below — cannot assume
-// the caller's own tenant holds the record. tenant.OwningTenant is the
-// shared rule: the owning tenant when the caller may reach it, the caller's
-// own tenant when the id is unindexed or out of the caller's reach, and an
-// error propagated (never swallowed into a fallback) otherwise.
-//
-// SECURITY: an owning tenant whose barrier is sealed surfaces
-// tenant.ErrTenantSealed from storeFor below. The operation fails closed; it
-// does not read the shared store instead.
-func (r *routingUserService) targetTenant(ctx context.Context, id uint64, op string) (string, error) {
-	if id == 0 {
-		// Zero is not a user id. Route to the caller's own tenant so the
-		// store answers with the ValidationError its callers expect, rather
-		// than an index error describing the lookup.
-		return tenant.FromContext(ctx), nil
-	}
-	return tenant.OwningTenant(ctx, r.identity, tenant.IdentityUser, identityID(id), op)
 }
 
 // storeFor resolves the backing KVStore for tenantID and returns the
@@ -154,20 +121,21 @@ func (r *routingUserService) storeFor(ctx context.Context, tenantID string) (Use
 
 // createStoreFor is storeFor for the CREATE path: the one operation whose
 // store may carry WithAtomicIdentity, and therefore the only one that probes.
+// It refuses a tenant that has a deletion record (checkTenantLive).
 func (r *routingUserService) createStoreFor(ctx context.Context, tenantID string) (UserServicer, error) {
 	kv, err := r.resolver.Resolve(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
+	if err := r.checkTenantLive(ctx, tenantID); err != nil {
+		return nil, err
+	}
 	// Only the SYSTEM tenant's create store is ever offered
 	// WithAtomicIdentity — see role.routingRoleService.createStoreFor's
-	// identical note for the full reasoning; this is its pkg/user sibling. In
-	// short:
-	// tenant.NewResolvedIdentityIndex always resolves its own backing store via
-	// resolver.Resolve(ctx, tenantid.System) (go-qrdb#555 review, round 3),
-	// so WithAtomicIdentity's same-physical-store precondition holds ONLY for
-	// the system tenant's own resolved store; every other tenant keeps the
-	// sequential path unconditionally.
+	// identical note; this is its pkg/user sibling. The system tenant's store
+	// is where first boot races on several nodes over one deterministic
+	// account; every other tenant keeps the sequential path, whose primary
+	// record is itself claimed with PutIfAbsent.
 	//
 	// The type assertion alone is NOT enough (go-qrdb#555 review, round 4):
 	// pkg/server/lifecycle's guarded adapter satisfies
@@ -192,6 +160,26 @@ func (r *routingUserService) createStoreFor(ctx context.Context, tenantID string
 		return r.storeForKV(kv, &r.stores, r.opts)
 	}
 	return r.storeForKV(kv, &r.atomicStores, append(slices.Clone(r.opts), WithAtomicIdentity()))
+}
+
+// checkTenantLive returns a *tenant.TenantDeletedError when tenantID has a
+// deletion record: the delete of a tenant writes that record before it removes
+// the tenant, and no user is created in the tenant from then on. A resolver
+// that is no tenant.TombstoneChecker reports nothing. A failed read is
+// returned, so the create fails.
+func (r *routingUserService) checkTenantLive(ctx context.Context, tenantID string) error {
+	checker, ok := r.resolver.(tenant.TombstoneChecker)
+	if !ok {
+		return nil
+	}
+	deleted, err := checker.TenantTombstoned(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return &tenant.TenantDeletedError{TenantID: tenantID}
+	}
+	return nil
 }
 
 // storeForKV builds (or returns the one cached in cache) a user store for a
@@ -288,22 +276,17 @@ func (r *routingUserService) CreateUser(ctx context.Context, req *CreateUserRequ
 	return svc.CreateUser(ctx, req)
 }
 
-// GetUser routes on the tenant that HOLDS the id. User IDs are globally
-// unique Snowflakes, but the record physically lives in one tenant's store,
-// so the lookup must target that store rather than the caller's.
+// GetUser routes on the caller's own tenant: an id another tenant holds is
+// answered with *UserNotFoundError, the system tenant's callers included.
 func (r *routingUserService) GetUser(ctx context.Context, id uint64) (*User, error) {
-	target, err := r.targetTenant(ctx, id, "read user")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
 	return svc.GetUser(ctx, id)
 }
 
-// PromoteToSystemUser routes on the tenant that HOLDS id, exactly as GetUser
+// PromoteToSystemUser routes on the caller's own tenant, exactly as GetUser
 // does, and satisfies pkg/firstboot's OPTIONAL systemPromoter interface
 // (reached by type assertion, not declared on UserServicer) so the
 // production, routed servicer -- not just the per-tenant kvUserStore it
@@ -315,11 +298,7 @@ func (r *routingUserService) GetUser(ctx context.Context, id uint64) (*User, err
 // deployment and a pre-#106 admin was never promoted, no matter how many
 // times first-boot's idempotent path ran.
 func (r *routingUserService) PromoteToSystemUser(ctx context.Context, id uint64) (*User, error) {
-	target, err := r.targetTenant(ctx, id, "promote system user")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -378,11 +357,10 @@ func (r *routingUserService) GetUserByEmail(ctx context.Context, tenantID, email
 
 // UserByCertThumbprint routes on the context tenant.
 //
-// It is the one caller-routed method with no id to place: the lookup key is
-// a certificate thumbprint resolved through the tenant's own cert index, and
-// the tenant is established by the presented certificate before this runs
-// (pkg/auth/wiring pins the admin cert to the tenant its OU names). There is
-// nothing for the identity index to resolve, so it stays context-routed.
+// The lookup key is a certificate thumbprint resolved through the tenant's
+// own cert index, and the tenant is established by the presented certificate
+// before this runs (pkg/auth/wiring pins the admin cert to the tenant its OU
+// names).
 func (r *routingUserService) UserByCertThumbprint(ctx context.Context, thumbprint string) (*User, error) {
 	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
@@ -391,27 +369,19 @@ func (r *routingUserService) UserByCertThumbprint(ctx context.Context, thumbprin
 	return svc.UserByCertThumbprint(ctx, thumbprint)
 }
 
-// AddCertBinding routes on the tenant that holds the user id.
+// AddCertBinding routes on the caller's own tenant.
 func (r *routingUserService) AddCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*User, error) {
-	target, err := r.targetTenant(ctx, userID, "bind user certificate")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
 	return svc.AddCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
-// ActivateWithCertBinding routes on the tenant that holds the user id, as
+// ActivateWithCertBinding routes on the caller's own tenant, as
 // AddCertBinding does.
 func (r *routingUserService) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*User, error) {
-	target, err := r.targetTenant(ctx, userID, "activate user with certificate")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -422,14 +392,10 @@ func (r *routingUserService) ActivateWithCertBinding(ctx context.Context, userID
 	return activator.ActivateWithCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
-// ActivatePending routes on the tenant that holds the user id, as
+// ActivatePending routes on the caller's own tenant, as
 // ActivateWithCertBinding does.
 func (r *routingUserService) ActivatePending(ctx context.Context, userID uint64) (*User, error) {
-	target, err := r.targetTenant(ctx, userID, "activate pending user")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -440,14 +406,10 @@ func (r *routingUserService) ActivatePending(ctx context.Context, userID uint64)
 	return activator.ActivatePending(ctx, userID)
 }
 
-// DeleteExpiredPending routes to the store of the tenant that holds userID,
+// DeleteExpiredPending routes to the store of the caller's own tenant,
 // under that tenant's isolation, like every other per-user operation.
 func (r *routingUserService) DeleteExpiredPending(ctx context.Context, userID uint64, now time.Time) (*User, error) {
-	target, err := r.targetTenant(ctx, userID, "delete expired pending user")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -458,14 +420,10 @@ func (r *routingUserService) DeleteExpiredPending(ctx context.Context, userID ui
 	return expirer.DeleteExpiredPending(ctx, userID, now)
 }
 
-// ClaimExpiredPending routes to the store of the tenant that holds userID,
+// ClaimExpiredPending routes to the store of the caller's own tenant,
 // under that tenant's isolation, like DeleteExpiredPending.
 func (r *routingUserService) ClaimExpiredPending(ctx context.Context, userID uint64, now time.Time) (*User, error) {
-	target, err := r.targetTenant(ctx, userID, "claim expired pending user")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -494,70 +452,34 @@ func (r *routingUserService) ListExpiryClaims(ctx context.Context, tenantID stri
 	return expirer.ListExpiryClaims(ctx, eff)
 }
 
-// RemoveCertBinding routes on the tenant that holds the user id, exactly as
+// RemoveCertBinding routes on the caller's own tenant, exactly as
 // AddCertBinding does. Withdrawal must reach the same store the enrolment
 // wrote, or it would report success having removed nothing.
 func (r *routingUserService) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*User, error) {
-	target, err := r.targetTenant(ctx, userID, "withdraw user certificate binding")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
 	return svc.RemoveCertBinding(ctx, userID, thumbprint)
 }
 
-// UpdateUser routes on the tenant that holds the request's user id. The
-// request cannot move a user between tenants — UpdateUserRequest has no
-// tenant field — so the index entry stays correct across an update.
+// UpdateUser routes on the caller's own tenant. The request cannot move a
+// user between tenants: UpdateUserRequest has no tenant field.
 func (r *routingUserService) UpdateUser(ctx context.Context, req *UpdateUserRequest) (*User, error) {
-	id := uint64(0)
-	if req != nil {
-		id = req.ID
-	}
-	target, err := r.targetTenant(ctx, id, "update user")
-	if err != nil {
-		return nil, err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
 	return svc.UpdateUser(ctx, req)
 }
 
-// DeleteUser routes on the tenant that holds the id.
-//
-// As in role.DeleteRole, a not-found is also what a RETRY sees after an
-// earlier attempt removed the record but failed to release the claim. The
-// store removes the record last, so the claim is then the only thing left;
-// releasing it here completes the delete rather than leaving a routing entry
-// nothing can remove. The reconciliation is scoped to the tenant this call
-// was routed to and releases only a claim that tenant holds.
+// DeleteUser routes on the caller's own tenant, as every by-id method does.
 func (r *routingUserService) DeleteUser(ctx context.Context, id uint64) error {
-	target, err := r.targetTenant(ctx, id, "delete user")
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return err
 	}
-	svc, err := r.storeFor(ctx, target)
-	if err != nil {
-		return err
-	}
-	derr := svc.DeleteUser(ctx, id)
-	var notFound *UserNotFoundError
-	if !errors.As(derr, &notFound) {
-		return derr
-	}
-	released, rerr := tenant.ReconcileDeletedIdentity(ctx, r.identity, tenant.IdentityUser, identityID(id), target)
-	if rerr != nil {
-		return rerr
-	}
-	if released {
-		return nil
-	}
-	return derr
+	return svc.DeleteUser(ctx, id)
 }
 
 // ListUsers routes on the EFFECTIVE tenant reconciled from the caller's
@@ -586,26 +508,18 @@ func (r *routingUserService) ListUsers(ctx context.Context, req *ListUsersReques
 	return svc.ListUsers(ctx, req)
 }
 
-// EnableUser routes on the tenant that holds the id.
+// EnableUser routes on the caller's own tenant.
 func (r *routingUserService) EnableUser(ctx context.Context, id uint64) error {
-	target, err := r.targetTenant(ctx, id, "enable user")
-	if err != nil {
-		return err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return err
 	}
 	return svc.EnableUser(ctx, id)
 }
 
-// DisableUser routes on the tenant that holds the id.
+// DisableUser routes on the caller's own tenant.
 func (r *routingUserService) DisableUser(ctx context.Context, id uint64) error {
-	target, err := r.targetTenant(ctx, id, "disable user")
-	if err != nil {
-		return err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return err
 	}
@@ -613,11 +527,7 @@ func (r *routingUserService) DisableUser(ctx context.Context, id uint64) error {
 }
 
 func (r *routingUserService) SuspendUser(ctx context.Context, id uint64) error {
-	target, err := r.targetTenant(ctx, id, "suspend user")
-	if err != nil {
-		return err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return err
 	}
@@ -625,11 +535,7 @@ func (r *routingUserService) SuspendUser(ctx context.Context, id uint64) error {
 }
 
 func (r *routingUserService) UnsuspendUser(ctx context.Context, id uint64) error {
-	target, err := r.targetTenant(ctx, id, "unsuspend user")
-	if err != nil {
-		return err
-	}
-	svc, err := r.storeFor(ctx, target)
+	svc, err := r.storeFor(ctx, tenant.FromContext(ctx))
 	if err != nil {
 		return err
 	}

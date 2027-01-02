@@ -58,7 +58,7 @@ const (
 	// keyPrefixReap is the prefix for the pending-user reaper's durable reap
 	// markers (id -> reapMarker). ClaimExpiredPending writes one before it
 	// claims the record, and the delete removes it only after the primary
-	// record and the identity claim are gone, so the reaper still finds an
+	// record is gone, so the reaper still finds an
 	// account whose delete stopped part way, after the indexes it lists by
 	// were removed (ListExpiryClaims).
 	keyPrefixReap = "__sys:user_reap/"
@@ -122,21 +122,15 @@ var _ UserServicer = (*kvUserStore)(nil)
 //	__sys:user_idx/email/{tenantID}/{email}               -> be8(userID)
 //	__sys:user_idx/cert_spki/{thumbprint}                 -> be8(userID)
 //
-// One index does NOT live here: the system-plane identity index that maps a
-// user id to the tenant holding it. That entry is cross-tenant by nature and
-// belongs in the system tenant's identity namespace, so it is written
-// through an injected tenant.IdentityIndex (see WithIdentityIndex) rather
-// than into this store — a tenant's own store must not be able to write
-// outside its tenant. It is still maintained by the same functions that
-// maintain the keys above, which is what keeps it in step with them.
+// Every index is the tenant's own: a user id is looked up in the store of the
+// tenant the caller acts in, and no record elsewhere says which tenant holds it.
 type kvUserStore struct {
 	store          kvstore.KVStore
 	idgen          dao.IDGenerator
-	quotaChecker   quota.Checker        // optional; nil skips quota enforcement
-	quota          quotaReserver        // set by WithQuota; nil meters no account
-	audit          audit.AuditLogger    // optional; nil disables audit emission
-	identity       tenant.IdentityIndex // optional; nil skips identity-index maintenance
-	atomicIdentity bool                 // set by WithAtomicIdentity; see that option's doc
+	quotaChecker   quota.Checker     // optional; nil skips quota enforcement
+	quota          quotaReserver     // set by WithQuota; nil meters no account
+	audit          audit.AuditLogger // optional; nil disables audit emission
+	atomicIdentity bool              // set by WithAtomicIdentity; see that option's doc
 
 	// requireAdminBinding is set by WithBootstrapAdminBindingRequired: no
 	// change may leave the bootstrap admin unable to log in by certificate.
@@ -197,10 +191,10 @@ func (s *kvUserStore) PendingTTLActive() error {
 // required to keep IDs globally unique across a cluster.
 //
 // Refuses construction — rather than silently degrading — when
-// WithAtomicIdentity is set without WithIdentityIndex, or over a store that
-// does not implement kvstore.GuardedBatchKVStore. See pkg/role's NewStore
-// for the identical reasoning: both are caller configuration errors fixed
-// at construction, not runtime conditions to defer.
+// WithAtomicIdentity is set over a store that does not implement
+// kvstore.MultiGuardedBatchKVStore. See pkg/role's NewStore for the identical
+// reasoning: it is a caller configuration error fixed at construction, not a
+// runtime condition to defer.
 func NewStore(store kvstore.KVStore, idgen dao.IDGenerator, opts ...Option) (UserServicer, error) {
 	if store == nil {
 		return nil, &StoreError{Op: "new", Detail: "kvstore must not be nil"}
@@ -213,11 +207,8 @@ func NewStore(store kvstore.KVStore, idgen dao.IDGenerator, opts ...Option) (Use
 		opt(s)
 	}
 	if s.atomicIdentity {
-		if s.identity == nil {
-			return nil, &StoreError{Op: "new", Detail: "WithAtomicIdentity requires WithIdentityIndex"}
-		}
 		// A multi-guard capable store is required, not merely a
-		// GuardedBatchKVStore: createUserAtomic guards the identity claim,
+		// GuardedBatchKVStore: createUserAtomic guards the primary record,
 		// the username index, and (when present) the email index together,
 		// which a single-guard store cannot honour for every request shape.
 		if _, ok := store.(kvstore.MultiGuardedBatchKVStore); !ok {
@@ -389,24 +380,8 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 		return s.createUserAtomic(ctx, req, tenantID, userID, idBytes, usernameKey, emailKey, email, initial, authMethods)
 	}
 
-	// The handle claims below WRITE index entries, so the id claim must settle
-	// first: a refused id claim has to leave the store untouched, and claiming
-	// handles ahead of it would leave an index entry naming a user that was
-	// never created (caught by TestRoutingUserService_ARefusedClaimWritesNothing).
-	// CLAIM the id before anything is written. A conflict here means the
-	// Snowflake generator produced an id another tenant already holds — a
-	// node-seed collision — and refusing before the first write keeps a
-	// contested id from ever naming two records.
-	claimToken, cerr := s.recordIdentity(ctx, userID, tenantID)
-	if cerr != nil {
-		return nil, &StoreError{Op: "create", Detail: "claim identity", Err: cerr}
-	}
-
-	// EVERY failure after the claim releases it, as a deferred compensation
-	// on the named return so a write added later is covered by construction.
-	// A user id is generated rather than chosen, so a leaked claim costs less
-	// here than it does for a role — but a claim with no record still blocks
-	// that id forever, and the record does not exist for DeleteUser to reach.
+	// EVERY failure after the first write is undone by a deferred compensation
+	// on the named return, so a write added later is covered by construction.
 	// written records the keys this call actually put, in the order the
 	// rollback must undo them: secondary indexes first, the primary last.
 	// claimed holds the handle keys this call has reserved; written holds the
@@ -422,7 +397,7 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 			// interrupted rollback never leaves an index resolving to a record
 			// that has already been deleted.
 			failures := s.releaseClaims(ctx, claimed, idBytes)
-			s.rollbackFailedCreate(ctx, written, userID, tenantID, claimToken)
+			s.rollbackFailedCreate(ctx, written, userID, tenantID)
 			// A claim we could not give back outlives this call: the username or
 			// email index still names a user id whose primary record was never
 			// written, so the address is permanently unclaimable and resolves to
@@ -559,16 +534,14 @@ func (s *kvUserStore) CreateUser(ctx context.Context, req *CreateUserRequest) (c
 }
 
 // putPrimaryIfAbsent CLAIMS a new user's primary key with its record: it is
-// stored only where no record holds the id (go-qrdb#2608). A tenant whose
-// records live in its home store takes no identity claim (see
-// tenant.IdentityIndex.Record), so for it this is the only place an id already
-// in use can be caught: two generators sharing a node seed, or any other
+// stored only where no record holds the id (go-qrdb#2608). This is the only
+// place the sequential create can catch an id already in use: two generators sharing a node seed, or any other
 // repeat, would otherwise let the second create replace the first user's
 // record while both creates report success.
 //
 // A PutIfAbsent error is an UNKNOWN outcome (kvstore.AtomicKVStore): the write
 // may have committed with only its response lost. Compensating on the error
-// alone would release the handles and the identity claim while the record
+// alone would release the handles while the record
 // survives, unindexed (go-qrdb#2628). So the key is read back, polled within
 // s.reconcileWindow on a context detached from the caller's: this record's
 // bytes there mean the write landed (stored, no error); another record there
@@ -604,14 +577,14 @@ func (s *kvUserStore) putPrimaryIfAbsent(ctx context.Context, pk string, data []
 	return false, err
 }
 
-// createUserAtomic commits the identity claim, the primary record, the
+// createUserAtomic commits the primary record, the
 // tenant index, the username index, and — when the request has one — the
 // email index as ONE guarded batch, so a leadership change anywhere in the
 // sequence leaves either everything or nothing. It is reached for every
 // create once the store is built WithAtomicIdentity; see that option's doc
 // for why the batch must guard more than one key.
 //
-// The batch guards on the identity claim key (fencing a repeated generated
+// The batch guards on the primary record's key (fencing a repeated generated
 // id), the username index key (fencing a taken username), and the email
 // index key when present (fencing a taken email) — all evaluated together by
 // kvstore.MultiGuardedBatchKVStore, so no window exists between any two of
@@ -629,16 +602,11 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		// that check is ever bypassed.
 		return nil, &StoreError{Op: "create", Detail: "atomic identity requires a kvstore.MultiGuardedBatchKVStore"}
 	}
-	claimKVs, _, err := s.identity.PrepareClaim(tenant.IdentityUser, identityID(userID), tenantID)
-	if err != nil {
-		return nil, &StoreError{Op: "create", Detail: "prepare claim", Err: err}
-	}
-	// A deletable tenant's claim is fenced against the tenant's teardown, as
-	// Record's own is: a teardown that ran since this read refuses the batch
-	// (go-qrdb#1786).
-	fence, err := tenant.ClaimFenceGuards(ctx, s.identity, tenantID)
-	if err != nil {
-		return nil, &StoreError{Op: "create", Detail: "fence claim", Err: err}
+	// The batch carries no tenant record, so it cannot tell a tenant that is
+	// being deleted from a live one: only the system tenant, which is never
+	// deleted, is served.
+	if !tenantid.IsSystem(tenantID) {
+		return nil, &ValidationError{Field: "tenantID", Reason: "an atomic store creates users of the system tenant only, got: " + tenantID}
 	}
 
 	now := time.Now().UTC()
@@ -666,19 +634,17 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 	}
 	pk := primaryKey(u.ID)
 	tk := tenantIndexKey(tenantID, u.ID)
-	// The primary key is guarded with the claim: an id already holding a
-	// record is refused even where no claim names it (go-qrdb#2608).
+	// The primary key is guarded: an id already holding a record is refused
+	// (go-qrdb#2608).
 	guards := []kvstore.Guard{
-		{Key: claimKVs[0].Key},
 		{Key: pk},
 		{Key: usernameKey},
 	}
-	writes := append([]kvstore.KV{}, claimKVs...)
-	writes = append(writes,
-		kvstore.KV{Key: usernameKey, Value: idBytes},
-		kvstore.KV{Key: pk, Value: data},
-		kvstore.KV{Key: tk, Value: idBytes},
-	)
+	writes := []kvstore.KV{
+		{Key: usernameKey, Value: idBytes},
+		{Key: pk, Value: data},
+		{Key: tk, Value: idBytes},
+	}
 	if emailKey != "" {
 		guards = append(guards, kvstore.Guard{Key: emailKey})
 		writes = append(writes, kvstore.KV{Key: emailKey, Value: idBytes})
@@ -690,7 +656,6 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		guards = append(guards, kvstore.Guard{Key: keySystemSentinel})
 		writes = append(writes, kvstore.KV{Key: keySystemSentinel, Value: idBytes})
 	}
-	guards = append(guards, fence...)
 
 	applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, writes)
 	if err != nil {
@@ -703,16 +668,7 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		return s.reconcileAmbiguousCreate(ctx, u, writes, err)
 	}
 	if !applied {
-		// A fence that cannot be read is the error, not a uniqueness
-		// conflict: the refusal may be the teardown's (Codex round 3 on #2075).
-		moved, merr := tenant.ClaimFenceMoved(ctx, s.store, fence)
-		if merr != nil {
-			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: merr}
-		}
-		if moved {
-			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: tenant.ErrIdentityTenantRetiring}
-		}
-		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKVs[0].Key, pk, usernameKey, emailKey, email)
+		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, pk, usernameKey, emailKey, email)
 	}
 
 	s.emitAudit(ctx, "create", u.ID, map[string]any{
@@ -731,7 +687,7 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 // did not hold, not which one, so this issues plain reads — outside the
 // failed transaction, causing no new ambiguity — to find the occupied key.
 //
-// The identity claim is checked first: a caller-supplied or generator-repeated
+// The primary record is checked first: a caller-supplied or generator-repeated
 // id is the condition go-qrdb#555's review added this guard for, and it is
 // checked ahead of the pre-existing username/email conflicts so a fix to one
 // class of collision does not change which error a caller already handling
@@ -740,13 +696,13 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 // The read-back is POLLED within s.reconcileWindow, for the reason pkg/role's
 // identical function gives: under cmd/qrdbd's boot-time StaleRead the losing
 // node may not have applied the winner's keys yet.
-func (s *kvUserStore) diagnoseAtomicGuardFailure(ctx context.Context, req *CreateUserRequest, tenantID string, userID uint64, claimKey, recordKey, usernameKey, emailKey, email string) error {
+func (s *kvUserStore) diagnoseAtomicGuardFailure(ctx context.Context, req *CreateUserRequest, tenantID string, userID uint64, recordKey, usernameKey, emailKey, email string) error {
 	dctx, cancel := context.WithTimeout(ctx, s.reconcileWindow)
 	defer cancel()
 	var occupied error
 	s.pollVisible(dctx, func() bool {
 		switch {
-		case s.keyPresent(dctx, claimKey), s.keyPresent(dctx, recordKey):
+		case s.keyPresent(dctx, recordKey):
 			occupied = &UserIDExistsError{ID: userID, TenantID: tenantID}
 		case s.keyPresent(dctx, usernameKey):
 			occupied = &UsernameExistsError{Username: req.Username, TenantID: tenantID}
@@ -1947,11 +1903,11 @@ func (s *kvUserStore) DeleteUser(ctx context.Context, id uint64) error {
 // activated or have a factor enrolled: LifecycleDeleting is terminal.
 //
 // The claim also writes a reap marker (keyPrefixReap) BEFORE it marks the
-// record. The delete removes the tenant index first and releases the
-// identity claim last, so a delete that stops in between leaves an account
+// record. The delete removes the tenant index first and the primary record
+// last, so a delete that stops in between leaves an account
 // ListUsers no longer returns; the marker is how the reaper still finds it
-// (ListExpiryClaims). It is removed only once the primary record and the
-// identity claim are both gone.
+// (ListExpiryClaims). It is removed only once the primary record is
+// gone.
 //
 // An account already claimed is returned unchanged, its marker re-asserted.
 // One whose primary record is gone while its marker remains -- a delete
@@ -2079,7 +2035,7 @@ func (s *kvUserStore) dropStaleMarker(ctx context.Context, id uint64) error {
 //
 // An account whose primary record is already gone but whose reap marker
 // remains was claimed and then interrupted after the primary delete: the
-// identity claim is released, the reap audited, and the marker removed. The
+// reap is audited and the marker removed. The
 // audit is at least once: a reap interrupted after its audit but before the
 // marker is removed is audited again when it is finished.
 func (s *kvUserStore) DeleteExpiredPending(ctx context.Context, id uint64, now time.Time) (*User, error) {
@@ -2110,9 +2066,6 @@ func (s *kvUserStore) DeleteExpiredPending(ctx context.Context, id uint64, now t
 	if marker == nil {
 		return nil, err
 	}
-	if ferr := s.forgetIdentity(ctx, id, marker.TenantID); ferr != nil {
-		return nil, &StoreError{Op: "delete", Detail: "identity index", Err: ferr}
-	}
 	gone := marker.user()
 	if err := s.finishReap(ctx, gone, marker.ExpiryClaim); err != nil {
 		return nil, err
@@ -2126,8 +2079,8 @@ const AuditActionPendingReaped = "pending_reaped"
 
 // reapMarker is the durable record of a reaper claim, kept under
 // reapMarkerKey until the claimed account is fully deleted. It carries what
-// finishing the delete needs once the primary record is gone: the tenant
-// whose identity claim to release, and the audit's attributes.
+// finishing the delete needs once the primary record is gone: the audit's
+// attributes.
 type reapMarker struct {
 	ID          uint64     `json:"id"`
 	TenantID    string     `json:"tenantID"`
@@ -2374,12 +2327,10 @@ func (s *kvUserStore) deleteUser(ctx context.Context, id uint64, guard func(*Use
 	}()
 
 	// ORDER IS LOAD-BEARING — see the equivalent note in role.DeleteRole. The
-	// primary record is removed LAST of the store's writes and the identity
-	// claim after it, so an interrupted delete is recoverable by a plain
-	// retry: before the primary delete the record is still findable and the
-	// idempotent index deletes re-run; after it, ONLY the claim can remain,
-	// which is what lets tenant.ReconcileDeletedIdentity finish the job
-	// instead of reporting success over leaked index entries.
+	// primary record is removed LAST of the store's writes, so an interrupted
+	// delete is recoverable by a plain retry: before the primary delete the
+	// record is still findable and the idempotent index deletes re-run; after
+	// it, nothing is left to remove.
 
 	// Delete tenant index. Tracked like every other removal: it is not a unique
 	// handle, but a lost delete that fails to restore it leaves a LIVE record
@@ -2483,14 +2434,6 @@ func (s *kvUserStore) deleteUser(ctx context.Context, id uint64, guard func(*Use
 		s.quota.Release(ctx, existing.TenantID, quota.ResourceUsers)
 	}
 
-	// Release the claim. A stale one would keep routing the id to a tenant
-	// that no longer holds it, and the id is never reissued, so nothing later
-	// would correct it. If this fails the retry path completes it
-	// (routingUserService.DeleteUser).
-	if err := s.forgetIdentity(ctx, id, existing.TenantID); err != nil {
-		return nil, &StoreError{Op: "delete", Detail: "identity index", Err: err}
-	}
-
 	if guard != nil {
 		// Only the reaper deletes through a guard: its removals are audited
 		// as their own action, with the expiry that justified them, and its
@@ -2508,7 +2451,7 @@ func (s *kvUserStore) deleteUser(ctx context.Context, id uint64, guard func(*Use
 		// its claim, and that purge may have failed: this delete purges
 		// nothing, so dropping the marker here would strand them and lose
 		// the pending_reaped audit. The next sweep reads the marker, purges,
-		// finishes the record's identity and audits the reap, and only then
+		// audits the reap, and only then
 		// removes the marker (DeleteExpiredPending, finishReap).
 	}
 	// Deleting the admin (possible only under "enrolled") leaves no deadline.

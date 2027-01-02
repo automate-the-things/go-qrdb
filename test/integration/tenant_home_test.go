@@ -46,6 +46,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -189,6 +191,58 @@ func TestTenantHome_RecordsLiveOnlyInTheHomeStore(t *testing.T) {
 	}
 }
 
+// TestTenantHome_NoIdentityIndexKeys proves, on a real node, that a user, a
+// role and a group created in the system tenant and in a prefix tenant are
+// kept under their own tenant only: no key of the system shard, which holds
+// both tenants' records, names an identity index. Neither does one once the
+// prefix tenant is deleted.
+func TestTenantHome_NoIdentityIndexKeys(t *testing.T) {
+	n := openHomeNode(t, homeNodeMode{
+		name: "standalone",
+		open: func(ctx context.Context, cfg *qrdbconfig.Config) (*qrdbnode.Node, error) {
+			return qrdbnode.NewStandaloneNode(ctx, cfg, nil, homeNodeOptions()...)
+		},
+	}, homeNodeConfig(t))
+	onboardHomeTenant(t, n, "shared", tenant.IsolationPrefix)
+
+	for _, tenantID := range []string{"system", "shared"} {
+		identity := writeHomeIdentity(t, n, tenantID)
+		ctx := tenant.WithTenantID(context.Background(), tenantID)
+		g, err := n.Services().Group.CreateGroup(ctx, &group.CreateGroupRequest{TenantID: tenantID, Name: "keepers"})
+		if err != nil {
+			t.Fatalf("CreateGroup(%s): %v", tenantID, err)
+		}
+		// The scan proves something only over the shard the records are in.
+		keys := assertNoIdentityIndexKey(t, n, "after the creates in "+tenantID)
+		for _, id := range []string{tenant.IdentityNamespace(tenantID) + identity[0], g.ID} {
+			if !slices.ContainsFunc(keys, func(key string) bool { return strings.Contains(key, id) }) {
+				t.Errorf("%s: no key of the system shard holds %q", tenantID, id)
+			}
+		}
+	}
+
+	if err := n.Services().Tenant.DeleteTenant(context.Background(), "shared"); err != nil {
+		t.Fatalf("DeleteTenant(shared): %v", err)
+	}
+	assertNoIdentityIndexKey(t, n, "after the delete of shared")
+}
+
+// assertNoIdentityIndexKey fails the test for each key of the system shard in
+// the identity index keyspace, and returns every key of the shard.
+func assertNoIdentityIndexKey(t *testing.T, n *qrdbnode.Node, when string) []string {
+	t.Helper()
+	keys, err := n.Services().KV.List(context.Background(), "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	for _, key := range keys {
+		if strings.Contains(key, "__sys:identity_idx/") {
+			t.Errorf("%s: the system shard holds the identity index key %q", when, key)
+		}
+	}
+	return keys
+}
+
 // homeNodeConfig is a node with every API listener off, a seal of the
 // default strategy none, and one volume pool for the volume and raft tenants'
 // data roots.
@@ -295,10 +349,22 @@ func waitForEmbeddedRaftTenantFeatures(t *testing.T, n *qrdbnode.Node) {
 	}
 }
 
-// writeHomeRecords creates a role and a user bound to it in tenantID and sets
-// the tenant's enrollment settings, through the node's own services, and
-// returns the keys they occupy.
+// writeHomeRecords is writeHomeIdentity, and sets the tenant's enrollment
+// settings too. It returns the keys all of them occupy.
 func writeHomeRecords(t *testing.T, n *qrdbnode.Node, tenantID string) homeRecords {
+	t.Helper()
+	keys := writeHomeIdentity(t, n, tenantID)
+	ctx := tenant.WithTenantID(context.Background(), tenantID)
+	if _, err := n.Services().TenantEnrollment.SetEKRequired(ctx, tenantID, false); err != nil {
+		t.Fatalf("SetEKRequired(%s): %v", tenantID, err)
+	}
+	return homeRecords{tenantID: tenantID, keys: append(keys, "__sys:enrollment/"+tenantID)}
+}
+
+// writeHomeIdentity creates a role and a user bound to it in tenantID, through
+// the node's own services, and returns the keys they occupy, the user's
+// primary record first.
+func writeHomeIdentity(t *testing.T, n *qrdbnode.Node, tenantID string) []string {
 	t.Helper()
 	ctx := tenant.WithTenantID(context.Background(), tenantID)
 	svc := n.Services()
@@ -314,16 +380,12 @@ func writeHomeRecords(t *testing.T, n *qrdbnode.Node, tenantID string) homeRecor
 	if err != nil {
 		t.Fatalf("CreateUser(%s): %v", tenantID, err)
 	}
-	if _, err := svc.TenantEnrollment.SetEKRequired(ctx, tenantID, false); err != nil {
-		t.Fatalf("SetEKRequired(%s): %v", tenantID, err)
-	}
-	return homeRecords{tenantID: tenantID, keys: []string{
+	return []string{
 		user.PrimaryRecordKey(u.ID),
 		"__sys:user_idx/username/" + tenantID + "/alice",
 		"__sys:roles/id/" + r.ID,
 		"__sys:role_idx/name/" + tenantID + "/reader",
-		"__sys:enrollment/" + tenantID,
-	}}
+	}
 }
 
 // systemShardHolds returns every form of recs' keys the system shard holds:

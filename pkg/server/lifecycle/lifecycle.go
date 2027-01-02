@@ -1598,7 +1598,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			n.Role = routedRoles
 			iamResolver = resolver
 
-			if err := n.buildUserAuthFactorService(ctx, resolver, authStore, infra.AuditLogger, log); err != nil {
+			if err := n.buildUserAuthFactorService(resolver, infra.AuditLogger); err != nil {
 				return nil, err
 			}
 		}
@@ -1686,7 +1686,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		n.Role = routedRoles
 		iamResolver = resolver
 
-		if uafErr := n.buildUserAuthFactorService(ctx, resolver, authStore, infra.AuditLogger, log); uafErr != nil {
+		if uafErr := n.buildUserAuthFactorService(resolver, infra.AuditLogger); uafErr != nil {
 			return nil, uafErr
 		}
 	}
@@ -3202,29 +3202,18 @@ func newMinimalLogger(log *slog.Logger) *logger.Logger {
 	return l
 }
 
-// buildUserAuthFactorService migrates any legacy untenanted auth-factor
-// records into their owning tenants and assigns the tenant-routed M14 service
-// to n.UserAuthFactor.
+// buildUserAuthFactorService assigns the tenant-routed M14 service to
+// n.UserAuthFactor.
 //
 // It is called from BOTH IAM-routing branches — seal-enabled and seal-disabled
 // — for the same reason routing itself is: keyspace isolation is not a
 // property of encryption, and a node with the seal subsystem off still has
 // tenants whose credentials must not resolve each other's logins
 // (go-qrdb#393).
-//
-// legacy is the UNCONFINED shared store, which is exactly what the resolver
-// wraps; the migration reads the flat "__sys:auth/..." keys out of it and
-// writes each record into "{tenant}/__sys:auth/...". It runs inside the
-// service, before the service answers anything — NOT here. This function is
-// called while the shard is still electing, and a linearizable read at that
-// moment fails with "not leader, leader unknown" on a node that is otherwise
-// healthy, which would turn a migration into a failed boot.
-func (n *Node) buildUserAuthFactorService(_ context.Context, resolver tenant.StoreResolver, legacy kvstore.KVStore, trail audit.AuditLogger, log *slog.Logger) error {
+func (n *Node) buildUserAuthFactorService(resolver tenant.StoreResolver, trail audit.AuditLogger) error {
 	svc, err := service.NewRoutingUserAuthFactorService(service.RoutingUserAuthFactorServiceConfig{
 		Resolver:    resolver,
-		LegacyStore: legacy,
 		AuditLogger: trail,
-		Logger:      log,
 	})
 	if err != nil {
 		return &UserAuthFactorServiceError{Err: err}

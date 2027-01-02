@@ -29,7 +29,7 @@ import (
 // sealing is disabled, with no tenant registered: every tenant is unknown,
 // which the resolver treats as a logical-prefix tenant — the ordinary case for
 // a deployment that has not registered tenant metadata. It reads tombstones,
-// which the identity index needs before it claims for a prefix tenant.
+// which a create in a prefix tenant checks.
 func newPrefixTenantServicer(t *testing.T) tenantpkg.TenantServicer {
 	t.Helper()
 	svc, err := tenantpkg.NewKVTenantService(kvstoretest.NewGuardedMemoryStore(), slog.New(slog.DiscardHandler))
@@ -41,8 +41,7 @@ func newPrefixTenantServicer(t *testing.T) tenantpkg.TenantServicer {
 
 // THE DAEMON'S seal-disabled path. With sealing off the caller passes a nil
 // barrier registry, and the served IAM services used to stay the PLAIN stores
-// confined only to "system/" — which select no tenant namespace and do not
-// route by-id through OwningTenant. A tenant caller holding another tenant's
+// confined only to "system/" — which select no tenant namespace. A tenant caller holding another tenant's
 // user id reached the shared primary record instead of its own namespace.
 //
 // This is the same fail-open pkg/server/lifecycle had, in the daemon, and it
@@ -67,7 +66,7 @@ func TestBootstrapUserRoleStores_SealDisabled_StillRoutesByTenant(t *testing.T) 
 
 	// The identity is acme's own (the system-tenant lift was removed, owner
 	// ruling 2026-10-01), so the by-id reach proven below is acme reaching
-	// its OWN record through the identity index, not a system-tenant reach
+	// its OWN record in its own store, not a system-tenant reach
 	// into another tenant.
 	ctx := tenantpkg.WithTenantID(context.Background(), "acme")
 	acme, err := mgmt.servedUserSvc.CreateUser(ctx, &userpkg.CreateUserRequest{WithoutEmailLoginKey: true,

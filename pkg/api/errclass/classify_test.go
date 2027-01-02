@@ -335,7 +335,6 @@ func TestClassify_ServiceConditionsTheTableOnceMissed(t *testing.T) {
 		{"platform backup of a shard whose tenant is gone", &service.BackupShardOwnerUnresolvedError{ShardID: 1000, Err: tenant.ErrTenantNotFound}, PermissionDenied},
 		{"standalone backup restored on a raft node", &service.BackupRunModeMismatchError{BackupID: "b", BackupMode: service.BackupRunModeStandalone, NodeMode: service.BackupRunModeRaft}, FailedPrecondition},
 		{"shard ids on a standalone node", &service.BackupAddressingModeError{Field: "shard_ids", Mode: service.BackupRunModeStandalone}, InvalidArgument},
-		{"factor migration left records behind", &service.FactorMigrationRefusedError{}, FailedPrecondition},
 		{"barrier verb on a seal-disabled node", &service.SealDisabledError{Op: "barrier seal"}, FailedPrecondition},
 		{"credential store for a tenant without a dedicated barrier", &service.NoTenantCredentialStoreError{TenantID: "t"}, FailedPrecondition},
 		{"database store keeps no compaction policy", &service.CompactionPolicyUnavailableError{Database: "d"}, Unprocessable},

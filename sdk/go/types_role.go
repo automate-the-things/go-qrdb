@@ -48,7 +48,7 @@ type UsernameExistsError = user.UsernameExistsError
 type EmailExistsError = user.EmailExistsError
 
 // UserIDExistsError is returned when a store-generated user id collides with
-// an existing identity claim or primary record — reachable from
+// an existing primary record — reachable from
 // WithAtomicIdentity's boot-time create path (go-qrdb#555): two
 // independently seeded nodes racing to create the same deterministic
 // bootstrap account can repeat a generated id.

@@ -20,8 +20,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // The tests in this file drive the read-back that settles an AMBIGUOUS
@@ -30,8 +28,7 @@ import (
 // that have one: DeleteUser's deletion mark (markDeleting) and the
 // LastAuth-only merge (mergeLastAuth). Each read-back has four answers: the
 // read itself failed, the write landed, nothing moved, or someone else
-// committed. They also cover the claim release a failed create performs
-// (releaseClaimAfterFailedCreate) when the identity index refuses it.
+// committed.
 
 // renameUnder commits a display-name change to the user record at key,
 // directly on kv: the interfering writer whose commit a conditional write
@@ -373,61 +370,6 @@ func TestUpdateUser_LastAuthOnlyRefusals(t *testing.T) {
 			id := tc.setup(t, kv, u)
 			_, uErr := svc.UpdateUser(ctx, &UpdateUserRequest{ID: id, LastAuth: &at})
 			tc.check(t, uErr, id)
-		})
-	}
-}
-
-// forgetFaultIndex is a real tenant.IdentityIndex whose Forget fails with
-// forgetErr, so a failed create's claim release can be refused.
-type forgetFaultIndex struct {
-	tenant.IdentityIndex
-	forgetErr error
-	forgets   int
-}
-
-var _ tenant.IdentityIndex = (*forgetFaultIndex)(nil)
-
-func (f *forgetFaultIndex) Forget(_ context.Context, _ tenant.IdentityKind, _, _ string) error {
-	f.forgets++
-	return f.forgetErr
-}
-
-func TestCreateUser_RefusedClaimReleaseIsAudited(t *testing.T) {
-	putErr := errors.New("primary put failed")
-	cases := []struct {
-		name      string
-		forgetErr error
-		// wantLeak is whether the release refusal is a leaked claim, audited
-		// as such. A stale claim is not one: it was already replaced.
-		wantLeak bool
-	}{
-		{name: "index refuses the release", forgetErr: errors.New("index unavailable"), wantLeak: true},
-		{name: "claim already replaced", forgetErr: &tenant.IdentityClaimStaleError{Kind: tenant.IdentityUser, ID: "1"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			kv := &faultKV{memKVStore: newMemKVStore(), failPutPrefix: keyPrefixPrimary, err: putErr}
-			inner, err := newLiveIdentityIndex(kv.memKVStore)
-			if err != nil {
-				t.Fatalf("tenant.NewIdentityIndex: %v", err)
-			}
-			idx := &forgetFaultIndex{IdentityIndex: inner, forgetErr: tc.forgetErr}
-			al := &fakeAuditLogger{}
-			svc, err := NewStore(kv, newTestIDGen(t), WithIdentityIndex(idx), WithAuditLogger(al))
-			if err != nil {
-				t.Fatalf("NewStore: %v", err)
-			}
-
-			_, cErr := svc.CreateUser(context.Background(), &CreateUserRequest{Username: "leak", Email: "leak@example.com"})
-			if !errors.Is(cErr, putErr) {
-				t.Fatalf("CreateUser: want the primary put failure, got %T: %v", cErr, cErr)
-			}
-			if idx.forgets != 1 {
-				t.Fatalf("Forget calls: got %d, want 1", idx.forgets)
-			}
-			if _, leaked := al.findByAction("create_claim_leaked"); leaked != tc.wantLeak {
-				t.Fatalf("create_claim_leaked audited: got %v, want %v", leaked, tc.wantLeak)
-			}
 		})
 	}
 }

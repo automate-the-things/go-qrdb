@@ -47,7 +47,6 @@ import (
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -56,18 +55,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
 )
-
-// newLiveIdentityIndex builds an identity index over store that reads the
-// tenants' tombstones from it, as the daemon's index reads them from its
-// tenant service: an index without a reader refuses a deletable tenant's
-// claim (Codex round 3 on #2075, finding 3).
-func newLiveIdentityIndex(store kvstore.KVStore) (tenant.IdentityIndex, error) {
-	live, err := tenant.NewKVTenantService(store, nil)
-	if err != nil {
-		return nil, err
-	}
-	return tenant.NewIdentityIndex(store, live)
-}
 
 // discardLogger returns a logger this file's assertions never read, mirroring
 // bootstrap_test.go's own helper of the same name -- unexported, and
@@ -196,7 +183,7 @@ func (f *concurrentFakeUsers) CreateUser(_ context.Context, req *user.CreateUser
 // collision (reported authoritatively by the Raft LEADER) and the
 // verifying read's own StaleRead, which a single-process fake cannot model.
 // Tenants/Users are concurrency-safe fakes (the race under test is
-// specifically about ROLES); Roles is a REAL, WithAtomicIdentity role.Store
+// specifically about ROLES); Roles is a REAL role.Store
 // per caller, one per cluster host, exactly as production composes it.
 func TestProvisionTenant_ConcurrentCallersConverge(t *testing.T) {
 	const callers = 3
@@ -228,11 +215,7 @@ func TestProvisionTenant_ConcurrentCallersConverge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewGuardedKVStoreAdapter(host %d): %v", i, err)
 		}
-		idx, err := newLiveIdentityIndex(guarded)
-		if err != nil {
-			t.Fatalf("NewIdentityIndex(host %d): %v", i, err)
-		}
-		svc, err := role.NewStore(guarded, role.WithIdentityIndex(idx), role.WithAtomicIdentity())
+		svc, err := role.NewStore(guarded)
 		if err != nil {
 			t.Fatalf("role.NewStore(host %d): %v", i, err)
 		}

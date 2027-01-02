@@ -43,7 +43,7 @@ func shapedKeys() map[string][]byte {
 		"windows-drive":          []byte(`C:\evil`),
 		"control-chars":          []byte("a\nb\rc\td"),
 		"embedded-nul":           []byte("tenant\x00escape"),
-		"iam-claim-separator":    []byte("acme/__sys:identity_idx/tenant/user/42"),
+		"iam-claim-separator":    []byte("acme/__sys:claim/tenant/user/42"),
 		"long-mixed-content":     long,
 	}
 }

@@ -3135,7 +3135,7 @@ func runStart(f *startFlags) (err error) {
 			// factor" surface the SDK's embedded transport already exposes
 			// (sdk/go/node.go buildLoginOpts). See buildUserAuthFactorServiceOption.
 			if opt, err := buildUserAuthFactorServiceOption(
-				sigCtx, mgmtResult.storeResolver, mgmtResult.legacyFactorStore, complianceAudit, slog.Default(),
+				mgmtResult.storeResolver, complianceAudit,
 			); err == nil {
 				serverOpts = append(serverOpts, opt)
 			} else {
@@ -4610,9 +4610,9 @@ type mgmtBootstrapResult struct {
 	// tenant was created for names no one. Nil when none was available.
 	tenantSvc tenant.TenantServicer
 
-	// legacyFactorStore is the UNCONFINED root store the pre-tenant
-	// auth-factor records live in, handed to the go-qrdb#393 migration.
-	legacyFactorStore kvstore.KVStore
+	// runtimeStore is the UNCONFINED root store storeResolver wraps, reused by
+	// bootstrapAuthEnforcement for the custodian service.
+	runtimeStore kvstore.KVStore
 }
 
 // authBootstrapResult holds the auth enforcement middleware and audit logger
@@ -4736,12 +4736,11 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	//
 	// GUARDED: the boot store is where firstboot creates the built-in roles
 	// and the platform admin, and go-qrdb#555 found that a Raft leadership
-	// change between the identity claim and the record's own first write —
-	// or between any two of the record's own several writes — left a
+	// change between any two of a record's own several writes left a
 	// permanently unrecoverable partial state, because completing OR rolling
 	// back the remainder needs the very leadership that was just lost. The
 	// guarded adapter is what lets role.WithAtomicIdentity /
-	// user.WithAtomicIdentity below commit the claim and every write as ONE
+	// user.WithAtomicIdentity below commit the record and its indexes as ONE
 	// proposal instead. txSvc is threaded in for exactly this; every raft
 	// node this daemon builds constructs one unconditionally
 	// (pkg/server/lifecycle.BuildServices), so this does not newly require
@@ -4787,28 +4786,11 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	if !ok {
 		return nil, &AuthBootstrapError{Step: "boot store atomic", Err: ErrTransactionServiceRequired}
 	}
-	// The placement index lives in the system tenant's identity namespace,
-	// which is exactly what bootStore is confined to — so the bootstrap path
-	// writes its entries to the same physical keys the resolver-backed
-	// readers look them up under. Wiring it here means EVERY user and role
-	// this daemon writes is placed, including the ones firstboot seeds before
-	// a StoreResolver exists. A write path that skipped it would be the same
-	// divergence, one layer down.
-	//
-	// tenantSvc reads the tombstones: the index refuses a deletable tenant's
-	// claim once the tenant is torn down, and every deletable tenant's claim
-	// when there is no tenant service to ask.
-	bootIdentityIndex, err := tenant.NewIdentityIndex(bootStore, tenantSvc)
-	if err != nil {
-		return nil, &AuthBootstrapError{Step: "boot placement index", Err: err}
-	}
-	// WithAtomicIdentity is safe here — and ONLY here, never on a routed
-	// store — because bootIdentityIndex is built with tenant.NewIdentityIndex
-	// over bootStore itself: the claim and every record write this store
-	// makes land in the SAME physical store, by construction, not by
-	// assumption. See role.WithAtomicIdentity / user.WithAtomicIdentity.
+	// WithAtomicIdentity holds both boot stores to one guarded batch for each
+	// create, and to creates in the system tenant, the one bootStore is
+	// confined to.
 	bootUserSvc, err := user.NewStore(bootStore, userIDGen, append([]user.Option{
-		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(bootIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
+		user.WithAuditLogger(auditLogger), user.WithAtomicIdentity()}, userOpts...)...)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot user store", Err: err}
 	}
@@ -4821,7 +4803,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		return nil, &AuthBootstrapError{Step: "boot group role holder revoker", Err: err}
 	}
 	bootRoleSvc, err := role.NewStore(bootStore,
-		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(bootIdentityIndex), role.WithAtomicIdentity(),
+		role.WithAuditLogger(auditLogger), role.WithAtomicIdentity(),
 		role.WithHolderRevoker(role.HolderRevokers(bootHolders, bootGroupHolders)))
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "boot role store", Err: err}
@@ -4875,7 +4857,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// and roleSvc are reached by the admin API for every role/user create
 	// AFTER first-boot too, not only during it, and this is the one
 	// canonical construction bootstrapAuthEnforcement's own runtime store
-	// reuses (mgmtBootstrapResult.legacyFactorStore) rather than building a
+	// reuses (mgmtBootstrapResult.runtimeStore) rather than building a
 	// second guarded adapter over the same underlying KVServicer.
 	// Not re-probed: runtimeKVSvc and bootKVSvc read the SAME shard through
 	// the SAME txSvc, so the capability kvstore.ProbeGuardedBatch already
@@ -4937,13 +4919,6 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		return nil, &AuthBootstrapError{Step: "system store namespace", Err: err}
 	}
 
-	// Same placement index, reached through the system tenant's confined
-	// runtime view: the plain services address the identical keys the boot
-	// services and the routed services do.
-	systemIdentityIndex, err := tenant.NewIdentityIndex(systemStore, tenantSvc)
-	if err != nil {
-		return nil, &AuthBootstrapError{Step: "system placement index", Err: err}
-	}
 	// The boot stores above stay unmetered: first boot is never refused.
 	userQuota, roleQuota, err := lifecycle.IdentityQuotaOptions(tenantSvc, slog.Default())
 	if err != nil {
@@ -4951,7 +4926,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	}
 	userOpts = append(slices.Clone(userOpts), userQuota)
 	userSvc, err := user.NewStore(systemStore, userIDGen, append([]user.Option{
-		user.WithAuditLogger(auditLogger), user.WithIdentityIndex(systemIdentityIndex), user.WithAtomicIdentity()}, userOpts...)...)
+		user.WithAuditLogger(auditLogger), user.WithAtomicIdentity()}, userOpts...)...)
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "user store", Err: err}
 	}
@@ -4964,7 +4939,7 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		return nil, &AuthBootstrapError{Step: "group role holder revoker", Err: err}
 	}
 	roleSvc, err := role.NewStore(systemStore,
-		role.WithAuditLogger(auditLogger), role.WithIdentityIndex(systemIdentityIndex), role.WithAtomicIdentity(), roleQuota,
+		role.WithAuditLogger(auditLogger), role.WithAtomicIdentity(), roleQuota,
 		role.WithHolderRevoker(role.HolderRevokers(holders, groupHolders)))
 	if err != nil {
 		return nil, &AuthBootstrapError{Step: "role store", Err: err}
@@ -4982,8 +4957,8 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 	// ROUTING DOES NOT DEPEND ON THE BARRIER REGISTRY. It used to: with
 	// sealing disabled the caller passes a nil registry, this branch was
 	// skipped, and servedUserSvc/servedRoleSvc stayed the plain stores
-	// confined only to "system/" — which select no tenant namespace and do
-	// not route by-id through OwningTenant. A tenant caller holding another
+	// confined only to "system/" — which select no tenant namespace for a
+	// by-id call. A tenant caller holding another
 	// tenant's user or role id reached the shared primary record instead of
 	// its own namespace. That is the same fail-open pkg/server/lifecycle had,
 	// in the daemon, and keyspace isolation is not a property of encryption.
@@ -5053,9 +5028,9 @@ func bootstrapUserRoleStores(ctx context.Context, bootKVSvc, runtimeKVSvc servic
 		bootUserSvc:    bootUserSvc,
 		bootRoleSvc:    bootRoleSvc,
 
-		storeResolver:     storeResolver,
-		tenantSvc:         tenantSvc,
-		legacyFactorStore: runtimeStore,
+		storeResolver: storeResolver,
+		tenantSvc:     tenantSvc,
+		runtimeStore:  runtimeStore,
 	}, nil
 }
 
@@ -5122,7 +5097,7 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 		}
 	}()
 
-	// The custodian service store, reused from mgmt.legacyFactorStore rather
+	// The custodian service store, reused from mgmt.runtimeStore rather
 	// than built again here: bootstrapUserRoleStores already constructed it
 	// as the ONE guarded adapter over this daemon's runtime KVServicer, and
 	// a second adapter instance over the identical underlying service would
@@ -5130,7 +5105,7 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 	// (go-qrdb#555 owner ruling: "one canonical construction; nothing
 	// duplicated"). It already satisfies kvstore.GuardedBatchKVStore
 	// (go-qrdb#21) for the same reason it does there.
-	runtimeStore := mgmt.legacyFactorStore
+	runtimeStore := mgmt.runtimeStore
 
 	// Per-decision audit rides the SAME tamper-evident chained event log as
 	// every other audited operation, via the decision bridge — one audit

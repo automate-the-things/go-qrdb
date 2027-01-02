@@ -29,9 +29,8 @@ import (
 // They are together because the defect that prompted them was a PARTIAL
 // opcode: pkg/store and both engines in pkg/engine handled opcode 4 while all
 // four state machines here did not, so a node on --sm-type memory applied
-// every other base KV op and failed this one with "unknown opcode: 4". The
-// identity index claims identities with PutIfAbsent, so role creation could
-// not apply and first boot could not complete (go-qrdb#86).
+// every other base KV op and failed this one with "unknown opcode: 4". A
+// role record is created with PutIfAbsent, so role creation could not apply and first boot could not complete (go-qrdb#86).
 //
 // An opcode implemented four times in four files is easy to add three times.
 // Keeping them in one file, and pinning them with the conformance test in
@@ -179,7 +178,7 @@ func (f *FastStateMachine) handlePutIfAbsent(payload []byte, revision uint64) (s
 
 	// SYNCHRONOUS, unlike Put and Delete (owner ruling 2026-08-23,
 	// go-qrdb#94). kv.ResultStored is the answer to "did I win the claim?" —
-	// the identity index uses it to decide that a role id, tenant id or
+	// a store uses it to decide that a role id, tenant id or
 	// single-use token belongs to this caller and to nobody else. A claim
 	// acknowledged but not durable is two holders after a restart, the exact
 	// outcome the guard exists to prevent. Put and Delete keep their

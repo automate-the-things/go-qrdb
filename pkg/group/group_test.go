@@ -29,7 +29,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 type recordingRevoker struct {
@@ -596,7 +595,7 @@ func TestGroupStore_WritesRefuseNonAtomicStore(t *testing.T) {
 	if !ok {
 		t.Fatalf("fixture store is %T, want *kvGroupStore", f.groups)
 	}
-	s := &kvGroupStore{store: nonAtomicKV{KVStore: base.store}, roles: base.roles, revoker: base.revoker, identity: base.identity}
+	s := &kvGroupStore{store: nonAtomicKV{KVStore: base.store}, roles: base.roles, revoker: base.revoker}
 	if _, ok := s.store.(kvstore.AtomicKVStore); ok {
 		t.Fatal("double still satisfies AtomicKVStore")
 	}
@@ -690,31 +689,6 @@ func (f *faultKV) CompareAndDelete(ctx context.Context, key string, expected []b
 		return false, errFault
 	}
 	return f.MemoryKVStore.CompareAndDelete(ctx, key, expected)
-}
-
-// fakeIdentity is an identity index whose answers are set by its fields.
-type fakeIdentity struct {
-	tenant.IdentityIndex
-	token     string
-	recordErr error
-	lookupErr error
-	claim     tenant.Claim
-	held      bool
-	forgetErr error
-	forgot    []string
-}
-
-func (f *fakeIdentity) Record(context.Context, tenant.IdentityKind, string, string) (string, error) {
-	return f.token, f.recordErr
-}
-
-func (f *fakeIdentity) Forget(_ context.Context, _ tenant.IdentityKind, _, token string) error {
-	f.forgot = append(f.forgot, token)
-	return f.forgetErr
-}
-
-func (f *fakeIdentity) Lookup(context.Context, tenant.IdentityKind, string) (tenant.Claim, bool, error) {
-	return f.claim, f.held, f.lookupErr
 }
 
 // stubRoles answers every role lookup with r and err.
@@ -973,63 +947,19 @@ func TestGroupStore_StoreFaults(t *testing.T) {
 	})
 }
 
-func TestGroupStore_IdentityIndex(t *testing.T) {
+// A create whose record cannot be written gives the name back, so the next
+// create of the same name is admitted.
+func TestGroupStore_AFailedCreateReleasesTheName(t *testing.T) {
 	ctx := context.Background()
-	t.Run("record error releases the name", func(t *testing.T) {
-		idx := &fakeIdentity{recordErr: errFault}
-		s := &kvGroupStore{store: kvstore.NewMemoryKVStore(), identity: idx, clock: clocktest.New()}
-		_, err := s.CreateGroup(ctx, &CreateGroupRequest{TenantID: "acme", Name: "eng"})
-		wantErr[*StoreError](t, "record error", err)
-		idx.recordErr = nil
-		if _, err := s.CreateGroup(ctx, &CreateGroupRequest{TenantID: "acme", Name: "eng"}); err != nil {
-			t.Fatalf("create after the record error = %v", err)
-		}
-	})
-	t.Run("failed create forgets its claim", func(t *testing.T) {
-		idx := &fakeIdentity{token: "tok"}
-		fk := newFaultKV()
-		fk.fail["put"] = keyPrefixPrimary
-		s := &kvGroupStore{store: fk, identity: idx, clock: clocktest.New()}
-		_, err := s.CreateGroup(ctx, &CreateGroupRequest{TenantID: "acme", Name: "eng"})
-		wantErr[*StoreError](t, "put fault", err)
-		if !slices.Equal(idx.forgot, []string{"tok"}) {
-			t.Fatalf("forgotten tokens = %v, want [tok]", idx.forgot)
-		}
-	})
-	t.Run("forgetIdentity", func(t *testing.T) {
-		stale := &tenant.IdentityClaimStaleError{Kind: tenant.IdentityGroup, ID: "g1"}
-		for _, tc := range []struct {
-			name     string
-			idx      *fakeIdentity
-			tenantID string
-			check    func(error) bool
-		}{
-			{"lookup error", &fakeIdentity{lookupErr: errFault}, "acme", func(err error) bool { return errors.Is(err, errFault) }},
-			{"not held", &fakeIdentity{}, "acme", func(err error) bool { return err == nil }},
-			{"system tenant", &fakeIdentity{held: true, claim: tenant.Claim{Tenant: tenantid.System, Token: "t"}}, "", func(err error) bool { return err == nil }},
-			{"other tenant", &fakeIdentity{held: true, claim: tenant.Claim{Tenant: "other", Token: "t"}}, "acme", func(err error) bool {
-				var c *tenant.IdentityClaimConflictError
-				return errors.As(err, &c)
-			}},
-			{"stale forget", &fakeIdentity{held: true, claim: tenant.Claim{Tenant: "acme", Token: "t"}, forgetErr: stale}, "acme", func(err error) bool { return err == nil }},
-			{"forget error", &fakeIdentity{held: true, claim: tenant.Claim{Tenant: "acme", Token: "t"}, forgetErr: errFault}, "acme", func(err error) bool { return errors.Is(err, errFault) }},
-		} {
-			s := &kvGroupStore{identity: tc.idx}
-			if err := s.forgetIdentity(ctx, "g1", tc.tenantID); !tc.check(err) {
-				t.Errorf("%s: forgetIdentity = %v", tc.name, err)
-			}
-		}
-	})
-	t.Run("delete reports an identity failure", func(t *testing.T) {
-		idx := &fakeIdentity{}
-		s := &kvGroupStore{store: kvstore.NewMemoryKVStore(), identity: idx, revoker: &recordingRevoker{}, clock: clocktest.New()}
-		g, err := s.CreateGroup(ctx, &CreateGroupRequest{TenantID: "acme", Name: "eng"})
-		if err != nil {
-			t.Fatalf("create: %v", err)
-		}
-		idx.lookupErr = errFault
-		wantErr[*StoreError](t, "delete", s.DeleteGroup(ctx, g.ID))
-	})
+	fk := newFaultKV()
+	fk.fail["put"] = keyPrefixPrimary
+	s := &kvGroupStore{store: fk, clock: clocktest.New()}
+	_, err := s.CreateGroup(ctx, &CreateGroupRequest{TenantID: "acme", Name: "eng"})
+	wantErr[*StoreError](t, "put fault", err)
+	delete(fk.fail, "put")
+	if _, err := s.CreateGroup(ctx, &CreateGroupRequest{TenantID: "acme", Name: "eng"}); err != nil {
+		t.Fatalf("create after the failed create = %v", err)
+	}
 }
 
 func TestGroupStore_RevokeRoleFaults(t *testing.T) {
