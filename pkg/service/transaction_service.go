@@ -164,8 +164,12 @@ func (e *transactionDepthError) Error() string {
 }
 
 // txnDepth is how many levels of nested transactions the branches hold: 0
-// for none. It looks no deeper than protocol.MaxTxnDepth+1 levels, so a
-// hostile request costs a bounded stack.
+// for none. It looks no deeper than protocol.MaxTxnDepth+1 levels, so this
+// check costs a bounded stack however deep the request nests. The bound is
+// this check's own: the decorators ahead of the service (the namespace, quota,
+// SQLite admission and hard-confinement wrappers) walk a request to its full
+// depth before it arrives here, so a transport that decodes nested
+// transactions must bound their depth itself, as the etcd listener does.
 func txnDepth(opSets ...[]Op) int {
 	return txnDepthUpTo(protocol.MaxTxnDepth+1, opSets...)
 }

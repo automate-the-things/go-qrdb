@@ -463,6 +463,14 @@ const SQLDateMicroseconds feature.Feature = "sql-date-microseconds"
 // then the destroy is refused with *feature.NotActiveError.
 const KeyHistoryErase feature.Feature = "key-history-erase"
 
+// EnrollmentEndorsement is enrollment.endorsement_enabled in a tenant's
+// enrollment record (pkg/enrollpolicy). A binary that predates the field drops
+// it when it writes the record for a change of enrollment.ek_required, so the
+// setting is stored only once every member advertises this feature; until then
+// a change that names it is refused with *feature.NotActiveError. Reads and
+// changes of ek_required alone are not gated.
+const EnrollmentEndorsement feature.Feature = "enrollment-endorsement"
+
 // ServingSetPlacement is a tenant's signed placement policy: the record under
 // "__sys:cluster/placement-policy/<tenant>" (see pkg/placementpolicy) naming
 // the nodes that may hold the tenant's Raft groups. It adds no Raft command --
@@ -480,7 +488,7 @@ const ServingSetPlacement feature.Feature = "serving-set-placement"
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package; the feature of a build
 // tag is appended by a file under that tag (data_features.go).
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures, CompactionKeepsMetadata}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues, IndexKeyOrder, IndexKeyOrderRecord, IndexKeyOrderUnique, IndexNameRanges, EtcdTxnReadOptions, IndexUniqueStrict, IndexNameRangesRebuild, SQLDateMicroseconds, KeyHistoryErase, VerifiableLogCosignatures, EnrollmentEndorsement, CompactionKeepsMetadata}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {

@@ -259,6 +259,9 @@ func TestHandleCreateDatabase_Members(t *testing.T) {
 	}{
 		{"tenantId", `"acme"`, http.StatusCreated},
 		{"tenant_id", `"acme"`, http.StatusBadRequest},
+		{"tenantID", `"acme"`, http.StatusBadRequest},
+		{"TENANTID", `"acme"`, http.StatusBadRequest},
+		{"tenantid", `"acme"`, http.StatusBadRequest},
 		{"mode", `"remote"`, http.StatusBadRequest},
 		{"connection", `{"transport":"tcp","address":"db.example.com:63003"}`, http.StatusBadRequest},
 		{"surprise", `1`, http.StatusBadRequest},
@@ -639,6 +642,49 @@ func TestHandleGetDatabase_NilService(t *testing.T) {
 	srv.dispatch(rec, req)
 
 	assertStatus(t, rec, http.StatusNotImplemented)
+}
+
+// TestHandleGetDatabase_InfoPath: GET /v1/databases/{name}/info answers as
+// GET /v1/databases/{name} does, and also for a database named list, whose
+// shorter path is the listing.
+func TestHandleGetDatabase_InfoPath(t *testing.T) {
+	dbSvc := newMockDatabaseService()
+	dbSvc.getFn = func(name string) (*database.DatabaseInfo, error) {
+		switch name {
+		case "missing":
+			return nil, &database.NotFoundError{Name: name}
+		case "dropping":
+			return nil, &database.DroppingError{Name: name}
+		}
+		return &database.DatabaseInfo{Name: name, Backend: database.BackendMemory, Status: database.StatusOpen}, nil
+	}
+	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithDatabaseService(dbSvc))
+	send := func(srv *Server, method, path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.dispatch(rec, httptest.NewRequest(method, path, nil))
+		return rec
+	}
+
+	for name, want := range map[string]int{
+		"orders": http.StatusOK, "missing": http.StatusNotFound, "dropping": http.StatusConflict,
+	} {
+		short, info := send(srv, http.MethodGet, "/v1/databases/"+name), send(srv, http.MethodGet, "/v1/databases/"+name+"/info")
+		assertStatus(t, info, want)
+		if short.Code != info.Code || short.Body.String() != info.Body.String() {
+			t.Errorf("%s: /info answers %d %s, want %d %s", name, info.Code, info.Body, short.Code, short.Body)
+		}
+	}
+
+	rec := send(srv, http.MethodGet, "/v1/databases/list/info")
+	assertStatus(t, rec, http.StatusOK)
+	var resp transport.DatabaseInfo
+	decodeJSON(t, rec, &resp)
+	if resp.Name != "list" {
+		t.Errorf("name = %q, want list", resp.Name)
+	}
+	assertStatus(t, send(srv, http.MethodDelete, "/v1/databases/orders/info"), http.StatusMethodNotAllowed)
+	assertStatus(t, send(NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0"),
+		http.MethodGet, "/v1/databases/orders/info"), http.StatusNotImplemented)
 }
 
 // ---------------------------------------------------------------------------

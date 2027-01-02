@@ -35,10 +35,12 @@ func TestTenantEnrollment_UndecodableAnswer(t *testing.T) {
 }
 
 func TestTenantEnrollment(t *testing.T) {
-	enrollmenttest.Run(t, func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service) enrollmenttest.Client {
+	enrollmenttest.RunRemote(t, func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service, active []string) enrollmenttest.Client {
 		t.Helper()
 		serverTLS, clientTLS := sotest.TLSPair(t)
-		srv := mcpserver.NewServer(newMockKVService(), newMockAdminService(), "127.0.0.1:0",
+		admin := newMockAdminService()
+		admin.activeFeatures = active
+		srv := mcpserver.NewServer(newMockKVService(), admin, "127.0.0.1:0",
 			mcpserver.WithTLS(serverTLS), mcpserver.WithTenantService(tenants), mcpserver.WithTenantEnrollment(svc))
 		if err := srv.Start(); err != nil {
 			t.Fatalf("Start: %v", err)
