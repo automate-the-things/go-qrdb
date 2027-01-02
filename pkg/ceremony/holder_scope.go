@@ -28,7 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/crypto/shamir"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-qrdb/internal/anonreq"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors"
@@ -1473,7 +1473,7 @@ func quorumCaller(ctx context.Context) (key, peerThumb string, anonymous bool) {
 		peerThumb = mtls.Thumbprint(st.PeerCertificates[0].Raw)
 		verified = len(st.VerifiedChains) > 0
 	}
-	if id := auth.IdentityFromContext(ctx); id != nil && id.Subject != "" && !sealedwindow.Anonymous(ctx) {
+	if id := auth.IdentityFromContext(ctx); id != nil && id.Subject != "" && !anonreq.Is(ctx) {
 		return "id\x00" + id.TenantID + "\x00" + id.Subject, peerThumb, false
 	}
 	if verified {
