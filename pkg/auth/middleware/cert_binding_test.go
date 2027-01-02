@@ -31,7 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -115,7 +115,7 @@ func newRealUserStore(t *testing.T) user.UserServicer {
 	if err != nil {
 		t.Fatalf("NewSnowflakeGenerator: %v", err)
 	}
-	svc, err := user.NewStore(kvstore.NewMemoryKVStore(), gen)
+	svc, err := user.NewStore(kvstoretest.NewGuardedMemoryStore(), gen)
 	if err != nil {
 		t.Fatalf("user.NewStore: %v", err)
 	}

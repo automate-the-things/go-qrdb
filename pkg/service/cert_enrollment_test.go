@@ -127,7 +127,7 @@ func newCertEnrollmentProviderOver(t *testing.T, store kvstore.MultiGuardedBatch
 // in-memory store.
 func newCertEnrollmentUserStore(t *testing.T) user.UserServicer {
 	t.Helper()
-	svc, err := user.NewStore(kvstore.NewMemoryKVStore(), dao.NewAtomicIncrementGenerator(1))
+	svc, err := user.NewStore(kvstoretest.NewGuardedMemoryStore(), dao.NewAtomicIncrementGenerator(1))
 	if err != nil {
 		t.Fatalf("user.NewStore: %v", err)
 	}

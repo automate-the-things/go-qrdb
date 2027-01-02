@@ -136,6 +136,12 @@ type AuthFactor struct {
 	// authentication.
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 
+	// ExpiresAt is the time from which the factor no longer exists for a
+	// sign-in: the NotAfter of the certificate binding it was written for. Nil
+	// for a factor that does not expire. It is server-owned: only a binding
+	// write sets it, and an add or a rotation that carries one is refused.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
 	// CreatedBy is the provenance string ("self", "admin", "ceremony").
 	CreatedBy string `json:"created_by,omitempty"`
 }
@@ -143,6 +149,13 @@ type AuthFactor struct {
 // IsActive reports whether the factor is currently usable for login.
 func (f *AuthFactor) IsActive() bool {
 	return f != nil && f.RevokedAt == nil
+}
+
+// IsExpired reports whether the factor carries an ExpiresAt that is at or
+// before now. A factor without one never expires. Expiry is separate from
+// IsActive: it is a property of the record at a given time, never written.
+func (f *AuthFactor) IsExpired(now time.Time) bool {
+	return f != nil && f.ExpiresAt != nil && !now.Before(*f.ExpiresAt)
 }
 
 // Clone returns a deep copy of the factor. Useful when callers need to
@@ -171,6 +184,10 @@ func (f *AuthFactor) Clone() *AuthFactor {
 	if f.RevokedAt != nil {
 		t := *f.RevokedAt
 		out.RevokedAt = &t
+	}
+	if f.ExpiresAt != nil {
+		t := *f.ExpiresAt
+		out.ExpiresAt = &t
 	}
 	return &out
 }

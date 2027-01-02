@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -40,7 +39,7 @@ func newBinderTestUserStore(t *testing.T) user.UserServicer {
 	if err != nil {
 		t.Fatalf("NewSnowflakeGenerator: %v", err)
 	}
-	svc, err := user.NewStore(kvstore.NewMemoryKVStore(), gen)
+	svc, err := user.NewStore(newGuardedMemoryKVStore(), gen)
 	if err != nil {
 		t.Fatalf("user.NewStore: %v", err)
 	}

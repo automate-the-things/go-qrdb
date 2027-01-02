@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -52,7 +53,7 @@ func newReplicatedIdentity(t *testing.T) *replicatedIdentity {
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, err := user.NewStore(kvstore.NewMemoryKVStore(), idgen)
+	users, err := user.NewStore(kvstoretest.NewGuardedMemoryStore(), idgen)
 	if err != nil {
 		t.Fatal(err)
 	}

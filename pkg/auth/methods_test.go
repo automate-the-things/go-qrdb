@@ -19,7 +19,7 @@ import (
 )
 
 func TestBuiltinAuthMethods(t *testing.T) {
-	if got, want := BuiltinAuthMethods(), []string{MethodMTLS, MethodPIV, MethodWebAuthn}; !slices.Equal(got, want) {
+	if got, want := BuiltinAuthMethods(), []string{MethodMTLS, MethodPIV, MethodPKCS11, MethodWebAuthn}; !slices.Equal(got, want) {
 		t.Fatalf("BuiltinAuthMethods() = %v, want %v", got, want)
 	}
 	// The result is a copy: a caller editing it cannot widen the set.
@@ -31,7 +31,7 @@ func TestBuiltinAuthMethods(t *testing.T) {
 }
 
 func TestIsBuiltinAuthMethod(t *testing.T) {
-	for _, known := range []string{MethodMTLS, MethodPIV, MethodWebAuthn} {
+	for _, known := range []string{MethodMTLS, MethodPIV, MethodWebAuthn, MethodPKCS11} {
 		if !IsBuiltinAuthMethod(known) {
 			t.Errorf("IsBuiltinAuthMethod(%q) = false", known)
 		}

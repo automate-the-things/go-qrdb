@@ -95,7 +95,7 @@ func TestSDK_AuthMethodVocabulary_FailsClosedOnWrite(t *testing.T) {
 	var _ *user.UnknownAuthMethodError = (*sdk.UserUnknownAuthMethodError)(nil)
 
 	builtins := sdk.BuiltinAuthMethods()
-	if want := []string{sdk.MethodMTLS, sdk.MethodPIV, sdk.MethodWebAuthn}; !slices.Equal(builtins, want) {
+	if want := []string{sdk.MethodMTLS, sdk.MethodPIV, auth.MethodPKCS11, sdk.MethodWebAuthn}; !slices.Equal(builtins, want) {
 		t.Errorf("BuiltinAuthMethods() = %v, want %v", builtins, want)
 	}
 	for _, m := range builtins {

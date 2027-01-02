@@ -1,0 +1,3 @@
+Changed:
+
+- **BREAKING: a certificate binding writes the account's `mtls` factor (#2705).** `AddCertBinding`, `RemoveCertBinding`, `UpdateUser`, an invitation, a registration and a certificate enrolment change the binding and its factor in one commit, so an account signs in by `mtls` with its bound key and no longer needs a separate `Add`. A key another account of the store already holds as a factor cannot be bound: the write is refused with `*auth.FactorAlreadyExistsError`. A user store needs a `kvstore.MultiGuardedBatchKVStore` to bind a certificate; over any other store the binding is refused with `*user.StoreError`.

@@ -14,16 +14,13 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/factorrecord"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
@@ -65,7 +62,10 @@ import (
 // as the set (commitRemoval, commitRotation), so a failed write leaves
 // neither. On a store with only a single-key guard the plain writes surround
 // the commit, and such a store refuses a hard Delete.
-const userFactorSetPrefix = "__sys:auth/factorsets/"
+//
+// The record, what it counts as active and the planning of those batches are
+// pkg/auth/factorrecord's. This file runs its planners in retry loops, and
+// keeps the single-key commit of a store without multi-guarded batches.
 
 // factorSetCommitAttempts bounds the commit loop. Every refused swap means
 // another change to the same user's factor set committed in between, so
@@ -108,22 +108,8 @@ func (e *FactorSetContendedError) Error() string {
 func (e *FactorSetContendedError) Unwrap() error { return ErrFactorSetContended }
 
 // FactorSetDecodeError is returned when a stored record the factor-set
-// decision depends on cannot be decoded. The decision fails closed: a record
-// whose type cannot be read cannot be shown not to satisfy a condition.
-type FactorSetDecodeError struct {
-	// Key is the record that failed to decode.
-	Key string
-	// Err is the decode failure.
-	Err error
-}
-
-// Error implements error.
-func (e *FactorSetDecodeError) Error() string {
-	return "service: decode " + e.Key + ": " + e.Err.Error()
-}
-
-// Unwrap returns the decode failure.
-func (e *FactorSetDecodeError) Unwrap() error { return e.Err }
+// decision depends on cannot be decoded. The decision fails closed.
+type FactorSetDecodeError = factorrecord.SetDecodeError
 
 // factorSetStore is the guarded surface the factor-set record needs beyond
 // AuthFactorKV. kvstore.AtomicKVStore provides it.
@@ -134,15 +120,7 @@ type factorSetStore interface {
 }
 
 // factorSet is the stored factor-set record.
-type factorSet struct {
-	// Version moves on every committed membership change.
-	Version uint64 `json:"version"`
-	// Active maps each active factor id to its type.
-	Active map[string]auth.AuthFactorType `json:"active,omitempty"`
-	// Sealed marks a set Purge has closed: the user's account is being
-	// deleted, and no factor may be enrolled or rotated in for it again.
-	Sealed bool `json:"sealed,omitempty"`
-}
+type factorSet = factorrecord.Set
 
 // UserAuthFactorPurger removes every factor of a user whose account is being
 // deleted, revoked ones included, and seals the user's factor set against
@@ -152,27 +130,16 @@ type UserAuthFactorPurger interface {
 }
 
 // ErrFactorSetSealed is the sentinel *FactorSetSealedError unwraps to.
-var ErrFactorSetSealed = errors.New("service: factor set sealed")
+var ErrFactorSetSealed = factorrecord.ErrSetSealed
 
 // FactorSetSealedError refuses a change to the factor set of a user whose
 // factors have been purged because the account is being deleted. Nothing was
 // written.
-type FactorSetSealedError struct {
-	// UserID is the user whose factor set is sealed.
-	UserID uint64
-}
-
-// Error implements error.
-func (e *FactorSetSealedError) Error() string {
-	return "service: factor set of user " + strconv.FormatUint(e.UserID, 10) + " is sealed: the account is being deleted"
-}
-
-// Unwrap returns the sentinel error so errors.Is succeeds.
-func (e *FactorSetSealedError) Unwrap() error { return ErrFactorSetSealed }
+type FactorSetSealedError = factorrecord.SetSealedError
 
 // factorSetKey is the factor-set record key of userID.
 func factorSetKey(userID uint64) string {
-	return userFactorSetPrefix + strconv.FormatUint(userID, 10)
+	return factorrecord.SetKey(userID)
 }
 
 // atomicStore returns the store's guarded surface, or nil when it has none.
@@ -244,19 +211,22 @@ func ListAuthFactors(ctx context.Context, svc UserAuthFactorServicer, userID uin
 // it was decoded from, which a commit guards on. raw is nil when no record
 // exists; the set is then version 0 with no committed ids.
 func (s *userAuthFactorService) readFactorSet(ctx context.Context, userID uint64) (set *factorSet, raw []byte, err error) {
-	key := factorSetKey(userID)
-	raw, err = s.getRecord(ctx, key)
-	if err != nil {
-		return nil, nil, err
-	}
-	set = &factorSet{}
-	if len(raw) == 0 {
-		return set, nil, nil
-	}
-	if err := json.Unmarshal(raw, set); err != nil {
-		return nil, nil, &FactorSetDecodeError{Key: key, Err: err}
-	}
-	return set, raw, nil
+	return factorrecord.ReadSet(ctx, recordReader{s}, userID)
+}
+
+// recordReader is the factorrecord.Reader over the service's store.
+type recordReader struct {
+	svc *userAuthFactorService
+}
+
+// Get implements factorrecord.Reader.
+func (r recordReader) Get(ctx context.Context, key string) ([]byte, error) {
+	return r.svc.getRecord(ctx, key)
+}
+
+// List implements factorrecord.Reader.
+func (r recordReader) List(ctx context.Context, prefix string) ([]string, error) {
+	return r.svc.kv.List(ctx, prefix)
 }
 
 // getRecord reads key for a factor-set decision. Unlike the display reads,
@@ -273,41 +243,10 @@ func (s *userAuthFactorService) getRecord(ctx context.Context, key string) ([]by
 
 // liveFactorSet narrows set.Active to the factors of userID active now: every
 // committed id and every id the user index names, each kept only when its
-// primary record exists, belongs to userID and is not revoked. A read failure
-// fails the call; it never counts as "inactive".
+// primary record exists, belongs to userID, is not revoked and has not
+// expired. A read failure fails the call; it never counts as "inactive".
 func (s *userAuthFactorService) liveFactorSet(ctx context.Context, userID uint64, set *factorSet) error {
-	prefix := userIndexPrefix(userID)
-	keys, err := s.kv.List(ctx, prefix)
-	if err != nil {
-		return err
-	}
-	ids := make(map[string]struct{}, len(set.Active)+len(keys))
-	for id := range set.Active {
-		ids[id] = struct{}{}
-	}
-	for _, k := range keys {
-		ids[strings.TrimPrefix(k, prefix)] = struct{}{}
-	}
-	live := make(map[string]auth.AuthFactorType, len(ids))
-	for id := range ids {
-		key := primaryKey(id)
-		raw, err := s.getRecord(ctx, key)
-		if err != nil {
-			return err
-		}
-		if len(raw) == 0 {
-			continue
-		}
-		var f auth.AuthFactor
-		if err := json.Unmarshal(raw, &f); err != nil {
-			return &FactorSetDecodeError{Key: key, Err: err}
-		}
-		if f.UserID == userID && f.IsActive() {
-			live[id] = f.Type
-		}
-	}
-	set.Active = live
-	return nil
+	return factorrecord.LiveSet(ctx, recordReader{s}, userID, set, s.nowFunc())
 }
 
 // commitFactorSet applies change to userID's live factor set and commits the
@@ -354,74 +293,28 @@ func (s *userAuthFactorService) commitFactorSet(ctx context.Context, store facto
 }
 
 // commitEnrollment adds factor, whose primary record add has written as data,
-// to its user's factor set and publishes its index entries in ONE
-// multi-guarded batch. The batch is guarded on the factor-set record the
-// decision was made against, on the primary record still holding data, and on
-// every index entry being absent. A hard Delete commits its own batch over the
-// same primary and factor-set record, so the two serialise: a Delete that
-// lands first leaves this enrollment refused with no index entry written, and
-// one that lands after removes the entries this batch wrote. Writing the
-// indexes after the commit instead would let them outlive a Delete that landed
-// in between, naming a deleted factor and keeping its credential reserved.
+// to its user's factor set and publishes its index entries in the ONE
+// multi-guarded batch factorrecord.PlanEnrollment plans, planning again from
+// fresh reads after every refused guard. Writing the indexes after the commit
+// instead would let them outlive a Delete that landed in between, naming a
+// deleted factor and keeping its credential reserved.
 //
-// It returns the committed version, *auth.FactorNotFoundError when the primary
-// record no longer holds data, and *auth.FactorAlreadyExistsError when an
-// index entry has been claimed since add checked it.
+// It returns the committed version, and otherwise PlanEnrollment's refusal:
+// *auth.FactorNotFoundError when the primary record no longer holds data,
+// *auth.FactorAlreadyExistsError when an index entry has been claimed since
+// add checked it.
 func (s *userAuthFactorService) commitEnrollment(ctx context.Context, store factorBatchStore, factor *auth.AuthFactor, data []byte, cond *auth.FactorAddCondition) (uint64, error) {
-	setKey := factorSetKey(factor.UserID)
-	primary := primaryKey(factor.ID)
-	indexKeys := factorIndexKeys(factor)
 	for range factorSetCommitAttempts {
-		raw, err := s.getRecord(ctx, primary)
+		plan, err := factorrecord.PlanEnrollment(ctx, recordReader{s}, factor, data, cond, s.nowFunc())
 		if err != nil {
 			return 0, err
 		}
-		if !bytes.Equal(raw, data) {
-			return 0, &auth.FactorNotFoundError{FactorID: factor.ID}
-		}
-		for _, key := range indexKeys {
-			owner, err := s.getRecord(ctx, key)
-			if err != nil {
-				return 0, err
-			}
-			if len(owner) > 0 {
-				return 0, &auth.FactorAlreadyExistsError{Type: factor.Type, FactorID: string(owner)}
-			}
-		}
-		set, setRaw, err := s.readFactorSet(ctx, factor.UserID)
-		if err != nil {
-			return 0, err
-		}
-		if set.Sealed {
-			return 0, &FactorSetSealedError{UserID: factor.UserID}
-		}
-		if err := s.liveFactorSet(ctx, factor.UserID, set); err != nil {
-			return 0, err
-		}
-		if cond != nil {
-			if err := checkFactorCondition(set, factor.UserID, factor.Type, *cond); err != nil {
-				return 0, err
-			}
-		}
-		set.Active[factor.ID] = factor.Type
-		set.Version++
-		next, err := json.Marshal(set)
-		if err != nil {
-			return 0, &auth.InvalidFactorError{Reason: "marshal factor set: " + err.Error()}
-		}
-
-		guards := []kvstore.Guard{{Key: setKey, Value: setRaw}, {Key: primary, Value: data}}
-		writes := []kvstore.KV{{Key: setKey, Value: next}}
-		for _, key := range indexKeys {
-			guards = append(guards, kvstore.Guard{Key: key})
-			writes = append(writes, kvstore.KV{Key: key, Value: []byte(factor.ID)})
-		}
-		applied, err := store.PutAllIfAllUnchanged(ctx, guards, writes)
+		applied, err := store.PutAllIfAllUnchanged(ctx, plan.Guards, plan.Writes)
 		if err != nil {
 			return 0, err
 		}
 		if applied {
-			return set.Version, nil
+			return plan.SetVersion, nil
 		}
 	}
 	return 0, &FactorSetContendedError{UserID: factor.UserID, Attempts: factorSetCommitAttempts}
@@ -443,28 +336,5 @@ func (s *userAuthFactorService) commitMembership(ctx context.Context, userID uin
 // checkFactorCondition evaluates cond against the live set an add of a
 // factorType factor for userID is being decided on.
 func checkFactorCondition(set *factorSet, userID uint64, factorType auth.AuthFactorType, cond auth.FactorAddCondition) error {
-	if cond.ExpectedVersion != nil && *cond.ExpectedVersion != set.Version {
-		return &auth.FactorConditionFailedError{
-			UserID:          userID,
-			Type:            factorType,
-			Condition:       auth.FactorConditionExpectedVersion,
-			ExpectedVersion: *cond.ExpectedVersion,
-			CurrentVersion:  set.Version,
-		}
-	}
-	if cond.NoActiveOfType {
-		// Sorted so the factor a refusal names does not depend on map order.
-		for _, id := range slices.Sorted(maps.Keys(set.Active)) {
-			if set.Active[id] == factorType {
-				return &auth.FactorConditionFailedError{
-					UserID:           userID,
-					Type:             factorType,
-					Condition:        auth.FactorConditionNoActiveOfType,
-					CurrentVersion:   set.Version,
-					ExistingFactorID: id,
-				}
-			}
-		}
-	}
-	return nil
+	return factorrecord.CheckCondition(set, userID, factorType, cond)
 }

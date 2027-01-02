@@ -44,15 +44,16 @@ import (
 // discovered that the key has to be the package's own idStringKey encoding,
 // not a caller-built decimal string, and why user.PrimaryRecordKey exists.
 type hubNotifyingKVStore struct {
-	*kvstore.MemoryKVStore
+	*guardedMemoryKVStore
 	hub *watch.Hub
 	rev atomic.Int64
 }
 
 var _ kvstore.AtomicKVStore = (*hubNotifyingKVStore)(nil)
+var _ kvstore.MultiGuardedBatchKVStore = (*hubNotifyingKVStore)(nil)
 
 func newHubNotifyingKVStore(hub *watch.Hub) *hubNotifyingKVStore {
-	return &hubNotifyingKVStore{MemoryKVStore: kvstore.NewMemoryKVStore(), hub: hub}
+	return &hubNotifyingKVStore{guardedMemoryKVStore: newGuardedMemoryKVStore(), hub: hub}
 }
 
 // newSystemUserStore builds a user.UserServicer over the SAME
@@ -102,6 +103,22 @@ func (s *hubNotifyingKVStore) CompareAndSwap(ctx context.Context, key string, ex
 	}
 	rev := s.rev.Add(1)
 	s.hub.NotifyPut([]byte(key), &kv.KeyValue{Key: []byte(key), Value: next, CreateRevision: rev, ModRevision: rev}, nil)
+	return true, nil
+}
+
+// PutAllIfAllUnchanged notifies the hub of each key an applied batch put, at
+// the batch's one revision.
+func (s *hubNotifyingKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	applied, err := s.guardedMemoryKVStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	if err != nil || !applied {
+		return applied, err
+	}
+	rev := s.rev.Add(1)
+	for _, w := range writes {
+		if !w.Delete {
+			s.hub.NotifyPut([]byte(w.Key), &kv.KeyValue{Key: []byte(w.Key), Value: w.Value, CreateRevision: rev, ModRevision: rev}, nil)
+		}
+	}
 	return true, nil
 }
 

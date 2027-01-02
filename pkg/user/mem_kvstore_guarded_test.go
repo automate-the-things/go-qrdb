@@ -49,6 +49,13 @@ func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Gu
 	if m.beforeBatch != nil {
 		m.beforeBatch()
 	}
+	// A user update that also writes a certificate binding's factor commits the
+	// record here instead of by CompareAndSwap, so beforeCAS covers it too.
+	for _, g := range guards {
+		if m.beforeCAS != nil && g.Value != nil {
+			m.beforeCAS(g.Key)
+		}
+	}
 	if m.batchErr != nil {
 		if err := m.batchErr(); err != nil {
 			return false, err
@@ -69,6 +76,10 @@ func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Gu
 		}
 	}
 	for _, w := range writes {
+		if w.Delete {
+			m.data.Delete(w.Key)
+			continue
+		}
 		m.data.Store(w.Key, append([]byte(nil), w.Value...))
 	}
 	return true, nil
