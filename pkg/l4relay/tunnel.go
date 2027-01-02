@@ -348,8 +348,9 @@ func (s *Server) checkPeer(ctx context.Context, cs tls.ConnectionState) error {
 }
 
 // verifyNode proves the peer of cs is a node of trustDomain: it presented a
-// certificate that chains to roots, is valid for usage and carries a node
-// identity of that domain. It returns that certificate.
+// certificate that chains to roots, directly or through the intermediates sent
+// with it, is valid for usage and carries a node identity of that domain. It
+// returns that certificate.
 func verifyNode(cs tls.ConnectionState, roots *x509.CertPool, trustDomain string, usage x509.ExtKeyUsage) (*x509.Certificate, error) {
 	if len(cs.PeerCertificates) == 0 {
 		return nil, errNoPeerCert
@@ -359,9 +360,14 @@ func verifyNode(cs tls.ConnectionState, roots *x509.CertPool, trustDomain string
 		return nil, errNoClusterCA
 	}
 	leaf := cs.PeerCertificates[0]
+	intermediates := x509.NewCertPool()
+	for _, cert := range cs.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
 	if _, err := leaf.Verify(x509.VerifyOptions{
-		Roots:     roots,
-		KeyUsages: []x509.ExtKeyUsage{usage},
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{usage},
 	}); err != nil {
 		return nil, err
 	}

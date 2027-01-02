@@ -73,6 +73,38 @@ func newTestCA(t *testing.T) *testCA {
 	return &testCA{cert: cert, key: key}
 }
 
+// intermediate returns a CA whose certificate ca signed.
+func (ca *testCA) intermediate(t *testing.T) *testCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(3),
+		Subject:               pkix.Name{CommonName: "test-intermediate"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return &testCA{cert: cert, key: key}
+}
+
+// nodeWithChain returns a node's certificate followed by the certificates of
+// the given CAs.
+func (ca *testCA) nodeWithChain(t *testing.T, chain ...*testCA) tls.Certificate {
+	t.Helper()
+	node := ca.node(t)
+	for _, c := range chain {
+		node.Certificate = append(node.Certificate, c.cert.Raw)
+	}
+	return node
+}
+
 func (ca *testCA) pool() *x509.CertPool {
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.cert)
@@ -447,6 +479,47 @@ func TestTunnel_DialWithCallbackCertificateAndSessionCache(t *testing.T) {
 		require.NoError(t, conn.Close())
 		require.NoError(t, waitServed(t, served))
 	}
+}
+
+// TestTunnel_NodeCertificateFromAnIntermediate pins that both ends accept a
+// node whose certificate an intermediate of the cluster CA issued, and that
+// what a peer sends with its certificate is no trust anchor.
+func TestTunnel_NodeCertificateFromAnIntermediate(t *testing.T) {
+	root, foreign := newTestCA(t), newTestCA(t)
+	issuing, foreignIssuing := root.intermediate(t), foreign.intermediate(t)
+
+	t.Run("accepted by both ends", func(t *testing.T) {
+		serverCfg := root.serverConfig(t, Protocols...)
+		serverCfg.Certificates = []tls.Certificate{issuing.nodeWithChain(t, issuing)}
+		addr, served := serveOne(t, t.Context(), serverCfg, &Server{
+			ClusterCAs: root.pool(), TrustDomain: testTrustDomain,
+			Handle: func(_ context.Context, _ Header, conn net.Conn) { _, _ = conn.Write([]byte("x")) },
+		})
+		conn, err := Dial(t.Context(), addr, root.dialConfig(issuing.nodeWithChain(t, issuing)), testHeader())
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(testWait)))
+		_, err = io.ReadFull(conn, make([]byte, 1))
+		require.NoError(t, err)
+		require.NoError(t, waitServed(t, served))
+	})
+
+	t.Run("foreign chain refused", func(t *testing.T) {
+		addr, served := serveOne(t, t.Context(), root.serverConfig(t, Protocols...), &Server{
+			ClusterCAs: root.pool(), TrustDomain: testTrustDomain,
+			Handle: func(context.Context, Header, net.Conn) { t.Error("Handle ran for a node of a foreign CA") },
+		})
+		conn, err := Dial(t.Context(), addr,
+			root.dialConfig(foreignIssuing.nodeWithChain(t, foreignIssuing, foreign)), testHeader())
+		if err == nil {
+			defer func() { _ = conn.Close() }()
+		}
+		var refused *peerError
+		err = waitServed(t, served)
+		require.ErrorAs(t, err, &refused)
+		var unknown x509.UnknownAuthorityError
+		assert.ErrorAs(t, err, &unknown)
+	})
 }
 
 // TestTunnel_UnknownWireVersionRefused pins that peers without a common wire
