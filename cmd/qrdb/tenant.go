@@ -809,7 +809,7 @@ needs no --key. Every other barrier needs one.`,
 
 	cmd.Flags().StringVar(&tenantID, "id", "", "Tenant ID")
 	_ = cmd.MarkFlagRequired("id")
-	cmd.Flags().StringVar(&keyFlag, "key", "", "Base64-encoded barrier credential; none for a barrier with a key reference")
+	cmd.Flags().StringVar(&keyFlag, "key", "", "Base64-encoded barrier credential; leave it out for a barrier with a key reference or with the strategy none")
 
 	return cmd
 }
