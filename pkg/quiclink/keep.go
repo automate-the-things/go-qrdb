@@ -124,8 +124,6 @@ func (e *Endpoint) dialKept(ctx context.Context, addr string) (*Peer, error) {
 		case <-k.done:
 		case <-ctx.Done():
 		case <-e.ctx.Done():
-			// The dial ends too, but a Config.Authorize it runs may take its time.
-			return nil, &EndpointClosedError{}
 		}
 		peer, err := e.leave(ctx, addr, k)
 		switch {
@@ -169,11 +167,16 @@ func (e *Endpoint) join(ctx context.Context, addr string) (k *kept, began bool) 
 }
 
 // leave returns the result of the dial or, when ctx ended first, the typed
-// error. A dial that nobody waits for any more is given up.
+// error. A dial that nobody waits for any more is given up. Every call that
+// joined leaves once.
 func (e *Endpoint) leave(ctx context.Context, addr string, k *kept) (*Peer, error) {
 	e.keep.mu.Lock()
 	defer e.keep.mu.Unlock()
 	k.waiting--
+	if e.ctx.Err() != nil {
+		// The dial ends too, but a Config.Authorize it runs may take its time.
+		return nil, &EndpointClosedError{}
+	}
 	select {
 	case <-k.done:
 		return k.peer, k.err

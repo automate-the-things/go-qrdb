@@ -678,6 +678,37 @@ func TestEndpoint_CloseEndsWhatIsKeptAndLeavesNoGoroutine(t *testing.T) {
 	}
 }
 
+// A call that ends with the endpoint is no longer counted, though the dial it
+// waited for still runs.
+func TestDial_LeavesWhenTheEndpointCloses(t *testing.T) {
+	ca := newTestCA(t)
+	gate, edit := gated()
+	defer close(gate)
+	dialler, acceptor := newParty(t, ca, "dialler", nil, edit), newParty(t, ca, "acceptor", nil)
+	addr := acceptor.Addr().String()
+	got := []<-chan dialled{goDial(testContext(t), dialler, addr), goDial(testContext(t), dialler, addr)}
+	eventually(t, "two calls wait", func() bool { calls, _ := dialler.waiting(addr); return calls == 2 })
+	dialler.next(t)
+	dialler.keep.mu.Lock()
+	k := dialler.keep.byAddr[addr]
+	dialler.keep.mu.Unlock()
+
+	if err := dialler.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var closed *EndpointClosedError
+	for _, call := range got {
+		if d := result(t, call); d.peer != nil || !errors.As(d.err, &closed) {
+			t.Errorf("got %+v, want an *EndpointClosedError", d)
+		}
+	}
+	dialler.keep.mu.Lock()
+	defer dialler.keep.mu.Unlock()
+	if k.waiting != 0 {
+		t.Errorf("%d calls are counted after every one returned", k.waiting)
+	}
+}
+
 func TestConfig_KeepOpen(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cfg             Config
