@@ -579,6 +579,12 @@ you, and every other user is enrolled the ordinary way
 (`qrdb users cert-binding add <id> --cert <pem>`, or
 `POST /users/{id}/cert-bindings`) before their first login.
 
+The setting decides for the `system` tenant only. An account of any other
+tenant always needs an enrolled key: on a node set to `enrolled` too, its
+certificate is refused with 401 until the key is enrolled. **Before upgrading a
+fleet that runs with `enrolled`**, do step 1 below for every tenant: an account
+it prints cannot log in by certificate after the upgrade.
+
 This section is for an **existing** fleet still running with
 `auth.mtls_binding_policy: enrolled` set explicitly (the non-compliant
 opt-out, where an account nobody has enrolled still logs in on its
@@ -716,15 +722,16 @@ withdraw the compromised one.** Withdrawing is refused with a 404 if the
 thumbprint is not one this account holds — that is deliberate, so a typo cannot
 look like a successful withdrawal.
 
-**Careful: under `mtls_binding_policy: enrolled`, withdrawing an account's LAST
-binding opens it back up.** An account with no bindings accepts *any*
+**Careful: under `mtls_binding_policy: enrolled`, withdrawing the LAST binding
+of an account of the `system` tenant opens it back up.** Such an account with no bindings accepts *any*
 certificate from your CA whose CN and OU name it. So withdrawing the only
 binding on an account does not lock it down, it widens it. If your intent is
 "this account should not log in", disable the account
 (`POST /users/{id}/disable`); if your intent is "this key should not log in",
 make sure another key is enrolled first.
 
-**Under `mtls_binding_policy: required` it is the other way round.** An account
+**Under `mtls_binding_policy: required`, and in every other tenant whatever the
+setting, it is the other way round.** An account
 with no live binding cannot log in by certificate at all, so withdrawing the
 last one locks it out rather than opening it. For the bootstrap `admin` in the
 `system` tenant the server refuses that withdrawal outright — **409** on REST,
@@ -754,10 +761,11 @@ closed to everything except its other keys. Withdrawing the last binding is what
 empties the set.
 
 **"auth.mtls_binding_policy is "required" and … has no enrolled certificate
-binding" (401).** The account has no enrolled key, so under `required` its
-certificate cannot log in. Enrol the thumbprint the message quotes. The same
-message ending "names no account" means the certificate's CN and tenant match no
-user at all.
+binding" (401), or, in a tenant other than `system`, "a certificate login of a
+tenant needs an enrolled certificate and … has no enrolled certificate
+binding".** The account has no enrolled key, so its certificate cannot log in.
+Enrol the thumbprint the message quotes. The same message with "names no
+account" means the certificate's CN and tenant match no user at all.
 
 **The node will not start: "the bootstrap admin … could not log in under it".**
 The policy is `required` and the admin has no live binding (or does not exist,

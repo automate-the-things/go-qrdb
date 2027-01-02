@@ -93,7 +93,7 @@ func TestKeyBLogin_AuthenticatesOnEveryRemoteTransport(t *testing.T) {
 // bootKeyBLoginCell boots a standalone node over tk whose TLS listener trusts
 // NO client CA statically: the only path by which a client certificate can
 // ever verify is the dynamic Key B trust pool. It creates tenant acme, a role
-// granting kv:put/kv:get, and a non-enrolled user "alice" in acme, then mints
+// granting kv:put/kv:get, and a user "alice" in acme, then mints and enrols
 // alice's client certificate through the node's own Key B cert enrolment
 // service from a LOCALLY generated CSR (certtest.NewCSR) -- exactly the
 // `certs issue` / `ca issue` path, where the server never sees a private key
@@ -131,14 +131,6 @@ func bootKeyBLoginCell(t *testing.T, tk transportKind) (*node.Node, *x509.CertPo
 	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
 	cfg.Seal.Enabled = true
 	cfg.Seal.Strategy = "none"
-	// This cell is about the Key B dynamic trust pool, not
-	// auth.mtls_binding_policy (go-qrdb#517/#548): "alice" is deliberately
-	// never enrolled (see below), so under the default "required" her
-	// Key-B-issued certificate would be refused as naming no bound
-	// account before Key B's own behavior is ever reached. "enrolled" is
-	// the documented opt-out for exactly an account the policy was never
-	// meant to gate.
-	cfg.Auth.MTLSBindingPolicy = "enrolled"
 
 	cfg.Protocols.REST = tk == restTransport
 	cfg.Protocols.GRPC = tk == grpcTransport
@@ -180,16 +172,13 @@ func bootKeyBLoginCell(t *testing.T, tk transportKind) (*node.Node, *x509.CertPo
 	if err != nil {
 		t.Fatalf("create role: %v", err)
 	}
-	// WithoutEmailLoginKey and no cert-binding enrollment: this account is
-	// never "enrolled" (identity-rbac's term), so it authenticates by
-	// CN+tenant match alone -- exactly what a freshly `certs generate`-issued
-	// certificate relies on.
-	if _, err := svc.User.CreateUser(ctx, &user.CreateUserRequest{
+	alice, err := svc.User.CreateUser(ctx, &user.CreateUserRequest{
 		WithoutEmailLoginKey: true,
 		Username:             "alice",
 		TenantID:             "acme",
 		RoleIDs:              []string{r.ID},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 
@@ -205,6 +194,11 @@ func bootKeyBLoginCell(t *testing.T, tk transportKind) (*node.Node, *x509.CertPo
 	})
 	if err != nil {
 		t.Fatalf("SignCertificate (Key B): %v", err)
+	}
+	// A login of a tenant needs its certificate enrolled on the account.
+	leaf := parseLeaf(t, enrolled.CertPEM)
+	if _, err := svc.User.AddCertBinding(ctx, alice.ID, user.ComputeSPKIThumbprint(leaf), 0); err != nil {
+		t.Fatalf("enrol alice's certificate: %v", err)
 	}
 	bundle := &certtest.Bundle{
 		CertPEM:  enrolled.CertPEM,

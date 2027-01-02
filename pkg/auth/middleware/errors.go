@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // UserDisabledError is returned when an authenticated user account is not in a
@@ -302,10 +303,12 @@ func (e *CertBindingNotPermittedError) Error() string {
 // Like CertBindingNotPermittedError it is an AUTHENTICATION failure: the
 // posture says possession of an enrolled key is the only way a certificate
 // establishes who the caller is, and this caller has no enrolled key to have
-// possessed. Enrolling PresentedThumbprint on the account — or switching the
-// fleet back to "enrolled" — is what turns the refusal into an admission, and
-// the error says so, because the most likely cause is a missed enrolment during
-// a migration rather than an attack.
+// possessed. Every tenant but the system tenant is held to that posture
+// whatever the node's setting is. Enrolling PresentedThumbprint on the account
+// is what turns the refusal into an admission — for the system tenant,
+// switching the node back to "enrolled" does too — and the error says so,
+// because the most likely cause is a missed enrolment during a migration rather
+// than an attack.
 type CertBindingRequiredError struct {
 	Username string
 	TenantID string
@@ -328,6 +331,11 @@ func (e *CertBindingRequiredError) Error() string {
 	why := " names no account"
 	if e.AccountResolved {
 		why = " has no enrolled certificate binding"
+	}
+	if !tenantid.IsSystem(e.TenantID) {
+		return "auth/middleware: a certificate login of a tenant needs an enrolled certificate and " + e.Username +
+			" in tenant " + e.TenantID + why + " (presented " + presented +
+			"; enrol it with users:add_cert_binding)"
 	}
 	return "auth/middleware: auth.mtls_binding_policy is \"required\" and " + e.Username +
 		" in tenant " + e.TenantID + why + " (presented " + presented +

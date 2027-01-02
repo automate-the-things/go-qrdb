@@ -94,9 +94,10 @@ type AuthMiddleware struct {
 	peerStanding *peerstanding.Registry
 	openVerbs    *ratelimit.Registry
 
-	// bindingPolicy is the fleet-wide mTLS enrolment posture
-	// (auth.mtls_binding_policy, go-qrdb#517). Its zero value is
-	// auth.MTLSBindingEnrolled -- the behaviour before the setting existed.
+	// bindingPolicy is the node-wide mTLS enrolment posture
+	// (auth.mtls_binding_policy, go-qrdb#517). It decides for the system
+	// tenant only: bindingPolicyFor is what a certificate login is judged by.
+	// Its zero value is auth.MTLSBindingRequired.
 	bindingPolicy auth.MTLSBindingPolicy
 
 	// strictSeparation is the strict separation-of-duties posture
@@ -356,12 +357,14 @@ func WithUserServiceFallback(u user.UserServicer) Option {
 	}
 }
 
-// WithMTLSBindingPolicy selects the fleet-wide mTLS enrolment posture
-// (auth.mtls_binding_policy). Under auth.MTLSBindingRequired a certificate
-// login is admitted only by presenting a certificate enrolled on the account it
-// names; an account with no bindings, and a certificate naming no account, are
-// refused with *CertBindingRequiredError. The default, auth.MTLSBindingEnrolled,
-// enforces a binding only on accounts that have one.
+// WithMTLSBindingPolicy selects the node-wide mTLS enrolment posture
+// (auth.mtls_binding_policy). Under auth.MTLSBindingRequired, the default, a
+// certificate login is admitted only by presenting a certificate enrolled on
+// the account it names; an account with no bindings, and a certificate naming
+// no account, are refused with *CertBindingRequiredError.
+// auth.MTLSBindingEnrolled enforces a binding only on accounts that have one,
+// and only for the system tenant: a login of any other tenant is held to
+// auth.MTLSBindingRequired whatever is selected here.
 //
 // Selecting "required" is a lockout risk. The composer that selects it must
 // also refuse to boot when the bootstrap admin could not log in under it —
@@ -383,8 +386,9 @@ func WithStrictSeparation(strict bool) Option {
 	}
 }
 
-// MTLSBindingPolicy returns the enrolment posture this middleware enforces.
-// A nil middleware (auth disabled) enforces none and answers the default,
+// MTLSBindingPolicy returns the node-wide enrolment posture, the one this
+// middleware enforces for the system tenant (see WithMTLSBindingPolicy). A nil
+// middleware (auth disabled) enforces none and answers the default,
 // which is auth.MTLSBindingRequired (go-qrdb#548) -- the same zero value
 // m.bindingPolicy itself has when WithMTLSBindingPolicy was never applied, so
 // a nil middleware cannot disagree with a real one about what "unconfigured"
@@ -394,6 +398,22 @@ func (m *AuthMiddleware) MTLSBindingPolicy() auth.MTLSBindingPolicy {
 		return auth.MTLSBindingRequired
 	}
 	return m.bindingPolicy
+}
+
+// bindingPolicyFor returns the enrolment posture a certificate login of
+// tenantID is held to: the node-wide one for the system tenant, and
+// auth.MTLSBindingRequired for every other tenant, whatever its isolation
+// policy.
+//
+// tenantID is the tenant as the authenticator reported it, before
+// tenantid.Normalize. An empty one is a login whose tenant cannot be told, and
+// it is held to auth.MTLSBindingRequired, so this compares with
+// tenantid.System itself: tenantid.IsSystem reads "" as the system tenant.
+func (m *AuthMiddleware) bindingPolicyFor(tenantID string) auth.MTLSBindingPolicy {
+	if tenantID == tenantid.System {
+		return m.bindingPolicy
+	}
+	return auth.MTLSBindingRequired
 }
 
 // StrictSeparation reports whether the middleware gates so role grants and
@@ -623,6 +643,11 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 	// scope resolver and into the audit log is the tenant that was actually
 	// used. Making an absent tenant fail CLOSED instead is a separate
 	// decision; it is not this one, and it does not belong in a fold.
+	//
+	// The certificate enrolment posture is read first: a login that names no
+	// tenant is held to the strict one, and after the fold it could not be
+	// told from a login of the system tenant.
+	bindingPolicy := m.bindingPolicyFor(identity.TenantID)
 	identity.TenantID = tenantid.Normalize(identity.TenantID)
 
 	// Bind the context's tenant to the (already-normalized) identity tenant
@@ -730,14 +755,14 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 				return ctx, nil, &BarrierSealedError{Err: err}
 			}
 			// If user not found, proceed with base identity (no enrichment) --
-			// unless the binding posture is "required", under which a
-			// certificate naming no account is refused.
+			// unless the binding posture for its tenant is "required", under
+			// which a certificate naming no account is refused.
 			var unf *user.UserNotFoundError
 			if errors.As(err, &unf) {
 				if rerr := checkUnresolvedPeerCred(method); rerr != nil {
 					return ctx, nil, rerr
 				}
-				if rerr := checkUnresolvedCertLogin(ctx, identity, method, m.bindingPolicy); rerr != nil {
+				if rerr := checkUnresolvedCertLogin(ctx, identity, method, bindingPolicy); rerr != nil {
 					return ctx, nil, rerr
 				}
 				if rerr := checkUnresolvedUserSubject(identity); rerr != nil {
@@ -778,9 +803,9 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 			// authentication claim, and any path that mints a certificate
 			// naming someone else mints their identity. See checkCertBinding
 			// for what it does and does not enforce -- in particular that an
-			// account with no enrolled bindings authenticates exactly as
-			// before.
-			if cerr := checkCertBinding(ctx, u, method, m.bindingPolicy); cerr != nil {
+			// account with no enrolled bindings is refused, except in the
+			// system tenant of a node set to "enrolled".
+			if cerr := checkCertBinding(ctx, u, method, bindingPolicy); cerr != nil {
 				return ctx, nil, cerr
 			}
 
@@ -845,9 +870,9 @@ func (m *AuthMiddleware) finalizeIdentity(ctx context.Context, identity *auth.Id
 		// No user store: a peer credential's mapped account cannot be
 		// resolved, so the caller is refused rather than admitted unresolved.
 		return ctx, nil, rerr
-	} else if rerr := checkUnresolvedCertLogin(ctx, identity, method, m.bindingPolicy); rerr != nil {
-		// No user store: no account can be resolved, so under the
-		// "required" posture no certificate login can show an enrolment.
+	} else if rerr := checkUnresolvedCertLogin(ctx, identity, method, bindingPolicy); rerr != nil {
+		// No user store: no account can be resolved, so no certificate
+		// login held to the "required" posture can show an enrolment.
 		return ctx, nil, rerr
 	} else if rerr := checkUnresolvedUserSubject(identity); rerr != nil {
 		return ctx, nil, rerr

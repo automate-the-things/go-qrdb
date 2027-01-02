@@ -35,7 +35,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/dao"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // ---------------------------------------------------------------------------
@@ -1070,6 +1073,32 @@ func generateMutualTLS(t *testing.T) *mutualTLSBundle {
 	}
 }
 
+// enrolledClient returns a user store holding the account the bundle's client
+// certificate names, with that certificate's key enrolled.
+func (b *mutualTLSBundle) enrolledClient(t *testing.T) user.UserServicer {
+	t.Helper()
+	gen, err := dao.NewSnowflakeGenerator(1)
+	if err != nil {
+		t.Fatalf("snowflake generator: %v", err)
+	}
+	users, err := user.NewStore(kvstore.NewMemoryKVStore(), gen)
+	if err != nil {
+		t.Fatalf("user store: %v", err)
+	}
+	account, err := users.CreateUser(t.Context(), &user.CreateUserRequest{
+		Username:             "test-client",
+		TenantID:             "tenant-test",
+		WithoutEmailLoginKey: true,
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if _, err := users.AddCertBinding(t.Context(), account.ID, user.ComputeSPKIThumbprint(b.clientCert), 0); err != nil {
+		t.Fatalf("enrol client certificate: %v", err)
+	}
+	return users
+}
+
 // startMutualTLSServer starts a QUIC server configured for mutual TLS.
 func startMutualTLSServer(
 	t *testing.T,
@@ -1099,14 +1128,12 @@ func startMutualTLSServer(
 func TestIntegration_Auth_MutualTLS_Success(t *testing.T) {
 	bundle := generateMutualTLS(t)
 
-	// MTLSAuthenticator reads VerifiedChains from TLS state. This test is
-	// about QUIC mTLS mechanics, exercised with no user store at all, so
-	// "enrolled" is the correct, explicit choice (go-qrdb#548).
+	// MTLSAuthenticator reads VerifiedChains from TLS state.
 	mw := authmw.New(
 		&noopAuthorizer{},
 		authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
 		authmw.WithAuthenticator(auth.NewMTLSAuthenticator()),
-		authmw.WithMTLSBindingPolicy(auth.MTLSBindingEnrolled),
+		authmw.WithUserService(bundle.enrolledClient(t)),
 	)
 
 	env := startMutualTLSServer(t, &mockKVService{}, &mockAdminService{}, bundle,

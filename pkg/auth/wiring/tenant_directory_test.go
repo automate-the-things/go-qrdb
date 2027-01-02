@@ -23,7 +23,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -85,21 +84,20 @@ func tenantCertResponse(t *testing.T, tenants TenantGetter) (int, bool) {
 	t.Helper()
 	const username, tenantID = "alice", "acme"
 	f := newRevocationFixture(t, username, tenantID)
+	alice := &user.User{
+		Username:  username,
+		TenantID:  tenantID,
+		RoleIDs:   []string{testAdminRoleID},
+		Lifecycle: user.LifecycleActive,
+	}
+	alice.AddCertBinding(user.CertBinding{Thumbprint: user.ComputeSPKIThumbprint(f.peer)})
 
 	mw, err := BuildAuthMiddleware(AuthMiddlewareConfig{
-		Enabled:     true,
-		RoleService: adminRoleService(),
-		UserService: &fakeUserService{u: &user.User{
-			Username:  username,
-			TenantID:  tenantID,
-			RoleIDs:   []string{testAdminRoleID},
-			Lifecycle: user.LifecycleActive,
-		}},
+		Enabled:      true,
+		RoleService:  adminRoleService(),
+		UserService:  &fakeUserService{u: alice},
 		CertProvider: f.provider,
 		Tenants:      tenants,
-		// The fixed fake user carries no cert bindings; as in the revocation
-		// tests, "enrolled" is the explicit choice for that reason (#548).
-		MTLSBindingPolicy: auth.MTLSBindingEnrolled,
 	})
 	require.NoError(t, err)
 

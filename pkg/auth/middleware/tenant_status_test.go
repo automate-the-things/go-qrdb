@@ -86,7 +86,9 @@ type credential struct {
 	ctx  func(t *testing.T, tenantID string) context.Context
 }
 
-func statusCredentials() []credential {
+func statusCredentials(t *testing.T) []credential {
+	t.Helper()
+	users := newRealUserStore(t)
 	tokens := tokenAuthenticator{
 		"Bearer acme-tok":   {Subject: "bob", TenantID: "acme"},
 		"Bearer globex-tok": {Subject: "gil", TenantID: "globex"},
@@ -95,13 +97,18 @@ func statusCredentials() []credential {
 		{
 			name: "mtls",
 			m: func(r TenantStatusReader) *AuthMiddleware {
-				// The binding policy is not what this test judges; under the
-				// default the unenrolled certificate is refused before status.
-				return newTestMiddleware(&mockAuthorizer{}, WithAuthenticator(auth.NewMTLSAuthenticator()),
-					WithMTLSBindingPolicy(auth.MTLSBindingEnrolled), WithTenantStatusReader(r))
+				return mtlsMiddleware(users, WithTenantStatusReader(r))
 			},
 			ctx: func(t *testing.T, tenantID string) context.Context {
-				return mtlsContext(mintCert(t, "bob", tenantID, nil, ""))
+				// The certificate is enrolled on the account it names: an
+				// unenrolled one is refused whatever the tenant's status.
+				cert := mintCert(t, "bob", tenantID, nil, "")
+				bob, err := users.GetUserByUsername(context.Background(), tenantID, "bob")
+				if err != nil {
+					bob = createUser(t, users, tenantID, "bob", nil)
+				}
+				enroll(t, users, bob.ID, cert)
+				return mtlsContext(cert)
 			},
 		},
 		{
@@ -121,7 +128,7 @@ func statusCredentials() []credential {
 // one refused after it, and reactivating the tenant restores it. A principal
 // of another, active tenant is unaffected throughout.
 func TestTenantStatus_NonActiveTenantRefusedOnEveryCredential(t *testing.T) {
-	for _, c := range statusCredentials() {
+	for _, c := range statusCredentials(t) {
 		for _, s := range []tenant.Status{tenant.StatusSuspended, tenant.StatusDisabled} {
 			t.Run(c.name+"/"+string(s), func(t *testing.T) {
 				tenants := statusTenants(t)

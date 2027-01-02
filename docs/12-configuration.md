@@ -148,8 +148,9 @@ auth:
   # one setting. "fail-closed" (default) refuses the request; "fail-open"
   # permits it and counts the gap. See the note below before changing it.
   audit_failure_policy: "fail-closed"
-  # Whether EVERY certificate login must present an enrolled key ("required",
-  # the default) or only accounts that enrolled one ("enrolled"). Under
+  # Whether EVERY certificate login of the system tenant must present an
+  # enrolled key ("required", the default) or only accounts that enrolled one
+  # ("enrolled"). Every other tenant's logins always must. Under
   # "required" a node whose bootstrap admin has no certificate binding
   # still boots, but serves ONLY the ceremony status and admin-credential
   # endpoints ("awaiting admin credential") until one binds.
@@ -893,7 +894,7 @@ Configures authentication and role-based access control (RBAC).
 | `pending_user_sweep_interval` | duration | `1m` | no | N/A | How often the leader deletes pending users past their TTL; `off` disables the reaper |
 | `audit_failure_policy` | string | `"fail-closed"` | no | N/A         | **What happens when a gating decision cannot be audited** — the authorization decision and the SO PIN verification alike. See the note below |
 | `cluster_trust_domain` | string | `"qrdb.cluster"` | no | `--cluster-trust-domain` | The cluster's SPIFFE trust domain: the one its node certificates are under (`spiffe://<trust-domain>/node/<raft-address>`), the one the mTLS authenticator **pins**, and the one no tenant may be. The same value on every node. See the note below |
-| `mtls_binding_policy` | string | `"required"` | no     | N/A                | **Whether every certificate login must present an enrolled key** (`"required"`, the default) or only accounts that enrolled one are held to it (`"enrolled"`). See the note below |
+| `mtls_binding_policy` | string | `"required"` | no     | N/A                | **Whether every certificate login of the system tenant must present an enrolled key** (`"required"`, the default) or only accounts that enrolled one are held to it (`"enrolled"`). Every other tenant's logins always must. See the note below |
 | `invitation_ttl`   | string | `"24h"`     | no       | N/A                | How long a `users:invite` token stays redeemable. Positive, at most 7 days |
 | `invitation_require_key_pin` | bool | `false` | no   | N/A                | Refuse any invitation not pinned to the invited user's key            |
 | `registration_mode` | string | `"invite_only"` | no | N/A                | **Node default account registration mode.** `"invite_only"` admits no unauthenticated account creation; `"open"` lets a caller with no credential create their own account (`qrdb register`, the public `Register` verb), which gets only the tenant's built-in `user` role. A tenant may set its own mode (`qrdb tenant registration set <tenant> invite_only\|open\|inherit`, permission `tenants:set_registration`); one that does not inherits this default. The system tenant is always `"invite_only"`. See [identity-rbac/registration.md](identity-rbac/registration.md) |
@@ -985,7 +986,9 @@ such a tenant ID before the tenant exists. The value itself must be a bare host 
   SAN. Set the same value on every node. See
   [certificate-authority/architecture.md](certificate-authority/architecture.md#how-an-issued-certificate-names-its-tenant).
 - **`mtls_binding_policy: "required"` (the default) closes the
-  unenrolled-account hole and is a lockout risk.** Under `"enrolled"`, an
+  unenrolled-account hole and is a lockout risk.** The setting decides for
+  the system tenant only: every other tenant is held to `"required"`
+  whatever it says. Under `"enrolled"`, a system-tenant
   account that has enrolled a certificate binding admits only that key, and
   an account that has not admits any certificate from the CA whose CN and
   tenant name it. `"required"` refuses the second kind — and a certificate

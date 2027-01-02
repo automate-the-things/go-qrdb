@@ -83,15 +83,10 @@ func runGRPCOnBehalf(t *testing.T, ctx context.Context, req any, authn *mockAuth
 		stored = &user.User{ID: obAliceID, Username: "alice", TenantID: "acme", Lifecycle: user.LifecycleActive, RoleIDs: []string{"kv-writer"}}
 	}
 	authz := &capturingAuthorizer{}
-	// This file is about on-behalf forwarding, not auth.mtls_binding_policy
-	// (go-qrdb#517/#548): the stored users here carry no enrolled
-	// certificate binding, and under the default MTLSBindingRequired that
-	// refuses every cert login for them, including the ordinary
-	// (non-forwarded) chain some of these tests also exercise.
-	// MTLSBindingEnrolled is the documented explicit opt-out for an
-	// account policy was never meant to gate here.
-	m := newTestMiddleware(authz, WithAuthenticator(authn), WithUserService(&mockUserServicer{user: stored}),
-		WithMTLSBindingPolicy(auth.MTLSBindingEnrolled))
+	// A forwarded caller presents no certificate of its own here, so its
+	// account needs no binding; one that logs in through the ordinary chain
+	// is stored with the binding of the certificate it presents.
+	m := newTestMiddleware(authz, WithAuthenticator(authn), WithUserService(&mockUserServicer{user: stored}))
 	var ran bool
 	var seen *auth.Identity
 	_, err := m.UnaryInterceptor()(ctx, req, &grpc.UnaryServerInfo{FullMethod: grpcOBMethod},
@@ -248,8 +243,9 @@ func TestGRPCOnBehalf_HalfAnAssertionIsNotForwarded(t *testing.T) {
 	cert, key := obNodeCert(t, obNodeID)
 	req := wrapperspb.String("payload")
 	direct := &mockAuthenticator{name: "mtls", identity: &auth.Identity{Subject: "bob", TenantID: "acme"}}
-	ran, seen, err := runGRPCOnBehalf(t, grpcOnBehalfCtx(t, cert, key, grpcOBMethod, req, forward.MetadataAssertion), req, direct,
-		&user.User{ID: 4200, Username: "bob", TenantID: "acme", Lifecycle: user.LifecycleActive})
+	bob := &user.User{ID: 4200, Username: "bob", TenantID: "acme", Lifecycle: user.LifecycleActive}
+	bob.AddCertBinding(user.CertBinding{Thumbprint: user.ComputeSPKIThumbprint(cert)})
+	ran, seen, err := runGRPCOnBehalf(t, grpcOnBehalfCtx(t, cert, key, grpcOBMethod, req, forward.MetadataAssertion), req, direct, bob)
 	if err != nil || !ran || seen == nil || seen.Subject != auth.UserSubject(4200) || seen.Username != "bob" || isOnBehalfIdentity(seen) {
 		t.Fatalf("interceptor = %v, identity %+v; want the ordinary authenticator's caller", err, seen)
 	}

@@ -31,7 +31,7 @@ import (
 // returned, the binder's success has activated the tenant and the same
 // credential is admitted.
 func TestTenantStatus_ProvisioningRefusedByAuth(t *testing.T) {
-	for _, c := range statusCredentials() {
+	for _, c := range statusCredentials(t) {
 		t.Run(c.name, func(t *testing.T) {
 			// The credentials name acme; acme is the tenant created here.
 			tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())

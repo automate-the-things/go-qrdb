@@ -281,8 +281,8 @@ request's deadline; it runs on its own bound (each attempt cut off at 10s,
 retried with backoff for up to 2 minutes), and a step that still fails leaves
 the pending record for the next unseal or status read to finish. Until the
 account exists, a request made with the admin's certificate is refused — 401
-(`CertBindingRequiredError`) under the default `mtls_binding_policy: required`,
-403 otherwise — so a client that calls straight after the create retries that
+(`CertBindingRequiredError`), whatever `auth.mtls_binding_policy` says — so a
+client that calls straight after the create retries that
 refusal for a few seconds.
 
 **The response is the record the create committed.** The create does not read
