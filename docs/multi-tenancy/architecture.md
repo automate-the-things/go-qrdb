@@ -1936,7 +1936,38 @@ The routing input of the layer-4 passthrough is the SNI (SPEC row
   approval surfaces. The pending-tenant queue is host state, not a qrdb
   entity.
 - **`prefix` provides no cryptographic isolation.**
-- **No in-place isolation change once data exists.**
+- **No in-place isolation change once data exists.** The records that a layer
+  above keeps in the tenant's own store through an opened DAO (SPEC row
+  `tenant-dao-opener`) count as data, and a write at the same time as the
+  change is either seen by it or refused:
+  1. The change looks for data first and is refused when there is some, before
+     anything is written. A tenant that holds data so never notices an attempt.
+  2. It closes the tenant's own store for DAO writes, with one compare-and-set
+     on the record there that says under which epoch the tenant's DAOs write.
+     The closed form keeps the epoch and names the tenant's record as the
+     change read it, by digest.
+  3. It looks for data again, with a linearizable read. Every DAO write, a delete, a batch and a unit of
+     work included, is applied only while that record still holds the open
+     epoch the DAO was opened with, in the same guarded write. So a write
+     before step 2 is found here, and one after it is refused with
+     `tenant.ErrConcurrentUpdate`.
+  4. It commits the tenant's record by compare-and-set against the bytes it
+     read. A change that is refused or loses this step opens the store again
+     under the same epoch.
+  - **The close holds only while the tenant's record is the one it names**, and
+    that is judged by a linearizable read of the record, never by a node's own
+    older copy. An open that finds a close naming an older record takes it away by
+    compare-and-set: under the same epoch when records exist under it,
+    otherwise under a new one, so that the indexes are registered again. A
+    change that is still on its way then fails at step 4, since the record it
+    read is no longer there.
+  - **A change that was interrupted** between steps 2 and 4 leaves the store
+    closed for DAO writes and readable. It held no data at step 1. Asking for
+    the change again finishes it, and any other update of the tenant opens the
+    store.
+  - **A store without an atomic guarded batch** (`kvstore.HasGuardedBatch`)
+    cannot refuse a late write. There the DAO works, and an isolation change is
+    refused until `guarded-writes` is active.
 - **No cross-tenant queries.** Nothing joins across tenants.
 - **No entitlement inference from roles.**
 
