@@ -28,7 +28,8 @@ import (
 // placement policy. It judges nodes by their committed member identity.
 //
 // It asks neither a composer's NodeAttributeSource nor its NodeAdmission:
-// they do not reach this package yet. A tenant whose policy has a selector or
+// Infra carries both, and only the placement store's admission is given them
+// yet. A tenant whose policy has a selector or
 // requires attestation is therefore refused on every node, never admitted
 // unappraised; a tenant with no policy is admitted without an appraisal.
 type servingGate struct {
