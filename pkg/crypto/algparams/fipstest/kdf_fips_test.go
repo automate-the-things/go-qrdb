@@ -29,19 +29,25 @@ import (
 )
 
 // TestNonDefaultKDF_RoundTripsUnderFIPS140Only: a record whose header names
-// HKDF-SHA-512 and HMAC-SHA-512 is written, and read again from its bytes
-// alone, with FIPS 140-only enforced.
+// HKDF and HMAC over SHA-384 or SHA-512 is written, and read again from its
+// bytes alone, with FIPS 140-only enforced.
 func TestNonDefaultKDF_RoundTripsUnderFIPS140Only(t *testing.T) {
 	if !fips140.Enforced() {
 		t.Fatal("this test binary runs with fips140=only")
 	}
+	t.Run("SHA-384", func(t *testing.T) { roundTrip(t, algparams.HKDFSHA384, algparams.HMACSHA384) })
+	t.Run("SHA-512", func(t *testing.T) { roundTrip(t, algparams.HKDFSHA512, algparams.HMACSHA512) })
+}
+
+func roundTrip(t *testing.T, kdf, mac string) {
+	t.Helper()
 	secret := bytes.Repeat([]byte{7}, 32)
 	salt := bytes.Repeat([]byte{9}, 32)
 	plaintext := []byte("a record")
 	written := algparams.Header{
 		AEAD:            algparams.AES256GCM,
-		KDF:             algparams.HKDFSHA512,
-		MAC:             algparams.HMACSHA512,
+		KDF:             kdf,
+		MAC:             mac,
 		KDFOutputLength: 32,
 	}
 
@@ -85,7 +91,7 @@ func TestNonDefaultKDF_RoundTripsUnderFIPS140Only(t *testing.T) {
 	byDefault := written
 	byDefault.KDF = algparams.HKDFSHA256
 	if other, err := byDefault.DeriveKey(secret, salt, string(header)); err != nil || bytes.Equal(other, key) {
-		t.Errorf("HKDF-SHA-256 derives the key of HKDF-SHA-512, or fails: %v", err)
+		t.Errorf("HKDF-SHA-256 derives the key of %s, or fails: %v", kdf, err)
 	}
 	var refused *algparams.UnsupportedAlgorithmError
 	if _, err := (algparams.Header{AEAD: algparams.ChaCha20Poly1305}).NewAEAD(key); !errors.As(err, &refused) || !refused.FIPS {
