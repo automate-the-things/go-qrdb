@@ -607,8 +607,7 @@ project `$(IT_PROJECT)-<feature>-<leg>`, an unsplit feature under
 `integration-cluster`, a code-tier matrix of five legs in parallel
 (`clustering:roll-forward`, `clustering:upgrade`, `clustering:membership`,
 `clustering:rest` and `cluster-verification`), with the feature legs' steps,
-its own 120-minute limit and the `-cluster-<group>` compose project, so a pull
-request that changes code forms a Raft cluster before it merges.
+its own 120-minute limit and the `-cluster-<group>` compose project, so a pull request that changes code forms a Raft cluster before it merges.
 
 Each leg names its own compose project, `IT_PROJECT`, from the run, the
 attempt and the group, under the `qrdb-ci-` prefix. The image is the
@@ -617,7 +616,8 @@ opposite: every leg of a run runs the one image `integration-image` built,
 arguments that change the image and the build context (the commit's tree,
 plus, on a dirty checkout, the diff and the untracked files `.gitignore` does
 not exclude). With `IT_PREBUILT=1`, `make integration-test` builds nothing: it
-requires that tag on the daemon and fails, naming `scripts/ci-image.sh load`,
+requires `IT_IMAGE` (that tag, or in CI the image's ID) on the daemon and
+fails, naming `scripts/ci-image.sh load`,
 when it is not there. So a leg never runs a tree it built itself.
 
 Each leg runs, after the checkout, "Mask the forge credentials", which
@@ -628,9 +628,9 @@ runner; on a self-hosted runner, a pull of the image from the CI registry; when
 nothing was pulled, the download of the `it-image` artifact to
 `$RUNNER_TEMP/it-image`, with one retry;
 `scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"` with
-`IMAGE` and `ID` bound to `integration-image`'s `it_image` and `it_id`, which
-hands the verified image ID (never the tag, which another job on a shared
-daemon can retag) on as `IT_IMAGE`;
+`IMAGE` and `ID` bound to `integration-image`'s `it_image` and `it_id`. The
+load step hands the verified image ID (never the tag, which another job on a
+shared daemon can retag) on as `IT_IMAGE`. Then come
 `make integration-test-features ... IT_PREBUILT=1`, the leg's features;
 and, under `if: always()`, `make docker-down-it`, which removes the
 leg's project and each of its features' projects and never the image. A
@@ -641,7 +641,8 @@ requires those steps in that order, the mask and the disk cleanup running no
 integration one, no rebuild in place of the load, the project name, and the
 `always()`. A hosted runner VM is the job's alone and ends with it; a
 self-hosted runner's daemon is shared, which is why the leg runs the image by
-its verified ID.
+its verified ID. A last step there, `make ci-image-prune`, removes CI images not
+built or tagged for 24 hours.
 
 A feature that selects nothing says so and passes, before any image is built,
 as `integration-test-<feature>` does. On a host, `make integration-test-<feature>`
@@ -671,9 +672,9 @@ is not a feature's.
 aggregate over its legs, `failure` when any leg fails, so one failed leg turns
 the gate red; `ci_tiers_test.go` runs the gate's script with a failed, a
 cancelled and a skipped leg. The job is in the full tier (architecture.md, "CI
-tiers"): every leg shares its full-tier `if:`, so a docs-only or web-only pull
-request, a docs-only push to `main` or a `workflow_dispatch` off `main` skips
-them together and `ci-gate` excuses that skip. Any other push to `main` runs
+tiers"): every leg shares its full-tier `if:`, so a pull request
+that is a draft or changes only docs or only the web console, a docs-only push
+to `main` or a `workflow_dispatch` off `main` skips them together and `ci-gate` excuses that skip. Any other push to `main` runs
 all of them unless a merge-queue run already passed on the same commit; the
 merge queue, the nightly schedule and a dispatch on `main` run all of them. A
 pull request runs them only with the `ci:full` label
