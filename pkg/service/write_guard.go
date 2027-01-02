@@ -110,10 +110,10 @@ type ReplicaAdmitter interface {
 }
 
 // admitReplica asks h, when it gates features, whether a replica of shardID
-// may be added on raftAddr.
-func admitReplica(h any, shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
+// may be added on raftAddr. An admission that ctx ends is refused.
+func admitReplica(ctx context.Context, h any, shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
 	if a, ok := h.(configBoundAdmitter); ok {
-		return a.AdmitReplicaAt(shardID, raftAddr)
+		return a.AdmitReplicaAt(ctx, shardID, raftAddr)
 	}
 	if a, ok := h.(ReplicaAdmitter); ok {
 		return featuregate.ConfigBinding{}, a.AdmitReplica(shardID, raftAddr)
@@ -171,7 +171,7 @@ func staleConfiguration(err error) bool {
 // propose a stop that closes when the gate closes; it waits for that lock
 // only until ctx ends.
 type configBoundAdmitter interface {
-	AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error)
+	AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (featuregate.ConfigBinding, error)
 	CheckConfigBinding(shardID uint64, b featuregate.ConfigBinding) error
 	ProposeBound(ctx context.Context, shardID uint64, b featuregate.ConfigBinding, propose func(stop <-chan struct{}) (pending <-chan struct{}, err error)) error
 }
