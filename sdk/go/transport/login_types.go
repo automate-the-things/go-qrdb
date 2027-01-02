@@ -106,20 +106,30 @@ type FinishLoginRequest struct {
 	MethodMetadata map[string]string `json:"methodMetadata,omitempty"`
 }
 
-// FinishLoginResponse delivers the issued bearer and the resolved
-// identity.
+// FinishLoginResponse delivers the session the host's issuer minted and,
+// after a login, the resolved identity.
 type FinishLoginResponse struct {
 	// Bearer is the opaque token the caller stores and presents on
 	// subsequent requests via SessionClient.ResolveIdentity.
 	Bearer string `json:"bearer"`
 
-	// Identity is the resolved authenticated entity.
+	// Identity is the resolved authenticated entity. Nil on a
+	// LoginClient.Refresh response.
 	Identity *Identity `json:"identity"`
 
 	// ExpiresAt is the bearer's expiry time.
 	ExpiresAt time.Time `json:"expiresAt"`
 
-	// FactorID is the factor that authorised this login.
+	// RefreshToken is the opaque credential LoginClient.Refresh exchanges
+	// for a new session. Empty when the host's issuer minted none.
+	RefreshToken string `json:"refreshToken,omitempty"`
+
+	// RefreshExpiresAt is the refresh token's expiry time, and the zero
+	// time when RefreshToken is empty.
+	RefreshExpiresAt time.Time `json:"refreshExpiresAt,omitzero"`
+
+	// FactorID is the factor that authorised this login. Empty on a
+	// LoginClient.Refresh response.
 	FactorID string `json:"factorID,omitempty"`
 }
 
@@ -146,9 +156,16 @@ type LoginClient interface {
 	BeginLogin(ctx context.Context, req BeginLoginRequest) (*BeginLoginResponse, error)
 
 	// FinishLogin consumes the hardware-signed nonce, resolves the
-	// (Type, LookupKey) tuple to a user, mints a bearer, and returns
-	// both the bearer and the resolved identity.
+	// (Type, LookupKey) tuple to a user, has the host's session issuer
+	// mint a session, and returns the session and the resolved identity.
 	FinishLogin(ctx context.Context, req FinishLoginRequest) (*FinishLoginResponse, error)
+
+	// Refresh hands refreshToken to the host's session issuer and returns
+	// the new session: Bearer, ExpiresAt, RefreshToken and
+	// RefreshExpiresAt. Identity is nil and FactorID is empty, because no
+	// login ran; resolve the new bearer with ResolveIdentity. Returns
+	// InvalidBearerError when the token is unknown, expired or revoked.
+	Refresh(ctx context.Context, refreshToken string) (*FinishLoginResponse, error)
 
 	// Logout invalidates the bearer so subsequent ResolveIdentity calls
 	// return InvalidBearerError.
