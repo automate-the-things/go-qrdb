@@ -212,20 +212,27 @@ func (t *RelationalTable) currentRead(ctx *sqle.Context, ws *WriteSet, key strin
 	if c, ok := ws.currentState(key); ok {
 		return c, nil
 	}
-	if t.mvccSvc == nil {
-		return currentRead{}, &RelationalMVCCUnavailableError{Table: t.def.Name}
-	}
-	var c currentRead
-	kv, err := t.mvccSvc.GetRevision(ctx, key)
-	switch {
-	case err != nil && isNotFound(err):
-	case err != nil:
+	c, err := t.latestState(ctx, key)
+	if err != nil {
 		return currentRead{}, err
-	default:
-		c = currentRead{value: kv.Value, found: true, modRevision: kv.ModRevision}
 	}
 	ws.recordCurrent(key, c)
 	return c, nil
+}
+
+// latestState reads key's latest committed state, recording nothing.
+func (t *RelationalTable) latestState(ctx *sqle.Context, key string) (currentRead, error) {
+	if t.mvccSvc == nil {
+		return currentRead{}, &RelationalMVCCUnavailableError{Table: t.def.Name}
+	}
+	kv, err := t.mvccSvc.GetRevision(ctx, key)
+	switch {
+	case err != nil && isNotFound(err):
+		return currentRead{}, nil
+	case err != nil:
+		return currentRead{}, err
+	}
+	return currentRead{value: kv.Value, found: true, modRevision: kv.ModRevision}, nil
 }
 
 // lockAndRead takes req on keys and returns each key's value as the
@@ -267,12 +274,33 @@ func (t *RelationalTable) lockAndRead(ctx *sqle.Context, keys []string, req lock
 	return out, nil
 }
 
+// rangeReadWriteSet returns the write set a locking range read under prefix
+// runs in, or nil when there is none. It refuses the read at
+// IsolationWrittenReads: the keys it reads are not compared at commit, and a
+// row added under prefix would go unnoticed.
+func (t *RelationalTable) rangeReadWriteSet(ctx *sqle.Context, prefix string) (*WriteSet, error) {
+	active, err := t.activeWriteSet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if active != nil && active.level == IsolationWrittenReads && !active.implicit {
+		return nil, &IsolationRangeReadError{Level: active.level.String(), Prefix: prefix}
+	}
+	return active, nil
+}
+
 // lockingScan is a locking read of every row under prefix: the rows are
 // discovered at the latest committed version (plus the transaction's own
 // buffered and locked keys), locked, and then read again once granted. A
 // row inserted under prefix after the discovery is not locked -- gap locks
 // are out of scope (see docs/row-locking/).
+//
+// Like a plain scan, it is refused at IsolationWrittenReads, before it locks
+// anything (see rangeReadWriteSet).
 func (t *RelationalTable) lockingScan(ctx *sqle.Context, prefix string, req lockRequest) (map[string][]byte, error) {
+	if _, err := t.rangeReadWriteSet(ctx, prefix); err != nil {
+		return nil, err
+	}
 	latest, err := t.kvSvc.Scan(ctx, prefix)
 	if err != nil {
 		return nil, err

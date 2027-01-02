@@ -72,6 +72,10 @@ locked range after the read is a phantom the lock does not prevent. A
 transaction that must exclude phantoms uses `SET qrdb_isolation =
 'written+reads'`, which refuses range reads rather than pretending to cover
 them (see [../sql/engineering.md](../sql/engineering.md#tuning-conflict-detection)).
+A locking read is no exception: inside a transaction at that level a full scan,
+or an index lookup that can match more than one entry, fails with
+`IsolationRangeReadError` before it locks a row, with or without a lock clause.
+So does an `UPDATE` or `DELETE` that has to scan, in either mode.
 
 Locking applies to **relational tables** — the tables `CREATE TABLE` produces.
 The `kv`, entity and collection tables are autocommit-only and have no
@@ -92,6 +96,16 @@ rows matching the pushed-down range for an index lookup, and **every row** for
 a full scan (the engine filters above the table). That is InnoDB's behaviour
 for an unindexed predicate too: lock what you examine.
 
+A locking index lookup — an equality or a range — finds its rows in the **current**
+data, not in the transaction's snapshot: the latest committed index entries
+and rows, the rows the transaction already holds locked as it locked them, and
+its own writes. The condition is applied again to each row as read under its
+lock. So a row that started to match since the snapshot is locked and
+returned, and one that stopped matching, or was deleted, is not returned. A
+row that stops matching while its lock is awaited is not returned either, but
+its lock is kept until the transaction ends. A row that starts to match after
+the lookup is a phantom (see [Key granularity](#key-granularity)).
+
 ### Current reads
 
 A locked row is read at the **latest committed version after the lock is
@@ -101,7 +115,9 @@ commit and then increments the committed value instead of failing its CAS.
 The revision observed at that read becomes the row's commit precondition, and
 every later read of the row in the same transaction is served from it (or from
 the transaction's own buffered write). Rows the transaction reads without a
-lock keep coming from its snapshot.
+lock keep coming from its snapshot. An indexed condition is answered the same
+way: a plain read finds a locked row by the values it was locked with, and
+every other row by the snapshot's.
 
 ## The lock table
 

@@ -140,7 +140,7 @@ predicate so the read — and the lock — touches only the rows you mean.
 
 **A new row appeared in a range you had locked.** Locks cover rows, not gaps.
 If phantoms matter, use `SET qrdb_isolation = 'written+reads'`, which refuses
-range reads rather than silently missing them.
+range reads, locking ones included, rather than silently missing them.
 
 **`FOR UPDATE` on the `kv` table or a collection does nothing.** Those tables
 are autocommit-only; there is no transaction to hold a lock. Use a relational
