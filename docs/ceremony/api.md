@@ -1,6 +1,6 @@
 # Initialization Ceremony — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -32,7 +32,9 @@ share-claim route of its own.
 
 ## Schemas
 
-`POST /v1/ceremony/initialize` — `CeremonyInitializeRequest`:
+`POST /v1/ceremony/initialize` — `CeremonyInitializeRequest`. The object shows
+every field and is not one valid request: the admin inputs exclude each other, so
+do `so_csr_pem` and `so_cert_pem`, and `secret` is for `threshold < 2` only.
 
 ```json
 {
@@ -126,6 +128,10 @@ claims its own envelope) — and the bootstrap admin's credential result:
 `"generated"`), and `admin_key_pem`. `so_cert_pem` is the system SO's signed
 or adopted certificate, set when the request named an SO.
 
+On a node with operator-supplied TLS and no CA key, `tls_cert_pem` is the node's
+own server certificate, `spki_pin` is that certificate's pin and `ca_cert_pem`
+is the configured client CA.
+
 ```json
 { "spki_pin": "…", "ca_cert_pem": "…", "state": "operational",
   "admin_cert_pem": "…", "admin_credential_source": "generated",
@@ -177,8 +183,8 @@ Each method delegates to the method of the same name on `CeremonyServicer`
 | `SignCSRInitResponse` | `CertPEM` |
 
 The transport consumes and zeroes `SOPin` and `UserPin` on every
-`CeremonyInitialize` call, success or failure. Build a new request for each
-attempt.
+`CeremonyInitialize` call, and `SOPin` on every `CeremonySignCSR` call, success or
+failure. Build a new request for each attempt.
 
 Every SDK transport (embedded, REST, gRPC, Unix, QUIC and MCP) implements
 `CeremonyClient` with a compile-time interface assertion.
@@ -207,7 +213,7 @@ none is refused with `*NoAdminCredentialSelectedError`.
 | No PIN backend | 412 | `FAILED_PRECONDITION` |
 | CSR-sign or generate admin path on a node with no CA key (a composer's gRPC registration without `sdk/go/server.WithRegisterCeremonyCA`) | 409 | `FAILED_PRECONDITION` — `*ceremony.AdminCredentialRequiresCAError`, refusal reason `ADMIN_CREDENTIAL_REQUIRES_CA` with metadata `path` (`csr-sign` or `generate`); the SDK rebuilds the typed error on every transport |
 | System SO given in part, with both inputs, matching the admin (by username or key under strict; by key alone, for an SO other than the admin, under standard), without `so_pin`, or with a bad CSR or certificate | 400 | `INVALID_ARGUMENT` — `*ceremony.SystemSORejectedError` |
-| Ceremony already performed | 409 | `FAILED_PRECONDITION` — `ErrAlreadyInitialized` |
+| Ceremony already performed | 409 | `FAILED_PRECONDITION` — `ErrAlreadyInitialized`; on a node that serves the admin-credential retry, `*service.AdminAlreadyBoundError` once the admin's certificate is bound |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 
 ## Versioning

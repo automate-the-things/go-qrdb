@@ -1,6 +1,6 @@
 # Initialization Ceremony — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -400,7 +400,8 @@ with `ErrRestoreFailed`; the fix is the failing read's cause and a restart.
   operational, the barrier records it (`MarkCeremonyOperational`), or the
   barrier is initialized. The check runs under the ceremony's lock, in the
   same critical section as the registration.
-- **Ceremony and firstboot are both idempotent.**
+- **Firstboot is idempotent; the ceremony runs once.** A second
+  `CeremonyService.Initialize` is refused with `ErrAlreadyInitialized`.
 
 ## Error semantics
 
@@ -451,7 +452,8 @@ Holder permissions are listed in
   key and nothing else; `Store` wiping and `Claim` destroying; CA-assigned
   identity; PIN provisioning and fail-closed behaviour.
 - **`pkg/ceremony/share_store_test.go` pins the custody invariants.**
-- **Idempotence tests** for re-running ceremony and firstboot.
+- **Re-run tests**: a second ceremony is refused; firstboot runs again without
+  effect.
 
 ## Observability
 
