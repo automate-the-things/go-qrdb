@@ -23,6 +23,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -133,5 +135,25 @@ func TestCappedRefusesACreateOverTheLimit(t *testing.T) {
 	}
 	if len(page.Policies) != Limit {
 		t.Fatalf("stored policies = %d, want %d", len(page.Policies), Limit)
+	}
+}
+
+func TestOneStoreResolvesEveryTenantToItsStore(t *testing.T) {
+	store := kvstoretest.NewGuardedMemoryStore()
+	for _, id := range []string{Tenant, "globex", ""} {
+		got, err := oneStore{store}.Resolve(t.Context(), id)
+		if err != nil || got != kvstore.KVStore(store) {
+			t.Fatalf("Resolve(%q) = %p, %v, want %p", id, got, err, store)
+		}
+	}
+}
+
+func TestLimitsHoldEveryTenantToThePolicyLimitAlone(t *testing.T) {
+	want := quota.Quotas{MaxABACPolicies: Limit}
+	for _, id := range []string{Tenant, "globex", ""} {
+		got, err := limits{}.Quotas(t.Context(), id)
+		if err != nil || got == nil || *got != want {
+			t.Fatalf("Quotas(%q) = %+v, %v, want %+v", id, got, err, want)
+		}
 	}
 }
