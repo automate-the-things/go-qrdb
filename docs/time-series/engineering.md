@@ -203,9 +203,8 @@ it as a number. REST and MCP take names and gRPC has its own enum
   on the other side.
 - **A client does not know the wire version of its server.** A server of
   version 3 reads a bound of 0 or less as no bound, and its MCP tool rounds a
-  bound that a float64 cannot hold. The
-  SDK transports send such a range in a form that server refuses before its
-  service is called (`sdk/go/transport/internal/tsrange`); the forms are in
+  bound that a float64 cannot hold. The SDK transports send such a range in a
+  form that server refuses before its service is called (`sdk/go/transport/internal/tsrange`); the forms are in
   [api.md](api.md#capability-matrix).
 - **A refusal at apply is an answer.** A committed command that the store
   refuses, a reversed range for one, is answered with that refusal, and the

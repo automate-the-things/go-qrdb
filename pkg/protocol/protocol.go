@@ -2628,9 +2628,9 @@ type TSDeleteParams struct {
 // are taken as they are, 0 included: a caller without a start passes
 // math.MinInt64 and one without an end math.MaxInt64. Without the marker the
 // command has the bytes, and the effect, it had before the marker existed: a
-// startNs of 0 is 1970 and an endNs of 0 is no end. A binary from before the marker ignores it
-// and applies the old rules, so a proposer sets it only once every replica of
-// the group supports the timeseries-compound-keys feature.
+// startNs or an endNs of 0 is a missing bound. A binary from before the marker
+// ignores it and applies the old rules, so a proposer sets it only once every
+// replica of the group supports the timeseries-compound-keys feature.
 func EncodeTSDeleteSeries(metric string, startNs, endNs int64, tags map[string]string, compoundKeys ...bool) ([]byte, error) {
 	metricBytes := []byte(metric)
 

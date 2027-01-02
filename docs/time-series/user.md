@@ -144,7 +144,9 @@ with time-series support (`WITH_QRDB_TS=1`). Confirm with
 **You deleted a series and more went than you expected.** `TSDeleteSeries` with
 no time range deletes the whole series. Pass `start_ns`/`end_ns` to bound it.
 Older versions also dropped a bound of 0 or below, so a delete of points before
-1970 could remove the whole series.
+1970 could remove the whole series. During a rolling upgrade, until
+`timeseries-compound-keys` is active (see below), a delete needs an end and a
+range on one side of 1970; any other is refused. Pass an `end_ns`, or wait.
 Older versions also deleted points of metrics whose name continues after a `:`
 (`disk:0` when you deleted `disk`), and so did retention. In a cluster this
 stops once every node is upgraded and has logged `feature gate: feature
