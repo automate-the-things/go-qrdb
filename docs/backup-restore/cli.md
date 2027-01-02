@@ -1,6 +1,6 @@
 # Backup and Restore — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb backup` — create, list, get, verify, delete and restore
@@ -46,7 +46,7 @@ qrdb backup list --output json
 ## `qrdb backup get <id>`
 
 Show one backup: size, shard count, status, checksum, destination, compression,
-encryption, key provider, duration and any error message. No flags.
+encryption, key provider, duration, any error message and any metadata. No flags.
 
 ```bash
 qrdb backup get 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 --output json
