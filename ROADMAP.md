@@ -210,7 +210,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **transaction-delete-credit** — a delete a transaction applies credits the tenant's storage-byte usage with the value bytes it removed, once — [#2452](../../issues/2452) — open
 - **sdk-dek-provider-reexport** — sdk/go names for the tenant DEK provider seam, its results and its typed errors; consumer go-xkms — [#3294](../../issues/3294), [docs/tenant-dek/](docs/tenant-dek/) — open
 - **sdk-volume-pool-error-reexport** — sdk/go aliases for the refusal of an isolated tenant on a node with no volume pool; consumer go-xkms — [#3322](../../issues/3322), [docs/volume-pools/](docs/volume-pools/) — open
-- **sdk-seal-state-error-reexport** — sdk/go alias for the retryable refusal of a node that cannot confirm the cluster seal state, the same type on every transport; consumer go-xkms — [#2789](../../issues/2789), [docs/barrier-seal/](docs/barrier-seal/) — open
 - **vector-text-ids** — a vector is named by a text ID the caller chooses, beside the 64-bit number; consumer go-quicbaas — [#3560](../../issues/3560), [docs/vectors/](docs/vectors/) — open
 - **tenant-store-watch** — a change notice on the store the tenant resolver gives, so a layer above watches a tenant's own records without a poll; consumer go-quicbaas — [#3565](../../issues/3565), [docs/watch/](docs/watch/) — open
 - **vector-index-ivf-pq** — a namespace can be created with the index type `ivf_pq`; consumer go-quicbaas — [#3561](../../issues/3561), [docs/vectors/](docs/vectors/) — open
