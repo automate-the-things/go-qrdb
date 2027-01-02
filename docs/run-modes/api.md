@@ -1,6 +1,6 @@
 # Run Modes — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Run mode is not itself an API capability — it is the property that determines
@@ -13,8 +13,9 @@ profile, and the shape of a refusal.
 |---|---|---|---|---|---|---|
 | Capabilities (incl. `mode`) | `GET /capabilities` | `Capabilities` | `admin.Capabilities` | `qrdb_capabilities` | `Client.Admin().Capabilities` | `admin:capabilities` |
 
-The response is the **sealed** profile: build tags ∩ run mode ∩ config, plus a
-`mode` field (`standalone` or `raft`). Its fields:
+The response is the node's **effective** profile: build tags ∩ run mode ∩ config,
+narrowed on a raft node to what its `sm_type` serves, plus a `mode` field
+(`standalone` or `raft`). Its fields:
 
 | Field | Meaning |
 |---|---|
@@ -66,9 +67,9 @@ and, for a mode refusal, the remedy **`requires mode: raft`**.
 
 A membership or snapshot call on a standalone node fails in `LocalBackend` with
 `backend.ClusterOperationError` (`backend: cluster operation not supported:
-<op>`). No transport's error classifier maps that type, so it does not take the
-shape below. The per-replica state report fails with `service: replica states
-requires mode: raft`.
+<op>`). It is reported as an internal error, so it does not take the shape
+below. The per-replica state report does take that shape, with the message
+`service: replica states requires mode: raft`.
 
 A standalone daemon does not serve the backup and rebalance services. A call to
 either gets the transport's not-configured answer (REST `501 Not Implemented`).
