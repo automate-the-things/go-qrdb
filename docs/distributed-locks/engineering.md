@@ -1,6 +1,6 @@
 # Distributed Locks — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -197,7 +197,7 @@ configured, which is the registry-less composition.
 | Release whose decrement or delete loses its CAS to a concurrent write | re-reads, re-checks the token and count, retries | n/a |
 | Release that loses all 16 of those rounds | `ErrUnlockContended`; lock stays held | **yes** |
 | `ttl <= 0` | `ErrInvalidTTL` | yes |
-| Empty key | `ErrEmptyKey` | yes |
+| `Lock` or `TryLock` with an empty key | `ErrEmptyKey` | yes |
 | Missing `locks:*` permission | permission denied | **yes** |
 | Barrier sealed | refused | **yes** |
 
@@ -273,8 +273,8 @@ both directions.
 - **Transport resolution**: `lock_scope_test.go` in `pkg/api/{rest,grpc,quic,mcp}`
   asserts that EVERY lock verb resolves through the registry and does not reach
   the singleton, that the registry-less composition still serves the singleton,
-  that a refused resolution propagates rather than falling back, and that a
-  server with neither fails closed. Every verb is covered because an unresolved
+  and that a server with neither fails closed. The REST file also asserts that a
+  refused resolution propagates rather than falling back. Every verb is covered because an unresolved
   verb is an unconfined verb.
 - **No `time.Sleep`.** Blocking acquisition and TTL expiry are driven through
   the watch and clock seams with channels and waitgroups, per the repo rule.

@@ -1,6 +1,6 @@
 # Distributed Locks — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A distributed lock lets one process at a time into a critical section across
@@ -96,8 +96,8 @@ qrdb lock acquire jobs/nightly-report --ttl 300 --wait 60 --timeout 60s
 ```
 
 Set `--timeout` too: on every transport except Unix (the default), its default
-of `10s` otherwise ends the wait early. Over REST a wait cannot exceed 30
-seconds.
+of `10s` otherwise ends the wait early. Over REST and MCP a wait cannot
+exceed 30 seconds.
 
 **Always release, even on failure.**
 
