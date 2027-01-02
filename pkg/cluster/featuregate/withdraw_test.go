@@ -252,7 +252,7 @@ func TestWithdraw_AutoClearAfterRemovalThenActivates(t *testing.T) {
 	}
 
 	store1.advertise(t, 2, "n2:7000", SupportedNames()...) // member 2 restarts to rejoin
-	_, err := g1.AdmitReplicaAt(systemShard, "n2:7000")
+	_, err := g1.AdmitReplicaAt(context.Background(), systemShard, "n2:7000")
 	var untold *UntoldCandidateError
 	if !errors.As(err, &untold) || untold.Feature != f {
 		t.Fatalf("rejoin of removed member 2: err = %v, want *UntoldCandidateError for %s", err, f)
