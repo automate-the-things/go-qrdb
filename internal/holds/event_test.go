@@ -80,7 +80,13 @@ func (r *replicated) Update(ctx context.Context, entries []sm.Entry, results []s
 // the followers.
 func storeOver(t *testing.T, eng *engine.MVCCEngine, followers ...*engine.MVCCEngine) *holds.Store {
 	t.Helper()
-	host := backend.NewLocalBackend(&replicated{MVCCEngine: eng, followers: followers})
+	return storeOn(t, &replicated{MVCCEngine: eng, followers: followers})
+}
+
+// storeOn returns the hold store of a node whose log applies to sm.
+func storeOn(t *testing.T, sm backend.SMAdapter) *holds.Store {
+	t.Helper()
+	host := backend.NewLocalBackend(sm)
 	t.Cleanup(func() { _ = host.Close() })
 	kv, ok := lifecycle.NewKVStoreAdapter(service.NewKVService(host, 1)).(kvstore.AtomicKVStore)
 	if !ok {
@@ -373,6 +379,63 @@ func TestFeed_CompactedGapRaisesTheDifference(t *testing.T) {
 	last := hold("hooli", "billing")
 	place(t, after, last, true)
 	requireEvents(t, l, placed(last))
+}
+
+// endingWatches ends the watch it opened last when told to.
+type endingWatches struct {
+	holds.PrefixWatcher
+	mu  sync.Mutex
+	end context.CancelFunc
+}
+
+func (w *endingWatches) WatchPrefix(ctx context.Context, prefix string, opts ...watch.WatchOption) (watch.Watcher, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	got, err := w.PrefixWatcher.WatchPrefix(ctx, prefix, opts...)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	w.end = cancel
+	return got, nil
+}
+
+// endDuring ends the open watch and runs missed before another can open.
+func (w *endingWatches) endDuring(missed func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.end()
+	missed()
+}
+
+// A store that keeps no revision history cannot supply what was applied
+// between two watches. The feed raises the difference, and goes on, each time
+// its watch ends.
+func TestFeed_WatchEndsOnAStoreWithoutHistory(t *testing.T) {
+	hub := watch.NewHub()
+	t.Cleanup(hub.Close)
+	eng := engine.NewKVEngine(memory.NewStorage(), engine.WithKVWatchHub(hub))
+	s := storeOn(t, eng)
+	if _, err := hub.WatchPrefix(context.Background(), holds.KeyPrefix, watch.WithStartRevision(1)); !errors.Is(err, watch.ErrStartRevisionUnsupported) {
+		t.Fatalf("a start-revision watch = %v, want %v", err, watch.ErrStartRevisionUnsupported)
+	}
+	held := hold("initech", "billing")
+	place(t, s, held, true)
+
+	watches := &endingWatches{PrefixWatcher: hub}
+	l := openFeed(t, watches, s).Listen()
+	for i := range 3 {
+		next, live := hold("t"+strconv.Itoa(i), "billing"), hold("t"+strconv.Itoa(i), "abuse")
+		watches.endDuring(func() {
+			lift(t, s, held, true)
+			place(t, s, next, true)
+		})
+		requireEvents(t, l, lifted(held), placed(next))
+		place(t, s, live, true)
+		requireEvents(t, l, placed(live))
+		held = next
+	}
 }
 
 // A key under the prefix that names no hold raises nothing and stops nothing.

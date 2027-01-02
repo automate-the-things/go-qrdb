@@ -29,6 +29,11 @@ const (
 	// further attempt that delivers nothing doubles it, up to feedBackoffCap.
 	feedBackoff    = 50 * time.Millisecond
 	feedBackoffCap = 5 * time.Second
+	// feedHistoryAttempts is how often in a row the store may refuse to supply
+	// the changes since the last one raised before the feed does without them.
+	// A snapshot recovery refuses while it runs, and has them after it; a store
+	// that keeps no revision history always refuses.
+	feedHistoryAttempts = 3
 	// feedListTimeout bounds one read of the standing holds, so a read that is
 	// never answered cannot stall the feed for good.
 	feedListTimeout = 30 * time.Second
@@ -78,22 +83,28 @@ type PrefixWatcher interface {
 // for a watcher, so nothing here holds up the apply path. When its watch ends
 // (it fell behind, or a snapshot replaced the store) the feed opens another
 // from the revision after the last one it was handed, and the store's history
-// supplies what lies between. Where that history was compacted, the feed
-// raises the difference between the holds it last knew and those that stand:
-// a hold both placed and lifted inside the gap is then not reported.
+// supplies what lies between. Where that history was compacted, or the store
+// keeps none, the feed raises the difference between the holds it last knew
+// and those that stand: a hold both placed and lifted inside the gap is then
+// not reported.
 type Feed struct {
 	watches PrefixWatcher
-	store   *Store
-	logger  *slog.Logger
-	stream  watch.WatchOption
-	cancel  context.CancelFunc
-	done    chan struct{}
+	// keys lists the keys of the standing holds under a prefix.
+	keys   func(ctx context.Context, prefix string) ([]string, error)
+	logger *slog.Logger
+	stream watch.WatchOption
+	cancel context.CancelFunc
+	done   chan struct{}
 
 	// last is the revision up to which every change was raised, and standing
-	// the holds that stand by what was raised. Only OpenFeed, before it starts
-	// the feed's goroutine, and that goroutine touch them.
+	// the holds that stand by what was raised, nil until they were first read.
+	// Only what starts the feed's goroutine, before it does, and that goroutine
+	// touch them.
 	last     int64
 	standing map[ID]struct{}
+	// refused counts the opens in a row that found no history to go on from.
+	// Only the feed's goroutine touches it.
+	refused int
 
 	mu        sync.Mutex
 	ended     bool
@@ -110,23 +121,13 @@ func OpenFeed(ctx context.Context, watches PrefixWatcher, store *Store, logger *
 	if store == nil {
 		return nil, &FeedError{Op: "open", Err: &StoreRequiredError{}}
 	}
-	if logger == nil {
-		logger = slog.Default()
-	}
-	stream, err := watchrev.StreamAs[watch.WatchOption]()
+	f, err := newFeed(store.kv.List, logger)
 	if err != nil {
-		return nil, &FeedError{Op: "open", Err: err}
+		return nil, err
 	}
+	f.watches = watches
 	ctx, cancel := context.WithCancel(ctx)
-	f := &Feed{
-		watches:   watches,
-		store:     store,
-		logger:    logger,
-		stream:    stream,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		listeners: make(map[*Listener]struct{}),
-	}
+	f.cancel = cancel
 	w, err := f.resync(ctx)
 	if err != nil {
 		cancel()
@@ -134,6 +135,25 @@ func OpenFeed(ctx context.Context, watches PrefixWatcher, store *Store, logger *
 	}
 	go f.run(ctx, w)
 	return f, nil
+}
+
+// newFeed returns a feed that is not open yet. It takes listeners, which get
+// their first event once it runs.
+func newFeed(keys func(ctx context.Context, prefix string) ([]string, error), logger *slog.Logger) (*Feed, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	stream, err := watchrev.StreamAs[watch.WatchOption]()
+	if err != nil {
+		return nil, &FeedError{Op: "open", Err: err}
+	}
+	return &Feed{
+		keys:      keys,
+		logger:    logger,
+		stream:    stream,
+		done:      make(chan struct{}),
+		listeners: make(map[*Listener]struct{}),
+	}, nil
 }
 
 // Close stops the feed and waits for it to stop. Its listeners still hand out
@@ -178,20 +198,17 @@ func (f *Feed) raise(ev Event) {
 }
 
 // run raises what w delivers, and what each watch after it does, until ctx
-// ends; then it ends the listeners.
+// ends; then it ends the listeners. A nil w is a watch still to be opened.
 func (f *Feed) run(ctx context.Context, w watch.Watcher) {
 	defer close(f.done)
 	defer f.endListeners()
 	backoff := feedBackoff
 	for {
-		before := f.last
-		if w != nil {
-			f.consume(ctx, w)
-		}
+		delivered := w != nil && f.consume(ctx, w)
 		if ctx.Err() != nil {
 			return
 		}
-		if f.last != before {
+		if delivered {
 			backoff = feedBackoff
 		}
 		if w != nil {
@@ -214,19 +231,21 @@ func (f *Feed) run(ctx context.Context, w watch.Watcher) {
 }
 
 // consume raises the changes w delivers until it or ctx ends, and closes it.
-func (f *Feed) consume(ctx context.Context, w watch.Watcher) {
+// It reports whether w delivered any.
+func (f *Feed) consume(ctx context.Context, w watch.Watcher) (delivered bool) {
 	defer func() { _ = w.Close() }()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return delivered
 		case resp, ok := <-w.Events():
 			if !ok {
-				return
+				return delivered
 			}
 			if len(resp.Events) == 0 {
 				continue
 			}
+			delivered = true
 			for _, change := range resp.Events {
 				f.apply(change)
 			}
@@ -256,16 +275,28 @@ func (f *Feed) apply(change *watch.Event) {
 }
 
 // reopen opens the watch again from the revision after the last one raised,
-// or by resync when the store no longer has the changes since.
+// or by resync when the store no longer has the changes since, when it has
+// refused them feedHistoryAttempts times, or when no watch has stood yet.
 func (f *Feed) reopen(ctx context.Context) (watch.Watcher, error) {
-	w, err := f.watches.WatchPrefix(ctx, KeyPrefix, f.stream, watch.WithStartRevision(f.last+1))
-	if errors.Is(err, watch.ErrCompacted) {
+	if f.standing == nil {
 		return f.resync(ctx)
 	}
-	if err != nil {
+	w, err := f.watches.WatchPrefix(ctx, KeyPrefix, f.stream, watch.WithStartRevision(f.last+1))
+	if err == nil {
+		f.refused = 0
+		return w, nil
+	}
+	if errors.Is(err, watch.ErrStartRevisionUnsupported) {
+		f.refused++
+	}
+	if !errors.Is(err, watch.ErrCompacted) && f.refused < feedHistoryAttempts {
 		return nil, &FeedError{Op: "watch", Err: err}
 	}
-	return w, nil
+	w, err = f.resync(ctx)
+	if err == nil {
+		f.refused = 0
+	}
+	return w, err
 }
 
 // resync opens a watch of the changes from now on, reads the holds that stand
@@ -306,7 +337,7 @@ func (f *Feed) resync(ctx context.Context) (watch.Watcher, error) {
 func (f *Feed) list(ctx context.Context) (map[ID]struct{}, error) {
 	ctx, cancel := context.WithTimeout(ctx, feedListTimeout)
 	defer cancel()
-	keys, err := f.store.kv.List(ctx, KeyPrefix)
+	keys, err := f.keys(ctx, KeyPrefix)
 	if err != nil {
 		return nil, &FeedError{Op: "list", Err: err}
 	}
