@@ -98,20 +98,46 @@ Shipped:
 
 ```json
 { "name": "billing", "backend": "raft",
-  "dataDir": "<install-dir>/data/billing",
   "replicas": 3,
+  "raft": { "clusterMode": "distributed", "stateStorage": "pebble" },
   "protocol": { "mysql": false, "postgresql": true,
-                "etcd": { "enabled": false, "listenAddr": ":2379" } },
-  "barrier": { "enabled": true, "mode": "passphrase",
-               "secret": "correct horse battery" } }
+                "etcd": { "enabled": true, "listenAddr": ":2379",
+                          "advertiseClientUrls": ["https://db.example.com:2379"] } },
+  "sql": { "concurrency": "optimistic" } }
 ```
 
 A request may also carry `tenantId`, as the Go SDK's `TenantDatabaseClient`
 sends it. The server accepts and discards it: the new database belongs to the
-caller's authenticated tenant, whatever tenant the request names. Any other
-member is refused with 400. The REST request has no `mode` and no
-`connection`; the Go SDK's REST client refuses a create that sets either,
-before sending, with a `transport.ConfigError` naming the field.
+caller's authenticated tenant, whatever tenant the request names.
+
+A non-raft database takes a `dataDir` and, over it, a `barrier`:
+
+```json
+{ "name": "secure", "backend": "pebble",
+  "dataDir": "<install-dir>/data/secure",
+  "protocol": { "mysql": false, "postgresql": false },
+  "barrier": { "enabled": true, "mode": "passphrase",
+               "secret": "correct horse battery" } }
+```
+
+`etcd` needs the `raft` backend, and a `listenAddr` when it is enabled. An
+unset `raft.clusterMode` or `replicas` takes the node's `database_defaults`
+([../12-configuration.md](../12-configuration.md#database_defaults)), else
+`none` and `1`; a raft-isolated tenant's database takes `local` instead of
+`none`.
+
+Three fields are not on every transport:
+
+| Field | Taken by |
+|---|---|
+| `dedicatedWal` | REST |
+| `mode` (`embedded`, the default, or `remote`) | QUIC, embedded |
+| `connection` (required by `mode: "remote"`) | QUIC, embedded |
+
+REST and QUIC refuse a field they do not take as unknown. gRPC and the Unix
+socket have no field for any of the three. The Go SDK's
+REST client refuses a create that sets `mode` or `connection` before sending,
+with a `transport.ConfigError` naming the field.
 
 Response — `DatabaseInfo`, which adds `tenantId`, `status`, `shardId`,
 `storageCodec` (absent for the node's default codec) and `dedicatedWal`. A
@@ -200,6 +226,22 @@ its own — see
 
 ### Updates, scale and unseal
 
+The body of each settings update on REST. An update replaces the whole setting:
+a field left out is cleared, except the Raft secrets above and the Raft state
+storage.
+
+| `PATCH /v1/databases/{name}/...` | Body |
+|---|---|
+| `protocol` | `{"mysql": false, "postgresql": true}` |
+| `etcd` | `{"enabled": true, "listenAddr": ":2379", "advertiseClientUrls": ["https://db.example.com:2379"]}` |
+| `raft` | the `DatabaseRaftConfig` fields below, not wrapped in a `raft` key; `clusterMode` is required |
+| `barrier` | `{"enabled": true, "mode": "shamir", "sharesRequired": 3, "sharesTotal": 5}` |
+| `connection` | the `DatabaseConnectionConfig` fields below |
+| `sql` | `{"sql": {"concurrency": "pessimistic"}}` |
+
+On MCP, `qrdb_database_update_etcd` takes `name`, `enabled` and `listen_addr`
+only, so it clears the advertised client URLs.
+
 `PATCH /v1/databases/{name}/compaction` — the database's scheduled-compaction
 policy, off unless set:
 
@@ -222,6 +264,10 @@ travels in the **path**, not the body (`json:"-"` on the request struct).
 
 `POST /v1/databases/{name}/unseal` — carries the unseal `secret`.
 
+`GET /v1/databases/{name}/barrier/status` — returns `sealed`, `strategy`,
+`hardware_backed`, `initialized_at` (absent before the barrier is initialized)
+and `cluster_seal`.
+
 On MCP, `qrdb_database_unseal`'s `secret` and `qrdb_database_create`'s
 `barrier_secret` each take a text form and a `<name>_b64` form, standard
 base64 that carries any bytes exactly; a call carrying both is refused, and
@@ -242,7 +288,7 @@ a database's Raft state never moves. **There is no
 `shardId`**: the cluster issues a database's shard ID at create, it never
 changes, and it is reported only as `DatabaseInfo.shardId`. gRPC reserves
 field 2 (`shard_id`) of `DatabaseRaftConfig`; on the JSON transports the key is
-not a field and is ignored. See
+not a field: a create carrying it is refused, a REST update ignores it. See
 [engineering.md](engineering.md#cluster-wide-shard-ids).
 
 On MCP, `qrdb_database_update_etcd` takes `enabled`, `listen_addr` and
