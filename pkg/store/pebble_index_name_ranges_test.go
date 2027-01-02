@@ -83,8 +83,8 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesSharedRanges(t *testing
 // create carrying IndexCreateOptions.NameRangesRebuild that would rebuild a
 // held index sharing its key range with another held index is refused before
 // anything is cleared, and applies once the other index is dropped; and that
-// one carrying NameRanges alone rebuilds, clearing entries of the other, as
-// the releases that have only that flag do.
+// one carrying NameRanges alone rebuilds, and refills the other with the
+// entries the rebuild clears.
 func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing.T) {
 	for _, pair := range [][2]string{{"a", "a:b"}, {"a:b", "a"}} {
 		name, other := pair[0], pair[1]
@@ -136,8 +136,6 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing
 					apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
 					apply(protocol.EncodeIndexCreateOpts("a", "n", held))
 					apply(protocol.EncodeIndexCreateOpts("a:b", "n", held))
-					// The create of "a:b" cleared the entry of "a" for "b:y".
-					apply(kv.EncodePut([]byte("u/2"), []byte(`{"n":"b:y"}`)))
 					whole("before the rebuild")
 				}
 
@@ -146,10 +144,10 @@ func TestPebbleStateMachine_IndexCreate_NameRangesRefusesAReplacement(t *testing
 				if res := apply(protocol.EncodeIndexCreateOpts(name, "n", opts)); len(res.Data) != 0 {
 					t.Fatalf("rebuild of %q with NameRanges alone: result %q, want it applied", name, res.Data)
 				}
-				// The value of the other index whose entry lies in the range.
-				lost := map[string]string{"a:b": "x", "a": "b:y"}[other]
-				if keys, err := s.indexes[other].Get([]byte(lost)); err != nil || len(keys) != 0 {
-					t.Fatalf("rebuild of %q with NameRanges alone: index %q answers %q with %q (%v), want its entry cleared", name, other, lost, keys, err)
+				for _, v := range []string{"x", "b:y"} {
+					if keys, err := s.indexes[other].Get([]byte(v)); err != nil || len(keys) == 0 {
+						t.Fatalf("rebuild of %q with NameRanges alone: index %q answers %q with %q (%v), want its record", name, other, v, keys, err)
+					}
 				}
 
 				opts.NameRangesRebuild = true

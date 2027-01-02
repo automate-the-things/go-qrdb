@@ -267,10 +267,8 @@ func TestPebbleStateMachine_ReplaceAfterStagedDeleteIsGroupingIndependent(t *tes
 // deletes an indexed record and rescopes its index over the record's
 // prefix with a key-order create in one Update, and wants the index to end
 // as it does when the two apply in separate Updates: without the deleted
-// record's entry. The key-order create backfills from the apply batch, so
-// it sees the staged deletion that committed storage does not hold yet.
-// A create without KeyOrder reads committed storage, as the release before
-// does (docs/SPEC.md index-key-order), in place or staged alike.
+// record's entry. The create backfills from the apply batch, so it sees the
+// staged deletion that committed storage does not hold yet.
 func TestPebbleStateMachine_ReplaceAfterStagedRecordDeleteIsGroupingIndependent(t *testing.T) {
 	del := mustEncode(kv.EncodeDelete([]byte("member/10")))
 	rescope := createCmd("by_color", "hue", protocol.IndexCreateOptions{Rescope: true, KeyPrefix: "member/", KeyOrder: true})

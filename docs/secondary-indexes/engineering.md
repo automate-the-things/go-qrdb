@@ -348,7 +348,7 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   re-create of one that changes nothing stays a no-op. A re-create that would
   rebuild one — at the ordered encoding, another value type or another key
   scope, or as the first `UniqueStrict` create of a unique index — first
-  clears its range, and would delete the other index's entries
+  clears its range, and the other index's entries
   with it. It is refused as a conflict naming that index, before anything is
   cleared (`index.NameRangeReplaceMessage`), when the command carries
   `protocol.IndexCreateOptions.NameRangesRebuild`, the flag
@@ -362,9 +362,10 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   two engines hold no compound index. The refusal names the least-named
   single-field index sharing the range or, with none, the least-named compound
   index. A create without a flag applies as the release before that flag
-  applies it, so members of both releases keep equal state. A drop has no such
-  refusal, and its effect differs per engine: `MVCCEngine` and the Pebble store
-  clear the range of the dropped index, sharers' entries included, while
+  applies it; on the Pebble store that rebuild also refills the other index
+  (`replaceIndex`, below). A drop has no such refusal, and its effect differs
+  per engine: `MVCCEngine` clears the range of the dropped index, sharers'
+  entries included; the Pebble store clears it and refills the sharers;
   `KVEngine` removes only the catalog record (`dropIndexEntries`) and keeps
   the physical entries until a later create or registration of an index clears
   the range they lie in.
@@ -397,18 +398,45 @@ replays unchanged (#1649; `TestEmbeddedKVStore_GuardedBatchUniqueCompoundTuple`)
   create applied, so a restored index keeps the encoding it was written at and
   is never read in the new one before a create rebuilds it. The Pebble state
   machine records a key-order create's definition in the same catalog keys,
-  in the apply batch, and backfills it through the indexed apply batch, so a
-  put earlier in the same `Update` is indexed as it is in a separate one; a
-  create without key order removes the record. Only the revised form adds
-  behaviour: its first create over an ordered index the earlier form built
-  rebuilds it so its definition is recorded, and the Pebble state machine
-  stages the clear and backfill of an ordered create in the apply batch, keeps
-  a later create of that index in the same `Update` in that batch, and on a
-  failed commit puts back the definition and instance the index had before.
+  in the apply batch; a create without key order removes the record. Every
+  create, whatever its form, checks for duplicates and backfills through the
+  indexed apply batch (`replaceIndex` in `pkg/store/pebble_index_replace.go`,
+  the one place a create or a drop clears or refills an index's key range).
+  It sees each delete and put an earlier entry of the same `Update` staged, so
+  the index holds an entry for every live record and none for a deleted one,
+  and the result does not depend on how the log is grouped into `Update`s.
+  The entries are staged in the apply batch or, when nothing in the `Update`
+  stands in the way, committed ahead of it in bounded chunks over a backup of
+  the entries they replace, which a failed commit and a reopen after a crash
+  put back. On the Pebble store every create, rebuild and drop also refills
+  the indexes whose key range overlaps the one it clears, each at the
+  definition it holds and from the same records: an index sharing the range
+  of a replaced one is never left published without its entries. Entries of
+  `a` and `a:b` can be the same key, so the store clears the range of the
+  shortest of the names and refills all the indexes under it, the created
+  one first and the others in name order. An index whose own refill fails is
+  withdrawn, its catalog record included, and the error is logged; it answers
+  as an index that does not exist until it is created again. Only the revised
+  form adds behaviour: its first create over an
+  ordered index the earlier form built rebuilds it so its definition is
+  recorded, and the Pebble state machine always stages the clear and backfill
+  of its text create in the apply batch, keeps a later create of that index in
+  the same `Update` in that batch, and on a failed commit puts back the
+  definition and instance the index had before.
   The Pebble state machine removes the record on drop and restores the
   recorded indexes on `Open` and `RecoverFromSnapshot`, replacing an instance
   built at another encoding and withdrawing an instance with no record that
-  had one or is ordered, whichever form built it. The
+  had one or is ordered, whichever form built it. `RecoverFromSnapshot` stages
+  the clear of the store, the snapshot's keys and the entries of every index
+  held here that has no record in the snapshot and is not ordered, refilled
+  from the snapshot's records at the definition held, in one batch. A recovery
+  that fails before the commit of that batch changes nothing: the records, the
+  indexes and every handle answer as before. Before the commit it closes every
+  published handle, so a caller that kept one gets `index.ClosedError` and
+  writes no entry into the restored store; after it, fresh instances are
+  published. When the commit or a step after it fails, no index is published
+  and the store refuses every read, `Update`, hash and snapshot with the cause,
+  until a later `RecoverFromSnapshot` or `Open` succeeds. The
   `KVEngine` entity-registration path (`RegisterEntityType`, which
   `sdk.NewEmbeddedKVStore` uses) builds its local indexes at
   `index.TextEncodingVersion`; `index.IndexManager.RegisterIndexes` stays at
