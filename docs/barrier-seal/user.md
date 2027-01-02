@@ -1,6 +1,6 @@
 # Barrier and Seal — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The barrier is what encrypts your data at rest. Sealed, the database refuses
@@ -106,7 +106,7 @@ separately, after the system is up, by the tenant admin with
 
 ```bash
 qrdb init --so-pin-file <so-pin-file> --user-pin-file <user-pin-file> \
-  --barrier-strategy passphrase --passphrase '<passphrase>'
+  --barrier-strategy passphrase --passphrase '<passphrase>' --admin-csr admin.csr
 qrdb barrier status
 ```
 
