@@ -164,7 +164,7 @@ func (h *bindingHost) GroupMembership(shardID uint64) (featuregate.GroupMembersh
 }
 
 func (h *bindingHost) AdmitReplica(shardID uint64, raftAddr string) error {
-	_, err := h.AdmitReplicaAt(shardID, raftAddr)
+	_, err := h.AdmitReplicaAt(context.Background(), shardID, raftAddr)
 	return err
 }
 
@@ -179,8 +179,8 @@ func (h *bindingHost) ProposeBound(ctx context.Context, shardID uint64, b featur
 	return h.gate.ProposeBound(ctx, shardID, b, propose)
 }
 
-func (h *bindingHost) AdmitReplicaAt(shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
-	id, err := h.gate.AdmitReplicaAt(shardID, raftAddr)
+func (h *bindingHost) AdmitReplicaAt(ctx context.Context, shardID uint64, raftAddr string) (featuregate.ConfigBinding, error) {
+	id, err := h.gate.AdmitReplicaAt(ctx, shardID, raftAddr)
 	h.mu.Lock()
 	pause := raftAddr == h.pauseAddr && !h.paused
 	if pause {
@@ -525,10 +525,10 @@ func TestGate_AdmitReplicaAtBindsOnlyTheSystemShard(t *testing.T) {
 	c := cluster.Member{NodeID: 4, Address: "n4:1", ReleaseVersion: "0.60.0-alpha"}
 	h := newBindingHost(t, c)
 	want := featuregate.ConfigBinding{ConfigChangeID: 7, Required: true}
-	if b, err := h.gate.AdmitReplicaAt(bindingSystemShard, "n4:1"); err != nil || b.ConfigChangeID != want.ConfigChangeID || !b.Required {
+	if b, err := h.gate.AdmitReplicaAt(context.Background(), bindingSystemShard, "n4:1"); err != nil || b.ConfigChangeID != want.ConfigChangeID || !b.Required {
 		t.Fatalf("AdmitReplicaAt(system) = %+v, %v; want %+v, nil", b, err, want)
 	}
-	if b, err := h.gate.AdmitReplicaAt(900, "n4:1"); err != nil || b.Required {
+	if b, err := h.gate.AdmitReplicaAt(context.Background(), 900, "n4:1"); err != nil || b.Required {
 		t.Fatalf("AdmitReplicaAt(900) = %+v, %v; want no binding, nil", b, err)
 	}
 }
@@ -540,7 +540,7 @@ func TestGate_AdmitReplicaAtBindsOnlyTheSystemShard(t *testing.T) {
 func TestGate_AdmitReplicaAtBindsTheInitialConfiguration(t *testing.T) {
 	c := cluster.Member{NodeID: 4, Address: "n4:1", ReleaseVersion: "0.60.0-alpha"}
 	h := newBindingHostAt(t, 0, c)
-	b, err := h.gate.AdmitReplicaAt(bindingSystemShard, "n4:1")
+	b, err := h.gate.AdmitReplicaAt(context.Background(), bindingSystemShard, "n4:1")
 	if want := (featuregate.ConfigBinding{ConfigChangeID: 0, Required: true}); err != nil || b.ConfigChangeID != want.ConfigChangeID || !b.Required {
 		t.Fatalf("AdmitReplicaAt(system) = %+v, %v; want %+v, nil", b, err, want)
 	}

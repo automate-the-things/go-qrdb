@@ -62,9 +62,7 @@ func TestGRPCRAG_IngestDocument_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.RAGIngestDocument(context.Background(), &transport.RAGIngestRequest{DocumentID: "d1"})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "RAGIngestDocument", "ingest failed")
 }
 
 // ragIngestChunkConfig helpers
@@ -118,9 +116,7 @@ func TestGRPCRAG_Query_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.RAGQuery(context.Background(), &transport.RAGQueryRequest{Query: "x"})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "RAGQuery", "query failed")
 }
 
 func TestGRPCRAG_DeleteDocument_Success(t *testing.T) {
@@ -156,9 +152,7 @@ func TestGRPCRAG_DeleteDocument_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.RAGDeleteDocument(context.Background(), &transport.RAGDeleteDocumentRequest{DocumentID: "d1"})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "RAGDeleteDocument", "delete failed")
 }
 
 func TestGRPCRAG_ListDocuments_Success(t *testing.T) {
@@ -192,7 +186,5 @@ func TestGRPCRAG_ListDocuments_RPCError(t *testing.T) {
 	defer cleanup()
 
 	_, err := tr.RAGListDocuments(context.Background(), &transport.RAGListDocumentsRequest{Namespace: "ns1"})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	wantRPCError(t, err, "RAGListDocuments", "list failed")
 }
