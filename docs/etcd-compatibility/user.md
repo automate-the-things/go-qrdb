@@ -4,9 +4,9 @@
 > Conflicts with this document are defects. Fix them here first.
 
 Point `etcdctl` or a `clientv3` program at a qrdb database and it works as an
-etcd v3 endpoint. A `Txn` evaluates its compares and then runs its chosen
-branch as separate operations until the SPEC row etcd-txn makes it one atomic
-entry ([api.md](api.md#rpc-coverage)). `kube-apiserver` is not a supported client until the SPEC row
+etcd v3 endpoint. A `Txn` is one atomic entry: its compares are evaluated and
+its chosen branch applied at one revision ([api.md](api.md#rpc-coverage)).
+`kube-apiserver` is not a supported client until the SPEC row
 etcd-kubernetes-conformance passes ([api.md](api.md#kubernetes)).
 
 ## Prerequisites
