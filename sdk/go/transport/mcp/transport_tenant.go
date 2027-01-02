@@ -387,6 +387,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		"system_barrier_quota":     req.Quotas.SystemBarrierQuota,
 		"max_dedicated_wal_groups": req.Quotas.MaxDedicatedWALGroups,
 		"max_sqlite_databases":     req.Quotas.MaxSQLiteDatabases,
+		"max_abac_policies":        req.Quotas.MaxABACPolicies,
 	}
 
 	text, err := t.callTool(ctx, "qrdb_tenant_update_quotas", args)

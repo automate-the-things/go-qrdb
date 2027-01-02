@@ -77,6 +77,7 @@ func mapQuotas(q *quota.Quotas) *transport.TenantQuotas {
 		SystemBarrierQuota:    q.SystemBarrierQuota,
 		MaxDedicatedWALGroups: q.MaxDedicatedWALGroups,
 		MaxSQLiteDatabases:    q.MaxSQLiteDatabases,
+		MaxABACPolicies:       q.MaxABACPolicies,
 	}
 }
 
@@ -491,6 +492,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 		SystemBarrierQuota:    req.Quotas.SystemBarrierQuota,
 		MaxDedicatedWALGroups: req.Quotas.MaxDedicatedWALGroups,
 		MaxSQLiteDatabases:    req.Quotas.MaxSQLiteDatabases,
+		MaxABACPolicies:       req.Quotas.MaxABACPolicies,
 	}
 
 	info, err := t.tenantSvc.UpdateQuotas(ctx, req.TenantID, q)

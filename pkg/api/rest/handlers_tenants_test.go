@@ -1030,6 +1030,9 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 			if q.MaxSQLiteDatabases != 3 {
 				t.Fatalf("MaxSQLiteDatabases = %d, want 3", q.MaxSQLiteDatabases)
 			}
+			if q.MaxABACPolicies != 6 {
+				t.Fatalf("MaxABACPolicies = %d, want 6", q.MaxABACPolicies)
+			}
 			info := testTenantInfo()
 			info.Quotas = q
 			return info, nil
@@ -1037,7 +1040,7 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 	}
 	srv := newTenantServer(svc)
 
-	body := `{"max_keys":1000,"max_sqlite_databases":3}`
+	body := `{"max_keys":1000,"max_sqlite_databases":3,"max_abac_policies":6}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/tenants/acme/quotas", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
@@ -1051,6 +1054,9 @@ func TestHandleSetTenantQuotas_Success(t *testing.T) {
 	}
 	if resp.Quotas.MaxKeys != 1000 {
 		t.Fatalf("MaxKeys = %d, want 1000", resp.Quotas.MaxKeys)
+	}
+	if resp.Quotas.MaxABACPolicies != 6 {
+		t.Fatalf("MaxABACPolicies = %d, want 6", resp.Quotas.MaxABACPolicies)
 	}
 }
 
