@@ -499,6 +499,20 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 	// Single key lookup if no end specified.
 	if end == nil {
 		kv, held, err := s.rangeGetSingle(r, start, targetRev, ro)
+		for ro.Revision <= 0 && absentAtRevision(err) {
+			rewritten, metaErr := s.rewrittenSince(r, start, targetRev)
+			if metaErr != nil {
+				return nil, 0, 0, metaErr
+			}
+			if rewritten == 0 {
+				break
+			}
+			// The key is live: a rewrite and a compaction past targetRev
+			// removed the entry this read was looking for. The latest
+			// revision is the rewrite's now, so the read is taken there.
+			targetRev, currentRev = rewritten, rewritten
+			kv, held, err = s.rangeGetSingle(r, start, targetRev, ro)
+		}
 		if refused := s.refusedAfterRead(start, nil, ro.Revision); refused != nil {
 			return nil, 0, 0, refused
 		}
@@ -1271,6 +1285,30 @@ func (s *Store) rangeGetSingle(r storage.Reader, key []byte, targetRev int64, ro
 		}
 	}
 	return kv, true, nil
+}
+
+// rewrittenSince tells a key deleted or never written from one whose entry at
+// targetRev a compaction removed under a read through live storage: it
+// answers the revision of key's current entry when the key is live, that
+// entry is newer than targetRev and the compaction floor covering key has
+// passed targetRev, and 0 otherwise. A compaction publishes its floor before
+// its deletions become visible, so a read that met one observes the floor.
+func (s *Store) rewrittenSince(r storage.Reader, key []byte, targetRev int64) (int64, error) {
+	if s.rangeFloor(key, nil) <= targetRev {
+		return 0, nil
+	}
+	meta, err := s.getMetadataFrom(r, key)
+	var notFound *KeyNotFoundError
+	if errors.As(err, &notFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if meta.ModRevision <= targetRev {
+		return 0, nil
+	}
+	return meta.ModRevision, nil
 }
 
 // absentAtRevision reports whether err, from findAtRevisionFrom, says the

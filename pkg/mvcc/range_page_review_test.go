@@ -292,6 +292,46 @@ func TestRangePage_CompactionDuringValueLoad(t *testing.T) {
 // TestRangePage_SingleKeyAppliesThePageBounds proves a single-key read under
 // a page applies the page's revision bounds to the key's metadata before it
 // reads the value: a key outside them is counted and not answered (#2620).
+// TestRangePage_SingleKeyRewrittenUnderTheRead: a single-key page at the
+// latest revision answers a live key whose entry a rewrite and a compaction
+// removed between the page's selection and its value load, as the rewrite
+// left it; a key deleted there is a miss (#3865).
+func TestRangePage_SingleKeyRewrittenUnderTheRead(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		s := newTestStore(t)
+		if _, err := s.Put([]byte("ka"), []byte("v1"), 0); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+		r := &valueReader{Reader: s.Storage(), onGet: func() {
+			var err error
+			if deleted {
+				_, err = s.Delete([]byte("ka"))
+			} else {
+				_, err = s.Put([]byte("ka"), []byte("v2"), 0)
+			}
+			if err != nil {
+				t.Fatalf("write under the read: %v", err)
+			}
+			if err := s.CompactPrefix([]byte("k"), 2); err != nil {
+				t.Fatalf("compact under the read: %v", err)
+			}
+		}}
+		kvs, count, rev, err := s.RangeFrom(r, 1, []byte("ka"), nil, service.WithPage(service.RangePage{Limit: 1}))
+		if err != nil {
+			t.Fatalf("deleted %v: page: %v", deleted, err)
+		}
+		if deleted {
+			if count != 0 || len(kvs) != 0 {
+				t.Fatalf("page of a deleted key = %v, count %d; want a miss", kvs, count)
+			}
+			continue
+		}
+		if count != 1 || len(kvs) != 1 || string(kvs[0].Value) != "v2" || kvs[0].ModRevision != 2 || rev != 2 {
+			t.Fatalf("page = %v, count %d at %d; want ka = v2 at 2", kvs, count, rev)
+		}
+	}
+}
+
 func TestRangePage_SingleKeyAppliesThePageBounds(t *testing.T) {
 	s, _ := pageStore(t)
 	// k03 was last written at revision 25.
