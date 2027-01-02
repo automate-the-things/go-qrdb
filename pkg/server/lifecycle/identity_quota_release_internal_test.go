@@ -92,12 +92,12 @@ func failFirst(n int64) func() error {
 func fillToLimit(t *testing.T, q *identityQuota, held, limit int64) {
 	t.Helper()
 	for ; held < limit; held++ {
-		if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(held)); err != nil {
+		if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holding(held)); err != nil {
 			t.Fatalf("create with %d of %d held: %v", held, limit, err)
 		}
 	}
 	var exceeded *quota.ExceededError
-	err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(held))
+	err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holding(held))
 	if !errors.As(err, &exceeded) || exceeded.Current != limit || exceeded.Limit != limit {
 		t.Fatalf("create past the limit = %v, want a *quota.ExceededError for %d of %d", err, limit, limit)
 	}
@@ -130,7 +130,7 @@ func TestIdentityQuota_OwedUnitsSurviveAFailedRetry(t *testing.T) {
 	q.Release(context.Background(), "acme", quota.ResourceUsers)
 
 	var exceeded *quota.ExceededError
-	if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(1)); !errors.As(err, &exceeded) {
+	if err := q.Reserve(context.Background(), "acme", quota.ResourceUsers, holding(1)); !errors.As(err, &exceeded) {
 		t.Fatalf("create while the units cannot be returned = %v, want a *quota.ExceededError", err)
 	}
 	if got := strings.Count(logs.String(), "quota units not returned"); got != 3 {
@@ -169,7 +169,7 @@ func TestIdentityQuota_CreateWaitsForAnOwedUnitInReturn(t *testing.T) {
 
 	results := make(chan error, 2)
 	create := func() {
-		results <- q.Reserve(context.Background(), "acme", quota.ResourceUsers, holds(0))
+		results <- q.Reserve(context.Background(), "acme", quota.ResourceUsers, holding(0))
 	}
 	go create()
 	select {
@@ -179,7 +179,7 @@ func TestIdentityQuota_CreateWaitsForAnOwedUnitInReturn(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := q.Reserve(cancelled, "acme", quota.ResourceUsers, holds(0)); err == nil {
+	if err := q.Reserve(cancelled, "acme", quota.ResourceUsers, holding(0)); err == nil {
 		t.Error("a create whose context ended took a slot, want an error")
 	}
 	go create()
