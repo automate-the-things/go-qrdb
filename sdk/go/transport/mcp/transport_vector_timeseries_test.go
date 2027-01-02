@@ -18,8 +18,11 @@ package mcp
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -85,7 +88,7 @@ func TestMCP_TS_SetRetention_NoTimeSeriesService(t *testing.T) {
 		Metric: "cpu",
 		Policy: &transport.TSRetentionPolicy{DurationNs: 86400 * 1_000_000_000},
 	})
-	_ = err
+	requireToolNotRegistered(t, err, "qrdb_ts_set_retention_policy")
 }
 
 func TestMCP_TS_Query_NoTimeSeriesService(t *testing.T) {
@@ -98,7 +101,7 @@ func TestMCP_TS_Query_NoTimeSeriesService(t *testing.T) {
 		EndNs:   1_700_000_000_000_000,
 		Tags:    []transport.TSTag{{Key: "host", Value: "server1"}},
 	})
-	_ = err
+	requireToolNotRegistered(t, err, "qrdb_ts_query")
 }
 
 func TestMCP_Vector_AllMethods_NoVectorService(t *testing.T) {
@@ -106,31 +109,64 @@ func TestMCP_Vector_AllMethods_NoVectorService(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 
-	// The server has no vector service: each method must return, not panic.
-	_, _ = tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns1", Dimension: 128})
-	_, _ = tr.DeleteNamespace(ctx, &transport.DeleteNamespaceRequest{Namespace: "ns1"})
-	_, _ = tr.ListNamespaces(ctx, &transport.ListNamespacesRequest{})
-	_, _ = tr.GetNamespaceInfo(ctx, &transport.GetNamespaceInfoRequest{Namespace: "ns1"})
-	_, _ = tr.UpsertVector(ctx, &transport.UpsertVectorRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.GetVector(ctx, &transport.GetVectorRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.DeleteVector(ctx, &transport.DeleteVectorRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.BatchUpsert(ctx, &transport.BatchUpsertRequest{Namespace: "ns1"})
-	_, _ = tr.BatchDeleteVectors(ctx, &transport.BatchDeleteVectorsRequest{Namespace: "ns1"})
-	_, _ = tr.ListVectors(ctx, &transport.ListVectorsRequest{Namespace: "ns1"})
-	_, _ = tr.UpdateMetadata(ctx, &transport.UpdateVectorMetadataRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.SearchSimilar(ctx, &transport.SearchSimilarRequest{Namespace: "ns1"})
-	_, _ = tr.SearchByMetadata(ctx, &transport.SearchByMetadataRequest{Namespace: "ns1"})
-	_, _ = tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "ns1"})
-	_, _ = tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "ns1", ID: 1})
-	_, _ = tr.RebuildIndex(ctx, &transport.RebuildIndexRequest{Namespace: "ns1"})
-	_, _ = tr.GetRebuildProgress(ctx, &transport.GetRebuildProgressRequest{Namespace: "ns1"})
-	_, _ = tr.GetIndexStats(ctx, &transport.GetIndexStatsRequest{Namespace: "ns1"})
-	_, _ = tr.CompactNamespace(ctx, &transport.CompactNamespaceRequest{Namespace: "ns1"})
-	_, _ = tr.GetCompactionProgress(ctx, &transport.GetCompactionProgressRequest{Namespace: "ns1"})
+	// The server has no vector service: each method returns the refusal of its
+	// own tool.
+	_, err := tr.CreateNamespace(ctx, &transport.CreateNamespaceRequest{Namespace: "ns1", Dimension: 128})
+	requireToolNotRegistered(t, err, "qrdb_vector_create_namespace")
+	_, err = tr.DeleteNamespace(ctx, &transport.DeleteNamespaceRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_delete_namespace")
+	_, err = tr.ListNamespaces(ctx, &transport.ListNamespacesRequest{})
+	requireToolNotRegistered(t, err, "qrdb_vector_list_namespaces")
+	_, err = tr.GetNamespaceInfo(ctx, &transport.GetNamespaceInfoRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_get_namespace_info")
+	_, err = tr.UpsertVector(ctx, &transport.UpsertVectorRequest{Namespace: "ns1", ID: 1})
+	requireToolNotRegistered(t, err, "qrdb_vector_upsert")
+	_, err = tr.GetVector(ctx, &transport.GetVectorRequest{Namespace: "ns1", ID: 1})
+	requireToolNotRegistered(t, err, "qrdb_vector_get")
+	_, err = tr.DeleteVector(ctx, &transport.DeleteVectorRequest{Namespace: "ns1", ID: 1})
+	requireToolNotRegistered(t, err, "qrdb_vector_delete")
+	_, err = tr.BatchUpsert(ctx, &transport.BatchUpsertRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_batch_upsert")
+	_, err = tr.BatchDeleteVectors(ctx, &transport.BatchDeleteVectorsRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_batch_delete")
+	_, err = tr.ListVectors(ctx, &transport.ListVectorsRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_list")
+	_, err = tr.UpdateMetadata(ctx, &transport.UpdateVectorMetadataRequest{Namespace: "ns1", ID: 1})
+	requireToolNotRegistered(t, err, "qrdb_vector_update_metadata")
+	_, err = tr.SearchSimilar(ctx, &transport.SearchSimilarRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_search_similar")
+	_, err = tr.SearchByMetadata(ctx, &transport.SearchByMetadataRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_search_by_metadata")
+	_, err = tr.HybridSearch(ctx, &transport.HybridSearchRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_hybrid_search")
+	_, err = tr.SearchByID(ctx, &transport.SearchByIDRequest{Namespace: "ns1", ID: 1})
+	requireToolNotRegistered(t, err, "qrdb_vector_search_by_id")
+	_, err = tr.RebuildIndex(ctx, &transport.RebuildIndexRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_rebuild_index")
+	_, err = tr.GetRebuildProgress(ctx, &transport.GetRebuildProgressRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_get_rebuild_progress")
+	_, err = tr.GetIndexStats(ctx, &transport.GetIndexStatsRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_get_index_stats")
+	_, err = tr.CompactNamespace(ctx, &transport.CompactNamespaceRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_compact_namespace")
+	_, err = tr.GetCompactionProgress(ctx, &transport.GetCompactionProgressRequest{Namespace: "ns1"})
+	requireToolNotRegistered(t, err, "qrdb_vector_get_compaction_progress")
+}
+
+// pointRecordingSvc keeps the data point the server was asked to write.
+type pointRecordingSvc struct {
+	*mockTSSvc
+	got *timeseries.DataPoint
+}
+
+func (s *pointRecordingSvc) WritePoint(_ context.Context, p *timeseries.DataPoint) error {
+	s.got = p
+	return nil
 }
 
 func TestMCP_TS_WritePoint_NoTimestamp(t *testing.T) {
-	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
+	svc := &pointRecordingSvc{mockTSSvc: newMockTSSvc()}
+	tr, cleanup := connectTSInProcess(t, svc)
 	defer cleanup()
 
 	err := tr.TSWritePoint(context.Background(), &transport.TSDataPoint{
@@ -138,7 +174,17 @@ func TestMCP_TS_WritePoint_NoTimestamp(t *testing.T) {
 		Value:  0.85,
 		Tags:   []transport.TSTag{{Key: "host", Value: "server1"}},
 	})
-	_ = err
+	requireRequestError(t, err, "qrdb_ts_write_point")
+	var re *toolResultError
+	if !errors.As(err, &re) {
+		t.Fatalf("err = %T %v, want a *toolResultError inside", err, err)
+	}
+	if re.Message != "timestamp is required" {
+		t.Fatalf("toolResultError.Message = %q, want %q", re.Message, "timestamp is required")
+	}
+	if svc.got != nil {
+		t.Fatalf("the service was asked to write %+v, want no write", svc.got)
+	}
 }
 
 func TestMCP_TS_Aggregate_NoTimeSeriesService(t *testing.T) {
@@ -151,7 +197,7 @@ func TestMCP_TS_Aggregate_NoTimeSeriesService(t *testing.T) {
 		EndNs:    1_700_000_000_000_000,
 		Function: transport.AggAvg,
 	})
-	_ = err
+	requireToolNotRegistered(t, err, "qrdb_ts_aggregate")
 }
 
 func TestMCP_TS_GetRetention_NoTimeSeriesService(t *testing.T) {
@@ -161,7 +207,7 @@ func TestMCP_TS_GetRetention_NoTimeSeriesService(t *testing.T) {
 	_, err := tr.TSGetRetention(context.Background(), &transport.TSGetRetentionRequest{
 		Metric: "cpu",
 	})
-	_ = err
+	requireToolNotRegistered(t, err, "qrdb_ts_get_retention_policy")
 }
 
 func TestMCP_TS_ListMetrics_NoTimeSeriesService(t *testing.T) {
@@ -171,7 +217,7 @@ func TestMCP_TS_ListMetrics_NoTimeSeriesService(t *testing.T) {
 	_, err := tr.TSListMetrics(context.Background(), &transport.TSListMetricsRequest{
 		Prefix: "cpu",
 	})
-	_ = err
+	requireToolNotRegistered(t, err, "qrdb_ts_list_metrics")
 }
 
 func TestMCP_TS_DeleteSeries_NoTimeSeriesService(t *testing.T) {
@@ -181,11 +227,12 @@ func TestMCP_TS_DeleteSeries_NoTimeSeriesService(t *testing.T) {
 	_, err := tr.TSDeleteSeries(context.Background(), &transport.TSDeleteRequest{
 		Metric: "cpu",
 	})
-	_ = err
+	requireToolNotRegistered(t, err, "qrdb_ts_delete_series")
 }
 
 func TestMCP_TS_WritePoint_WithTags(t *testing.T) {
-	tr, cleanup := connectInProcess(t, newMockKVService(), newMockAdminService())
+	svc := &pointRecordingSvc{mockTSSvc: newMockTSSvc()}
+	tr, cleanup := connectTSInProcess(t, svc)
 	defer cleanup()
 
 	err := tr.TSWritePoint(context.Background(), &transport.TSDataPoint{
@@ -194,5 +241,16 @@ func TestMCP_TS_WritePoint_WithTags(t *testing.T) {
 		Tags:        []transport.TSTag{{Key: "host", Value: "server1"}, {Key: "dc", Value: "us-east-1"}},
 		TimestampNs: 1_700_000_000_000_000,
 	})
-	_ = err
+	if err != nil {
+		t.Fatalf("TSWritePoint: %v", err)
+	}
+	want := &timeseries.DataPoint{
+		Metric:    "cpu",
+		Value:     0.75,
+		Timestamp: time.Unix(0, 1_700_000_000_000_000),
+		Tags:      map[string]string{"host": "server1", "dc": "us-east-1"},
+	}
+	if !reflect.DeepEqual(svc.got, want) {
+		t.Fatalf("the service was asked to write %+v, want %+v", svc.got, want)
+	}
 }
