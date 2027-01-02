@@ -14,6 +14,7 @@
 package conformance
 
 import (
+	"errors"
 	"maps"
 	"testing"
 
@@ -84,6 +85,57 @@ func TestCompaction_KeepsTheValueLiveAtTheFloorOnEveryTransport(t *testing.T) {
 				}
 				if !maps.Equal(got, want) {
 					t.Fatalf("%s: Range at %d after compacting to %d = %v, want %v", tk, rev, floor, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestCompaction_DeletedKeyAtTheFloorIsNotFoundOnEveryTransport: a key deleted
+// before the floor did not exist there, and a point read of it at the floor
+// says so -- the SDK's not-found result, not a compaction error, which would
+// tell the caller the revision cannot be read -- whether or not the key was
+// written again since.
+func TestCompaction_DeletedKeyAtTheFloorIsNotFoundOnEveryTransport(t *testing.T) {
+	for _, tk := range transportKinds {
+		t.Run(string(tk), func(t *testing.T) {
+			c := bootCompactionCell(t, tk)
+			h := c.as(t, "tenant-a")
+
+			put := func(key string) int64 {
+				t.Helper()
+				if err := h.kv.Put(h.ctx, key, []byte("v")); err != nil {
+					t.Fatalf("%s: Put %s: %v", tk, key, err)
+				}
+				kv, err := h.mvcc.GetRevision(h.ctx, key)
+				if err != nil {
+					t.Fatalf("%s: GetRevision %s: %v", tk, key, err)
+				}
+				return kv.ModRevision
+			}
+
+			for _, key := range []string{"d/gone", "d/again"} {
+				put(key)
+				if err := h.kv.Delete(h.ctx, key); err != nil {
+					t.Fatalf("%s: Delete %s: %v", tk, key, err)
+				}
+			}
+			floor := put("d/live")
+			put("d/again")
+			if err := h.mvcc.Compact(h.ctx, floor); err != nil {
+				t.Fatalf("%s: Compact(%d): %v", tk, floor, err)
+			}
+
+			for _, key := range []string{"d/gone", "d/again"} {
+				kv, err := h.mvcc.GetAtRevision(h.ctx, key, floor)
+				var compacted *transport.RevisionCompactedError
+				if errors.As(err, &compacted) {
+					t.Errorf("%s: GetAtRevision(%s, %d) = %v; a read at the floor is answered", tk, key, floor, err)
+				}
+				var notFound *transport.KeyNotFoundError
+				if !errors.As(err, &notFound) {
+					t.Errorf("%s: GetAtRevision(%s, %d) = %v, %T %v; want a *transport.KeyNotFoundError",
+						tk, key, floor, kv, err, err)
 				}
 			}
 		})

@@ -1543,7 +1543,8 @@ func (t *Transport) GetRevision(ctx context.Context, key string, opts ...transpo
 
 // GetAtRevision retrieves a key-value pair at a historical MVCC revision
 // through the embedded MVCC service. Optional ReadOption controls the
-// consistency level.
+// consistency level. A key that did not exist at the revision is a
+// KeyNotFoundError, as on every network transport.
 func (t *Transport) GetAtRevision(ctx context.Context, key string, revision int64, opts ...transport.ReadOption) (*transport.MVCCKeyValue, error) {
 	ctx, err := t.admit(ctx, "GetAtRevision")
 	if err != nil {
@@ -1558,15 +1559,27 @@ func (t *Transport) GetAtRevision(ctx context.Context, key string, revision int6
 	if ro, ok := resolveReadConsistency(opts); ok {
 		kv, err := t.mvccSvc.GetAtRevisionWithConsistency(ctx, key, revision, ro)
 		if err != nil {
-			return nil, translateError(err)
+			return nil, readAtRevisionError(key, err)
 		}
 		return toTransportKV(kv), nil
 	}
 	kv, err := t.mvccSvc.GetAtRevision(ctx, key, revision)
 	if err != nil {
-		return nil, translateError(err)
+		return nil, readAtRevisionError(key, err)
 	}
 	return toTransportKV(kv), nil
+}
+
+// readAtRevisionError translates an error of a point read of key at a
+// revision. The service reports a key without a version there as
+// RevisionNotFoundError; the caller's answer to that is that the key is not
+// found.
+func readAtRevisionError(key string, err error) error {
+	var rnf *service.RevisionNotFoundError
+	if errors.As(err, &rnf) {
+		return &transport.KeyNotFoundError{Key: key}
+	}
+	return translateError(err)
 }
 
 // Range returns key-value pairs in the half-open interval [start, end)
