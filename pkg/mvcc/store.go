@@ -535,13 +535,16 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 	// whatever order the storage iterator produces.
 	sorting := ro.SortOrder != service.SortNone || ro.SortTarget != service.SortByKey
 
-	// The keys to answer for. At the current revision they are the
-	// metadata keys in [start, end) -- exactly the live keys. At a past
-	// revision they are every key with a data entry in [start, end): the
-	// metadata holds the CURRENT keys only, so a key deleted since the
-	// revision would be missed. Both enumerations seek once per key length
-	// rather than walking the namespace (ForEachMetaKeyInRange).
-	historical := targetRev < currentRev
+	// The keys to answer for. A read of the current state answers for the
+	// metadata keys in [start, end) -- exactly the live keys. A read pinned
+	// to a revision, or at a past one, answers for every key with a data
+	// entry in [start, end): the metadata holds the keys live when the
+	// iterator opens, so a key deleted since the revision would be missed.
+	// That includes a read pinned to the current revision, since live
+	// storage may take a delete between the moment currentRev was read and
+	// the moment the iterator opens. Both enumerations seek once per key
+	// length rather than walking the namespace (ForEachMetaKeyInRange).
+	historical := ro.Revision > 0 || targetRev < currentRev
 	bounds := &storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()}
 	forEachKey := ForEachMetaKeyInRange
 	if historical {
@@ -650,7 +653,7 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 	sorting := ro.SortOrder != service.SortNone || ro.SortTarget != service.SortByKey
 
 	// The keys are enumerated as RangeFrom enumerates them.
-	historical := targetRev < currentRev
+	historical := ro.Revision > 0 || targetRev < currentRev
 	bounds := &storage.IteratorOptions{LowerBound: MetaLowerBound(), UpperBound: MetaUpperBound()}
 	forEachKey := ForEachMetaKeyInRange
 	if historical {
@@ -781,9 +784,10 @@ func (s *Store) rangePageFrom(r storage.Reader, currentRev, targetRev int64, sta
 }
 
 // pageEntryFrom answers, through r, key's entry at targetRev for a page's
-// selection: its metadata, and its value only under a sort by value. At
-// the current revision the key's metadata is its entry's; at a past one the
-// entry's own metadata comes from the revision index, and no value is read.
+// selection: its metadata, and its value only under a sort by value. In a
+// read of the current state the key's metadata is its entry's; in a pinned or
+// past one (historical) the entry's own metadata comes from the revision
+// index, and no value is read.
 // Metadata newer than targetRev, or gone, a write or a delete committed
 // since the keys were enumerated through live storage, leaves the key to its
 // data entry at targetRev, as a past revision reads it.
