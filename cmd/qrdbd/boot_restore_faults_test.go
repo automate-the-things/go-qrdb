@@ -210,15 +210,25 @@ func TestBootRestoreTrail_StatesAndUndo(t *testing.T) {
 		t.Cleanup(tr.release)
 		return tr
 	}
-	// importing returns an audit phase that writes content to path in place,
-	// as RestoreAudit does, and then returns err.
+	// rotated is a rotated file of the trail at path.
+	rotated := func(path string) string { return strings.TrimSuffix(path, ".trail") + "-1.trail" }
+	// importing returns an audit phase that writes content to a new active
+	// file and to a rotated one, as RestoreAudit does, and then returns err.
 	importing := func(t *testing.T, path, content string, err error) func() error {
-		return func() error { writeTrail(t, path, content); return err }
+		return func() error {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			writeTrail(t, rotated(path), content)
+			writeTrail(t, path, content)
+			return err
+		}
 	}
 
 	for _, before := range []string{"absent", "empty"} {
 		restored := func(t *testing.T, path string) {
 			t.Helper()
+			wantNoTrail(t, rotated(path))
 			if before == "absent" {
 				wantNoTrail(t, path)
 			} else {
@@ -264,6 +274,7 @@ func TestBootRestoreTrail_StatesAndUndo(t *testing.T) {
 				tr.complete()
 				tr.undo()
 				wantTrail(t, path, "imported")
+				wantTrail(t, rotated(path), "imported")
 			})
 			t.Run("filled by another writer", func(t *testing.T) {
 				path, tr := setup(t)
@@ -295,6 +306,31 @@ func TestBootRestoreTrail_StatesAndUndo(t *testing.T) {
 				writeTrail(t, path, "other")
 				tr.undo()
 				wantTrail(t, path, "other")
+				wantTrail(t, rotated(path), "imported")
+			})
+			t.Run("appended after the import", func(t *testing.T) {
+				path, tr := setup(t)
+				if err := tr.importTrail(importing(t, path, "imported", nil)); err != nil {
+					t.Fatal(err)
+				}
+				writeTrail(t, path, "imported, and this boot's records")
+				tr.undo()
+				restored(t, path)
+			})
+			t.Run("rotated file before the import", func(t *testing.T) {
+				path, tr := setup(t)
+				writeTrail(t, rotated(path), "other")
+				var notEmpty *service.RestoreTargetNotEmptyError
+				if err := tr.importTrail(func() error { t.Error("the audit phase ran"); return nil }); !errors.As(err, &notEmpty) {
+					t.Fatalf("importTrail = %v; want *RestoreTargetNotEmptyError", err)
+				}
+				tr.undo()
+				wantTrail(t, rotated(path), "other")
+				if before == "absent" {
+					wantNoTrail(t, path)
+				} else {
+					wantTrail(t, path, "")
+				}
 			})
 			t.Run("gone", func(t *testing.T) {
 				path, tr := setup(t)

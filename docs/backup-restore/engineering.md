@@ -198,7 +198,8 @@ a whole standalone node, in this order:
    data root or an audit record is refused with
    `service.RestoreTargetNotEmptyError`, which names what it found, and is
    left as it was. A path that cannot be read is refused too.
-2. **The audit trail is imported**, before the node opens its own on the file.
+2. **The audit trail is imported**, before the node opens its own on the file:
+   the active file and every rotated file the backup holds.
    Until the restore is complete the node holds its own audit records back.
 3. **The system store is imported** into the empty store, before the engine is
    built: the engine reads its revision and its leases from the store once.
@@ -211,7 +212,8 @@ The backup is verified before each of the two imports.
   `RestoreBackupError` with its phase, or `RestoreBackupVerifyError` for a
   backup that does not verify.
 - **A failed restore takes its audit trail back**, so the file is again absent
-  or empty. A failure before the system store is opened can be retried with
+  or empty and no rotated file is left. A trail with a file the restore did not
+  write is left as it is, and the error is logged. A failure before the system store is opened can be retried with
   the same command. After a later one the store's directory exists, and the
   retry is refused with its path: remove that directory first.
 - **A node that is sealed at boot is refused** (`RestoreBackupError`, phase
