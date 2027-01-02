@@ -93,7 +93,7 @@ func (c *sessionClock) armed() bool {
 }
 
 // newSessionService attaches src and dst to a backup service on a test clock.
-func newSessionService(t *testing.T, signer *TenantBundleSigner, src TenantDatabaseSource, dst TenantImportTarget) (*BackupService, *sessionClock) {
+func newSessionService(t *testing.T, signer *TenantBundleSigner, src tenantSessionSource, dst TenantImportTarget) (*BackupService, *sessionClock) {
 	t.Helper()
 	clock := &sessionClock{now: time.Unix(1_800_000_000, 0)}
 	svc := newTenantExportService(t, signer)
@@ -139,9 +139,19 @@ func requireBadRequest(t *testing.T, err error) {
 	require.ErrorAs(t, err, &bad)
 }
 
+// adminOf is an administrator of tenantID.
+func adminOf(ctx context.Context, tenantID string) context.Context {
+	return auth.WithIdentity(ctx, &auth.Identity{TenantID: tenantID, Subject: "admin", UserID: 3})
+}
+
+func (m *memTenantSource) tenantExportRecord(_ context.Context, tenantID string) (*tenant.TenantInfo, error) {
+	m.reads++
+	return &tenant.TenantInfo{ID: tenantID, Name: "Acme"}, nil
+}
+
 func sessionExportOptions(t *testing.T) ExportTenantOptions {
 	t.Helper()
-	return ExportTenantOptions{TenantID: "acme", TenantName: "Acme", Isolation: tenant.IsolationPrefix, KeyRef: writeTestKeyFile(t, 0xE1)}
+	return ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE1)}
 }
 
 func sessionImportOptions(t *testing.T) ImportTenantOptions {
@@ -150,10 +160,10 @@ func sessionImportOptions(t *testing.T) ImportTenantOptions {
 }
 
 // download reads an export session to its end.
-func download(t *testing.T, svc TenantTransferSessionServicer, id string) (bundle []byte, chunks int) {
+func download(ctx context.Context, t *testing.T, svc TenantTransferSessionServicer, id string) (bundle []byte, chunks int) {
 	t.Helper()
 	for {
-		chunk, eof, err := svc.ReadTenantExport(t.Context(), id, uint64(len(bundle)))
+		chunk, eof, err := svc.ReadTenantExport(ctx, id, uint64(len(bundle)))
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(chunk), tenantTransferChunkBytes)
 		bundle = append(bundle, chunk...)
@@ -165,11 +175,11 @@ func download(t *testing.T, svc TenantTransferSessionServicer, id string) (bundl
 }
 
 // upload appends bundle to an import session.
-func upload(t *testing.T, svc TenantTransferSessionServicer, id string, bundle []byte) {
+func upload(ctx context.Context, t *testing.T, svc TenantTransferSessionServicer, id string, bundle []byte) {
 	t.Helper()
 	for seq := uint64(0); len(bundle) > 0; seq++ {
 		n := min(len(bundle), tenantTransferChunkBytes)
-		require.NoError(t, svc.AppendTenantImport(t.Context(), id, seq, bundle[:n]))
+		require.NoError(t, svc.AppendTenantImport(ctx, id, seq, bundle[:n]))
 		bundle = bundle[n:]
 	}
 }
@@ -201,7 +211,7 @@ func requireNothingImported(t *testing.T, dst *transferNode) {
 }
 
 func TestTenantTransferSession_RoundTripOverWireCap(t *testing.T) {
-	ctx := t.Context()
+	ctx, platform := adminOf(t.Context(), "acme"), adminOf(t.Context(), "system")
 	signer := newTestTenantBundleSigner(t)
 	src, pairs := largeTenant(t)
 	dst := newTransferNode(t)
@@ -215,19 +225,19 @@ func TestTenantTransferSession_RoundTripOverWireCap(t *testing.T) {
 	assert.Empty(t, exported.Bundle, "the bundle is read from the session")
 	require.True(t, fromClock.armed(), "an export session expires without traffic")
 
-	bundle, chunks := download(t, from, id)
+	bundle, chunks := download(ctx, t, from, id)
 	require.Greater(t, len(bundle), wireCapBytes)
 	require.Greater(t, chunks, 4)
 	requireNothingHeld(t, from)
 	_, _, err = from.ReadTenantExport(ctx, id, 0)
 	requireNoSession(t, err)
 
-	id, err = to.BeginTenantImport(ctx, sessionImportOptions(t))
+	id, err = to.BeginTenantImport(platform, sessionImportOptions(t))
 	require.NoError(t, err)
-	upload(t, to, id, bundle)
+	upload(platform, t, to, id, bundle)
 	requireNothingImported(t, dst)
 
-	imported, err := to.CommitTenantImport(ctx, id)
+	imported, err := to.CommitTenantImport(platform, id)
 	require.NoError(t, err)
 	assert.Equal(t, exported.BundleID, imported.BundleID)
 	assert.Equal(t, exported.Databases, imported.Databases)
@@ -235,12 +245,12 @@ func TestTenantTransferSession_RoundTripOverWireCap(t *testing.T) {
 	got, _ := dst.read(t, "acme", "orders")
 	assert.Equal(t, pairs, got)
 	requireNothingHeld(t, to)
-	_, err = to.CommitTenantImport(ctx, id)
+	_, err = to.CommitTenantImport(platform, id)
 	requireNoSession(t, err)
 }
 
 func TestTenantTransferSession_TamperedChunkNeverPublishes(t *testing.T) {
-	ctx := t.Context()
+	ctx := adminOf(t.Context(), "acme")
 	signer := newTestTenantBundleSigner(t)
 	src, _ := largeTenant(t)
 	dst := newTransferNode(t)
@@ -248,7 +258,7 @@ func TestTenantTransferSession_TamperedChunkNeverPublishes(t *testing.T) {
 	to, _ := newSessionService(t, signer, dst.store, dst.store)
 	id, _, err := from.BeginTenantExport(ctx, sessionExportOptions(t))
 	require.NoError(t, err)
-	bundle, chunks := download(t, from, id)
+	bundle, chunks := download(ctx, t, from, id)
 
 	altered := map[string][]byte{
 		"the last chunk is missing": bundle[:(chunks-1)*tenantTransferChunkBytes],
@@ -268,7 +278,7 @@ func TestTenantTransferSession_TamperedChunkNeverPublishes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			id, err := to.BeginTenantImport(t.Context(), sessionImportOptions(t))
 			require.NoError(t, err)
-			upload(t, to, id, data)
+			upload(t.Context(), t, to, id, data)
 			_, err = to.CommitTenantImport(t.Context(), id)
 			require.Error(t, err)
 			requireNothingImported(t, dst)
@@ -282,7 +292,7 @@ func TestTenantTransferSession_TamperedChunkNeverPublishes(t *testing.T) {
 func TestTenantTransferSession_OwnerAndExpiry(t *testing.T) {
 	const chunk = "some of a bundle"
 	as := func(ctx context.Context, id auth.Identity) context.Context { return auth.WithIdentity(ctx, &id) }
-	alice := auth.Identity{TenantID: "system", Subject: "alice", UserID: 7}
+	alice := auth.Identity{TenantID: "acme", Subject: "alice", UserID: 7}
 
 	t.Run("only the caller that began a session reaches it", func(t *testing.T) {
 		signer := newTestTenantBundleSigner(t)
@@ -292,11 +302,13 @@ func TestTenantTransferSession_OwnerAndExpiry(t *testing.T) {
 			name          string
 			owner, caller context.Context
 		}{
-			{"another subject", as(t.Context(), alice), as(t.Context(), auth.Identity{TenantID: "system", Subject: "bob", UserID: 8})},
-			{"another tenant", as(t.Context(), alice), as(t.Context(), auth.Identity{TenantID: "acme", Subject: "alice", UserID: 7})},
-			{"no account", as(t.Context(), alice), as(t.Context(), auth.Identity{TenantID: "system", Subject: "alice"})},
-			{"no identity", as(t.Context(), alice), t.Context()},
-			{"an identity on an embedded caller's", t.Context(), as(t.Context(), alice)},
+			{"another subject", as(t.Context(), alice), as(t.Context(), auth.Identity{TenantID: "acme", Subject: "bob", UserID: 8})},
+			{"another tenant", as(t.Context(), alice), as(t.Context(), auth.Identity{TenantID: "other", Subject: "alice", UserID: 7})},
+			{"no account", as(t.Context(), alice), as(t.Context(), auth.Identity{TenantID: "acme", Subject: "alice"})},
+			{"no identity", as(t.Context(), alice), tenant.WithTenantID(t.Context(), "acme")},
+			{"an identity on an embedded caller's", tenant.WithTenantID(t.Context(), "acme"), as(t.Context(), alice)},
+			{"another tenant without an identity", tenant.WithTenantID(t.Context(), "acme"), tenant.WithTenantID(t.Context(), "other")},
+			{"no tenant on an embedded caller's", tenant.WithTenantID(t.Context(), "acme"), t.Context()},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				exportID, _, err := svc.BeginTenantExport(tc.owner, sessionExportOptions(t))
@@ -357,7 +369,7 @@ func TestTenantTransferSession_OwnerAndExpiry(t *testing.T) {
 		svc, clock := newSessionService(t, signer, tenantExportFixture(), dst.store)
 		id, err := svc.BeginTenantImport(t.Context(), sessionImportOptions(t))
 		require.NoError(t, err)
-		upload(t, svc, id, exportAcme(t, svc, writeTestKeyFile(t, 0xE1)).Bundle)
+		upload(t.Context(), t, svc, id, exportAcme(t, svc, writeTestKeyFile(t, 0xE1)).Bundle)
 		_, held := heldTransfers(svc)
 		require.NotZero(t, held)
 		return svc, clock, dst, id
@@ -411,7 +423,7 @@ func TestTenantTransferSession_OwnerAndExpiry(t *testing.T) {
 	})
 	t.Run("Close releases every session", func(t *testing.T) {
 		svc, clock, dst, id := begin(t)
-		_, _, err := svc.BeginTenantExport(t.Context(), sessionExportOptions(t))
+		_, _, err := svc.BeginTenantExport(as(t.Context(), alice), sessionExportOptions(t))
 		require.NoError(t, err)
 		require.NoError(t, svc.Close())
 		require.NoError(t, svc.Close())
@@ -419,7 +431,7 @@ func TestTenantTransferSession_OwnerAndExpiry(t *testing.T) {
 		ended(t, svc, dst, id)
 		_, err = svc.BeginTenantImport(t.Context(), sessionImportOptions(t))
 		require.ErrorIs(t, err, ErrNodeClosed)
-		_, _, err = svc.BeginTenantExport(t.Context(), sessionExportOptions(t))
+		_, _, err = svc.BeginTenantExport(as(t.Context(), alice), sessionExportOptions(t))
 		require.ErrorIs(t, err, ErrNodeClosed)
 	})
 	t.Run("the timer of a node is stopped by Close", func(t *testing.T) {
@@ -445,7 +457,7 @@ func (h *hookedSource) ListTenantDatabases(ctx context.Context, tenantID string)
 }
 
 func TestTenantTransferSession_Limits(t *testing.T) {
-	ctx := t.Context()
+	ctx := adminOf(t.Context(), "acme")
 	signer := newTestTenantBundleSigner(t)
 	importInto := func(t *testing.T) (*BackupService, *memTenantTarget, string) {
 		t.Helper()
@@ -495,12 +507,12 @@ func TestTenantTransferSession_Limits(t *testing.T) {
 		}
 		id, _, err := svc.BeginTenantExport(ctx, sessionExportOptions(t))
 		require.NoError(t, err, "a slow build does not expire")
-		download(t, svc, id)
+		download(ctx, t, svc, id)
 	})
 
 	t.Run("an import being committed holds a place", func(t *testing.T) {
 		svc, dst, id := importInto(t)
-		upload(t, svc, id, exportAcme(t, svc, writeTestKeyFile(t, 0xE1)).Bundle)
+		upload(ctx, t, svc, id, exportAcme(t, svc, writeTestKeyFile(t, 0xE1)).Bundle)
 		restored := false
 		dst.onRestore = func() {
 			restored = true
@@ -605,5 +617,128 @@ func TestTenantTransferSession_Limits(t *testing.T) {
 		require.ErrorAs(t, err, &rung)
 		_, err = svc.BeginTenantImport(ctx, ImportTenantOptions{Bundle: []byte("x"), Isolation: tenant.IsolationPrefix})
 		requireBadRequest(t, err)
+	})
+}
+
+func TestTenantTransferSession_ExportIsOfTheCallersTenant(t *testing.T) {
+	signer := newTestTenantBundleSigner(t)
+	export := func(t *testing.T, ctx context.Context, requested string) (*BackupService, *memTenantSource, *TenantExportResult, error) {
+		t.Helper()
+		src := tenantExportFixture()
+		src.dbs["system"] = map[string][]byte{"platform": []byte("the deployment's own")}
+		svc, clock := newSessionService(t, signer, src, &memTenantTarget{})
+		opts := sessionExportOptions(t)
+		opts.TenantID = requested
+		id, result, err := svc.BeginTenantExport(ctx, opts)
+		if err != nil {
+			require.Empty(t, id)
+			require.False(t, clock.armed())
+		}
+		return svc, src, result, err
+	}
+
+	for _, tc := range []struct {
+		name      string
+		caller    context.Context
+		tenantID  string
+		requested string
+		refused   string // the tenant the refusal names
+	}{
+		{"the system tenant's administrator", adminOf(t.Context(), "system"), "system", "acme", "acme"},
+		{"the system tenant's administrator, of its own tenant", adminOf(t.Context(), "system"), "system", "system", "system"},
+		{"the system tenant's administrator, naming none", adminOf(t.Context(), "system"), "system", "", "system"},
+		{"an identity without a tenant", adminOf(t.Context(), ""), "system", "acme", "acme"},
+		{"a caller without an identity or a tenant", t.Context(), "system", "acme", "acme"},
+		{"another tenant's administrator", adminOf(t.Context(), "other"), "other", "acme", "acme"},
+		{"another tenant's administrator on a context bound to the tenant", adminOf(tenant.WithTenantID(t.Context(), "acme"), "other"), "other", "acme", "acme"},
+		{"another tenant without an identity", tenant.WithTenantID(t.Context(), "other"), "other", "acme", "acme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, src, result, err := export(t, tc.caller, tc.requested)
+			var denied *tenant.CrossTenantDeniedError
+			require.ErrorAs(t, err, &denied)
+			assert.Equal(t, tc.tenantID, denied.IdentityTenantID)
+			assert.Equal(t, tc.refused, denied.RequestedTenantID)
+			require.Nil(t, result)
+			require.Zero(t, src.reads, "a refused export read the tenant")
+			requireNothingHeld(t, svc)
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		caller    context.Context
+		requested string
+		databases []string
+	}{
+		{"its administrator", adminOf(t.Context(), "acme"), "acme", []string{"metrics", "orders", "users"}},
+		{"its administrator, naming none", adminOf(t.Context(), "acme"), "", []string{"metrics", "orders", "users"}},
+		{"the other tenant's administrator, naming none", adminOf(t.Context(), "other"), "", []string{"secret"}},
+		{"an embedded caller bound to it", tenant.WithTenantID(t.Context(), "acme"), "acme", []string{"metrics", "orders", "users"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, result, err := export(t, tc.caller, tc.requested)
+			require.NoError(t, err)
+			require.Equal(t, tc.databases, result.Databases)
+		})
+	}
+}
+
+func TestTenantTransferSession_TenantFactsComeFromTheRecord(t *testing.T) {
+	ctx := adminOf(t.Context(), "acme")
+	signer := newTestTenantBundleSigner(t)
+	forged := func(t *testing.T) ExportTenantOptions {
+		t.Helper()
+		opts := sessionExportOptions(t)
+		opts.TenantName, opts.Isolation = "Forged", tenant.IsolationRaft
+		return opts
+	}
+
+	for _, tc := range []struct {
+		name      string
+		info      *tenant.TenantInfo // answered in place of the record
+		opts      func(t *testing.T) ExportTenantOptions
+		isolation tenant.IsolationType
+		want      string
+	}{
+		{"the caller names others", nil, forged, tenant.IsolationPrefix, "Acme"},
+		{"the caller names none", nil, sessionExportOptions, tenant.IsolationPrefix, "Acme"},
+		{"the record changed", &tenant.TenantInfo{ID: "acme", Name: "Acme Two", IsolationType: tenant.IsolationBarrier}, forged, tenant.IsolationBarrier, "Acme Two"},
+		{"the record holds no isolation", &tenant.TenantInfo{ID: "acme", Name: "Acme"}, forged, tenant.IsolationPrefix, "Acme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newTransferNode(t)
+			n.addTenant(t, "acme")
+			n.addDatabase(t, "acme", "orders", map[string]string{"o/1": "widget"})
+			n.tenants.info = tc.info
+			svc, _ := newSessionService(t, signer, n.store, n.store)
+
+			id, _, err := svc.BeginTenantExport(ctx, tc.opts(t))
+			require.NoError(t, err)
+			sealed, _ := download(ctx, t, svc, id)
+			bundle, err := DecodeTenantBundle(sealed)
+			require.NoError(t, err)
+			manifest, _, err := svc.openTenantBundle(ctx, bundle, "")
+			require.NoError(t, err)
+			assert.Equal(t, "acme", manifest.TenantID)
+			assert.Equal(t, tc.want, manifest.TenantName)
+			assert.Equal(t, string(tc.isolation), manifest.SourceIsolation)
+		})
+	}
+
+	t.Run("a record that cannot be read", func(t *testing.T) {
+		n := newTransferNode(t)
+		n.store.Tenants = &unreadableTenants{tenantTransferTenants: n.tenants}
+		svc, _ := newSessionService(t, signer, n.store, n.store)
+		_, _, err := svc.BeginTenantExport(ctx, forged(t))
+		require.ErrorIs(t, err, errTransferTest)
+		requireNothingHeld(t, svc)
+	})
+	t.Run("a tenant without a record", func(t *testing.T) {
+		n := newTransferNode(t)
+		svc, _ := newSessionService(t, signer, n.store, n.store)
+		_, _, err := svc.BeginTenantExport(ctx, forged(t))
+		require.ErrorIs(t, err, tenant.ErrTenantNotFound)
+		requireNothingHeld(t, svc)
 	})
 }

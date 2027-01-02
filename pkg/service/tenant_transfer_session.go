@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 const (
@@ -44,10 +46,18 @@ const (
 // identity that began it. Every other caller gets the answer for a session
 // that does not exist, an *ImportSessionNotFoundError. A session is released
 // when it is finished, aborted or idle for too long, and when the service is
-// closed. The session checks no permission: the caller authorizes first.
+// closed.
+//
+// An export is the tenant's own act: it begins only for the tenant the caller
+// belongs to, and never for the system tenant. Beyond that the session checks
+// no permission: the caller authorizes first.
 type TenantTransferSessionServicer interface {
-	// BeginTenantExport seals the tenant's bundle and opens a session to
-	// read it from. The result names the bundle and its databases; its
+	// BeginTenantExport seals the bundle of the caller's own tenant and opens
+	// a session to read it from. An empty opts.TenantID is the caller's
+	// tenant; any other tenant, and every export by the system tenant, is
+	// refused with *tenant.CrossTenantDeniedError. The tenant's name and
+	// isolation are read from its record: opts.TenantName and opts.Isolation
+	// are not consulted. The result names the bundle and its databases; its
 	// Bundle is empty.
 	BeginTenantExport(ctx context.Context, opts ExportTenantOptions) (sessionID string, result *TenantExportResult, err error)
 	// ReadTenantExport returns the next piece of the bundle from offset. eof
@@ -73,8 +83,39 @@ var _ TenantTransferSessionServicer = (*BackupService)(nil)
 
 // tenantTransfer is the store the sessions export from and import into.
 type tenantTransfer struct {
-	src TenantDatabaseSource
+	src tenantSessionSource
 	dst TenantImportTarget
+}
+
+// tenantSessionSource is what an export session reads a tenant from: its
+// databases, and the record that names it.
+type tenantSessionSource interface {
+	TenantDatabaseSource
+	// tenantExportRecord returns the tenant's record.
+	tenantExportRecord(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+}
+
+var _ tenantSessionSource = (*TenantTransferStore)(nil)
+
+// tenantExportRecord returns the record the node's tenant service keeps.
+//
+// The caller authorises the access to the tenant first.
+func (s *TenantTransferStore) tenantExportRecord(ctx context.Context, tenantID string) (*tenant.TenantInfo, error) {
+	return s.Tenants.GetTenant(ctx, tenantID)
+}
+
+// ownTenantForExport returns the tenant an export session of the caller is
+// of: the caller's own. The system tenant exports none, its own included.
+func ownTenantForExport(ctx context.Context, requested string) (string, error) {
+	const op = "export the databases"
+	own, err := tenant.Confine(ctx, requested, op)
+	if err != nil {
+		return "", err
+	}
+	if tenantid.IsSystem(own) {
+		return "", &tenant.CrossTenantDeniedError{IdentityTenantID: own, RequestedTenantID: own, Op: op}
+	}
+	return own, nil
 }
 
 // tenantTransferRequestError refuses a malformed session request.
@@ -84,8 +125,8 @@ func (e *tenantTransferRequestError) Error() string {
 	return "service: tenant transfer: " + e.Reason
 }
 
-// tenantTransferOwner is the identity a session belongs to. The zero value is
-// a context with no identity, as an embedded caller has.
+// tenantTransferOwner is the identity a session belongs to. A context with no
+// identity, as an embedded caller has, is known by its tenant alone.
 type tenantTransferOwner struct {
 	tenantID   string
 	subject    string
@@ -94,11 +135,12 @@ type tenantTransferOwner struct {
 }
 
 func tenantTransferOwnerOf(ctx context.Context) tenantTransferOwner {
+	owner := tenantTransferOwner{tenantID: tenant.CallerTenant(ctx)}
 	id := auth.IdentityFromContext(ctx)
 	if id == nil {
-		return tenantTransferOwner{}
+		return owner
 	}
-	owner := tenantTransferOwner{tenantID: id.TenantID, subject: id.Subject, userID: id.UserID}
+	owner.subject, owner.userID = id.Subject, id.UserID
 	if d, ok := auth.DelegationOf(id); ok {
 		owner.delegation = d.Serial
 	}
@@ -257,6 +299,11 @@ func (s *BackupService) closeTransfers() {
 
 // BeginTenantExport implements TenantTransferSessionServicer.
 func (s *BackupService) BeginTenantExport(ctx context.Context, opts ExportTenantOptions) (string, *TenantExportResult, error) {
+	own, err := ownTenantForExport(ctx, opts.TenantID)
+	if err != nil {
+		return "", nil, err
+	}
+	opts.TenantID = own
 	store, err := s.transferStore()
 	if err != nil {
 		return "", nil, err
@@ -282,8 +329,14 @@ func (s *BackupService) BeginTenantExport(ctx context.Context, opts ExportTenant
 	return id, result, nil
 }
 
-// buildTransfer exports the tenant into session and makes it readable.
-func (s *BackupService) buildTransfer(ctx context.Context, src TenantDatabaseSource, opts ExportTenantOptions, session *tenantTransferSession) (*TenantExportResult, error) {
+// buildTransfer exports the tenant into session, named as its record names it,
+// and makes the session readable.
+func (s *BackupService) buildTransfer(ctx context.Context, src tenantSessionSource, opts ExportTenantOptions, session *tenantTransferSession) (*TenantExportResult, error) {
+	record, err := src.tenantExportRecord(ctx, opts.TenantID)
+	if err != nil {
+		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+	}
+	opts.TenantName, opts.Isolation = record.Name, record.EffectiveIsolationType()
 	result, err := s.ExportTenant(ctx, src, opts)
 	if err != nil {
 		return nil, err
