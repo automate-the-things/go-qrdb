@@ -1,6 +1,6 @@
 # SQLite VFS — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Tier 1 of the SQLite VFS backend ([architecture](architecture.md)) runs a
@@ -54,13 +54,21 @@ it with `moderncvfs.Register`, and opens
      (`sqlitevfs.NewLockServiceWriter` over the server's lock service), so
      a second writer gets `SQLITE_BUSY` at `BEGIN IMMEDIATE` or its first
      write;
-   - `sqlitevfs.WithOptimistic()`: no lock; a commit is refused only when a
-     page it read changed, so writers on disjoint pages both commit.
+   - `sqlitevfs.WithOptimistic()`: no lock; a commit is refused when a page it
+     read changed or another commit changed the page count, so writers on
+     disjoint pages of a file that keeps its size both commit.
 
    Further options:
-   - `sqlitevfs.WithStageThreshold(n)` / `WithStageChunkBytes(n)`: the size
-     above which a commit stages its pages and publishes them in one move.
-3. Register an `moderncvfs.Opener` with `moderncvfs.Register(open)`. The
+   - `sqlitevfs.WithStageThreshold(n)`: the dirty bytes above which a commit
+     stages its pages and publishes them in one move (default 4 MiB);
+   - `sqlitevfs.WithStageChunkBytes(n)`: the most page bytes one staging
+     commit writes (default 2 MiB);
+   - `sqlitevfs.WithStageCleanupTimeout(d)`: how long a failed staged commit
+     may spend deleting its stage (default 30 s);
+   - `sqlitevfs.WithOptimisticStageAge(d)`: how long the stage of an
+     optimistic commit is kept before a later writer removes it as abandoned
+     (default 15 min).
+3. Register a `moderncvfs.Opener` with `moderncvfs.Register(open)`. The
    binding calls it with the URI's file name and every URI parameter, and
    uses the `*sqlitevfs.Store` it returns. Registration is once per
    process; `moderncvfs.Unregister()` removes it.
@@ -76,18 +84,25 @@ concurrency mode, for example `qrdb_concurrency=optimistic` for
 
 ## Journal mode
 
-The VFS advertises batch-atomic writes, so SQLite keeps its rollback
-journal out of the store and each commit is one atomic batch of pages plus
-the meta record. WAL mode is not supported: the VFS refuses WAL files
+The VFS keeps SQLite's rollback journal in memory and never stores it. Each
+commit is one atomic batch of pages plus the meta record. WAL mode is not supported: the VFS refuses WAL files
 (`pkg/sqlitevfs/moderncvfs/vfs.go`, `classify`), so leave `journal_mode` at
 its default and do not set `PRAGMA journal_mode=WAL`.
+
+The VFS also refuses:
+
+- `PRAGMA synchronous=OFF`. `NORMAL`, `FULL` and `EXTRA` are accepted.
+- `PRAGMA locking_mode=EXCLUSIVE`. An attached database in that mode fails with
+  `SQLITE_IOERR_LOCK` at its next transaction.
+- One transaction that writes this database and another attached one. It fails
+  with `SQLITE_ERROR` and publishes nothing here.
 
 ## Result codes
 
 | Code | Meaning | What the application does |
 |---|---|---|
 | `SQLITE_BUSY` | Another writer holds the writer lock (`WithWriterLock`), or the lock's lease was lost at commit. | The normal busy-retry path: retry the transaction. |
-| `SQLITE_BUSY_SNAPSHOT` | The database moved under the transaction: another writer committed since its snapshot, or a restore replaced the database (its generation changed). Nothing was written. | Roll back and run the transaction again; the next one reads the current pages. |
+| `SQLITE_BUSY_SNAPSHOT` | The database moved under the transaction: another writer committed since its snapshot (in optimistic mode: changed a page this one read, or the page count), or a restore replaced the database (its generation changed). Nothing was written. | Roll back and run the transaction again; the next one reads the current pages. |
 | `SQLITE_FULL` | The commit would pass the tenant's storage quota. Nothing was written. | Free space or raise the quota; retrying does not help. |
 
 The extended code `SQLITE_BUSY_SNAPSHOT` is 517; `code & 0xff` is
@@ -121,8 +136,8 @@ error instead.
 
 ## Limits
 
-- **Reads**: page-cache-warm reads are local; a cold read is one round trip
-  per page miss. Read-heavy workloads suit it best.
+- **Reads**: page-cache-warm reads are local; a cold read over a remote backend
+  is one round trip per read-ahead batch of 256 KiB. Read-heavy workloads suit it best.
 - **Writes**: every commit is one proposal carrying its dirty pages. A
   one-row update writes at least one whole page plus its B-tree ancestors,
   so a hot single-row write loop is an order of magnitude slower than local
@@ -147,9 +162,12 @@ each create and drop moves the tenant's `sqlite_databases` usage by one.
 Package `sdk/go/sqlitevfs` opens a Store over a remote qrdb server.
 `sqlitevfs.NewBackend(mvcc, txn)` takes a `transport.MVCCClient` and a
 `transport.TransactionClient`; `NewWriterLock(lockClient, holderID, ttl)`
-gives the lock-based writer mode, and `NewStore`, `WithOptimistic`,
-`WithWriterLock`, `WithStageThreshold`, `Register`, `VFSName`,
-`ConcurrencyParam` and `DriverName` mirror the library API above. `NewBackend`
-refuses a nil client (`sqlitevfs.ErrNilBackend`) and the REST and MCP
+gives the lock-based writer mode. A `ttl` of 0 is `DefaultWriterLockTTL`
+(30 s), and one under a second is refused. `NewStore`, `WithOptimistic`,
+`WithWriterLock`, `WithStageThreshold`, `ValidateDatabaseName`, `Register`,
+`VFSName`, `ConcurrencyParam`, `DriverName` and the types `Backend`, `Store`,
+`Option`, `WriterLock` and `Opener` mirror the library API above. The other
+options are in `pkg/sqlitevfs` only. `NewBackend`
+refuses a nil client (`ErrNilBackend` of `pkg/sqlitevfs`) and the REST and MCP
 transports (`*UnsupportedTransportError`), for the same binary-key reason as
 the CLI. `qrdb sqlite` is built on it.
