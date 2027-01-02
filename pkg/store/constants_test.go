@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -48,6 +49,7 @@ func TestIsNodeLocalKey_ReplicatedTablesAreNeverNodeLocal(t *testing.T) {
 		{"an import-staging chunk is replicated, not node-local", importstage.ChunkKey("sess", 3), false},
 		{"an import-staging session record is replicated, not node-local", importstage.MetaKey("sess"), false},
 		{"an import-staging tenant-index entry is replicated, not node-local", importstage.TenantIndexKey("acme", "sess"), false},
+		{"the time-series layout record is replicated, not node-local", []byte(timeseries.KeyLayoutRecord), false},
 		{"an ordinary user key is not node-local at all", []byte("acme/widget"), false},
 	}
 	for _, tt := range tests {

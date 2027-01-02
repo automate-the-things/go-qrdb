@@ -497,6 +497,47 @@ func TestSelectKeys_LateDeleteBeginsAt1970(t *testing.T) {
 	}
 }
 
+// TestStorage_ApplyRetention_AtTheLastTime: a point can have the largest
+// timestamp, and only a cutoff past that one expires it, in either keys.
+func TestStorage_ApplyRetention_AtTheLastTime(t *testing.T) {
+	for name, compound := range map[string]bool{"compound": true, "previous": false} {
+		t.Run(name, func(t *testing.T) {
+			s := SelectKeys(newStorage(t), compound)
+			for v, at := range []time.Time{time.Unix(0, 1), largestTime.Add(-1), largestTime} {
+				if err := write(t, s, "m", float64(v), at, nil); err != nil {
+					t.Fatalf("write at %v: %v", at, err)
+				}
+			}
+			if err := applyRetention(t, s, "m", largestTime); err != nil {
+				t.Fatalf("ApplyRetention at the last time: %v", err)
+			}
+			requireStored(t, s, "m", 2)
+			if err := applyRetention(t, s, "m", largestTime.Add(1)); err != nil {
+				t.Fatalf("ApplyRetention past the last time: %v", err)
+			}
+			requireStored(t, s, "m")
+		})
+	}
+}
+
+// TestKeyLayoutRecord_IsReserved: the record lies in the namespace the state
+// machines keep from clients, outside every key a point or an index has.
+func TestKeyLayoutRecord_IsReserved(t *testing.T) {
+	s := newStorage(t)
+	if err := write(t, s, "m", 1, time.Unix(0, 1), nil); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if KeyLayoutRecord[0] != 0 || !IsLayoutRecord([]byte(KeyLayoutRecord)) || IsLayoutRecord([]byte("ts:")) {
+		t.Fatalf("KeyLayoutRecord = %q, want one reserved key", KeyLayoutRecord)
+	}
+	if got := storedKeys(t, s, KeyLayoutRecord); len(got) != 1 {
+		t.Errorf("records after the first write = %q, want one", got)
+	}
+	if got := storedKeys(t, s, KeyPrefixPoints); len(got) != 1 {
+		t.Errorf("keys under %q = %q, want the point alone", KeyPrefixPoints, got)
+	}
+}
+
 // TestSelectKeys_PreviousReads covers each read of the previous keys, with a
 // metric whose name continues the one asked for.
 func TestSelectKeys_PreviousReads(t *testing.T) {

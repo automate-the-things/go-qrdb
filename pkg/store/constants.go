@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -31,7 +32,7 @@ const metaKeyLastApplied = "\x00__quicraft_last_applied__"
 // must not cover, because every replica holds its own value for it.
 //
 // Both state machines reserve the 0x00 prefix for their own records. All but
-// five of those are node-local. The five replicated tables are written only
+// six of those are node-local. The six replicated ones are written only
 // in the apply batch, so they travel in snapshots (and so in backups) and are
 // covered by the hash like any other applied record:
 //
@@ -61,11 +62,15 @@ const metaKeyLastApplied = "\x00__quicraft_last_applied__"
 //     catalog writes none, and a group whose members disagreed would
 //     diverge. An index created before the feature was active has no
 //     record and is not restored on a fresh engine until it is created
-//     again.
+//     again;
+//   - the time-series layout record (timeseries.KeyLayoutRecord): a snapshot
+//     that dropped it would hand the recovering replica points in the compound
+//     keys and no record of them, so it would read, and apply commands
+//     without the marker, in the previous release's keys.
 func isNodeLocalKey(k []byte) bool {
 	return len(k) > 0 && k[0] == '\x00' &&
 		!lease.IsTableKey(k) && !compaction.IsTableKey(k) && !vlog.IsTableKey(k) && !importstage.IsTableKey(k) &&
-		!index.IsCatalogKey(k)
+		!index.IsCatalogKey(k) && !timeseries.IsLayoutRecord(k)
 }
 
 // The internal key namespace is declared once, in pkg/service. This package

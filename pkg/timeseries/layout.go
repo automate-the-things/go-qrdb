@@ -30,12 +30,6 @@ import (
 // between them and the keys of the previous release, which a cluster keeps
 // until every member of the group builds these.
 
-// layoutRecordKey is the key whose presence says that the store has left the
-// previous release's keys. It is stored with the first command that uses the
-// compound keys. It is the key prefix of a metric with an empty name, which
-// no point can have.
-var layoutRecordKey = metricKeyPrefix("")
-
 // SelectKeys returns s with its keys chosen by compound. With compound true,
 // the default of New, every method uses the compound keys. With compound
 // false, writes, deletes, retention and reads use the keys and the delete
@@ -59,7 +53,7 @@ func (s *Storage) usesPreviousKeys(r storage.Reader) (bool, error) {
 	if !s.previousKeys {
 		return false, nil
 	}
-	record, err := r.Get(layoutRecordKey)
+	record, err := r.Get([]byte(KeyLayoutRecord))
 	if err != nil {
 		return false, &ReadError{Err: err}
 	}
@@ -68,7 +62,7 @@ func (s *Storage) usesPreviousKeys(r storage.Reader) (bool, error) {
 
 // recordKeyLayout stages the record that the store uses the compound keys.
 func recordKeyLayout(batch storage.Batch) error {
-	if err := batch.Set(layoutRecordKey, []byte{1}); err != nil {
+	if err := batch.Set([]byte(KeyLayoutRecord), []byte{1}); err != nil {
 		return &WriteError{Err: err}
 	}
 	return nil
@@ -210,14 +204,23 @@ func compoundPointRange(metric string, start, end int64) pointRange {
 	return pointRange{lower: lower, upper: prefix}
 }
 
-// expiredPointRange covers the points of metric before cutoff.
+// expiredPointRange covers the points of metric before cutoff. A cutoff past
+// the last time a point can have covers the point at that time too.
 func expiredPointRange(metric string, cutoff time.Time, previous bool) pointRange {
+	pastLast := cutoff.After(time.Unix(0, math.MaxInt64))
 	if previous {
+		if pastLast {
+			// The previous keys put the smallest time after the largest.
+			cutoff = time.Unix(0, math.MinInt64)
+		}
 		return pointRange{
 			lower:    buildRangeStartKey(metric, time.Unix(0, 0)),
 			upper:    buildRangeStartKey(metric, cutoff),
 			previous: true,
 		}
+	}
+	if pastLast {
+		return compoundPointRange(metric, math.MinInt64, math.MaxInt64)
 	}
 	prefix := metricKeyPrefix(metric)
 	lower := append(prefix[:len(prefix):len(prefix)], timestampMember(math.MinInt64)...)
