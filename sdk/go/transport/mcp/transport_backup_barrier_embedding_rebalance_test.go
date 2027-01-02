@@ -29,6 +29,7 @@ import (
 	"time"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -515,8 +516,9 @@ func TestMCP_Credential_Retrieve_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CredentialRetrieve: %v", err)
 	}
-	// nil value is valid (mock returns nil,nil)
-	_ = val
+	if string(val) != "value" {
+		t.Fatalf("CredentialRetrieve = %q, want %q", val, "value")
+	}
 }
 
 func TestMCP_Credential_Retrieve_UnregisteredTool(t *testing.T) {
@@ -734,10 +736,13 @@ func TestMCP_Credential_Retrieve_Success_WithService(t *testing.T) {
 	tr, cleanup := connectCredentialInProcess(t, newMockCredentialSvc())
 	defer cleanup()
 
-	_, err := tr.retrieveBytes(context.Background(), "mykey")
-	// nil,nil from mock = success path with empty body → json decode error
-	// or success if tool returns empty string
-	_ = err
+	val, err := tr.retrieveBytes(context.Background(), "mykey")
+	if err != nil {
+		t.Fatalf("CredentialRetrieve: %v", err)
+	}
+	if string(val) != "value" {
+		t.Fatalf("CredentialRetrieve = %q, want %q", val, "value")
+	}
 }
 
 func TestMCP_Credential_Store_Closed(t *testing.T) {
@@ -921,18 +926,31 @@ func TestMCP_Database_UpdateDatabaseConnection_AllParams(t *testing.T) {
 	_ = err
 }
 
+// namedCredentialSvc answers a retrieve with the value stored under the name
+// it is asked for.
+type namedCredentialSvc struct {
+	*mockCredentialSvc
+	values map[string]string
+}
+
+func (s *namedCredentialSvc) CredentialRetrieveBuffer(_ context.Context, name string) (*secure.Buffer, error) {
+	return secure.NewBufferFromBytes([]byte(s.values[name]))
+}
+
 func TestMCP_Credential_Retrieve_WithValue(t *testing.T) {
-	svc := newMockCredentialSvc()
-	// Set a retrieved value so the tool response has data
-	svc.retrievedValue = []byte("my-secret")
+	svc := &namedCredentialSvc{
+		mockCredentialSvc: newMockCredentialSvc(),
+		values:            map[string]string{"mykey": "my-secret", "other": "other-secret"},
+	}
 	tr, cleanup := connectCredentialInProcess(t, svc)
 	defer cleanup()
 
 	val, err := tr.retrieveBytes(context.Background(), "mykey")
 	if err != nil {
-		t.Logf("CredentialRetrieve: %v", err)
-	} else {
-		t.Logf("CredentialRetrieve value len: %d", len(val))
+		t.Fatalf("CredentialRetrieve: %v", err)
+	}
+	if string(val) != "my-secret" {
+		t.Fatalf("CredentialRetrieve = %q, want %q", val, "my-secret")
 	}
 }
 
