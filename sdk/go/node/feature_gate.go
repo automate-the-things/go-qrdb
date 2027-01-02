@@ -42,6 +42,12 @@ const featureGateRetryInterval = 200 * time.Millisecond
 // budget holds several attempts.
 const founderAdmissionBudget = 6 * server.StartupReadAttemptTimeout
 
+// releaseCheckHook runs in the goroutine of startFeatureGate before its first
+// attempt, with the context the node's background work ends on. It is a no-op
+// in production -- a direct assignment, not a conditional -- and exists so a
+// test can hold the release check open while the boot waits for it.
+var releaseCheckHook = func(context.Context) {}
+
 // leaderReporter is the slice of the host startFeatureGate polls.
 type leaderReporter interface {
 	LeaderID(shardID uint64) (uint64, bool, error)
@@ -81,6 +87,7 @@ func (n *Node) startFeatureGate(host leaderReporter, activations featuregate.Act
 	go func() {
 		defer n.featureWG.Done()
 		defer close(done)
+		releaseCheckHook(ctx)
 		// leaseless is set once the state machine is found to have no
 		// leases: the advertisement, and so Gate.Start, cannot run, but
 		// release admission runs from the release history and the joiners'
