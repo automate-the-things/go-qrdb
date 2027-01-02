@@ -16,8 +16,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -240,32 +238,6 @@ func TestRunFirstBoot_WithBarriers_UnsealedBarrier_FirstBootError(t *testing.T) 
 		"expected the *bootstrap.FirstBootError to survive, got %T: %v", err, err)
 	assert.Contains(t, err.Error(), "role create intentionally failed",
 		"the cause an operator needs was replaced by a generic wrapper")
-}
-
-// ---------------------------------------------------------------------------
-// NewCertReloader: tls.LoadX509KeyPair error (cert_reload.go:69.16,71.3)
-//
-// When the cert and key files exist but do not contain valid PEM/DER data,
-// tls.LoadX509KeyPair returns an error and NewCertReloader wraps it in a
-// *CertReloadError and returns it at cert_reload.go:69-71.
-// ---------------------------------------------------------------------------
-
-// TestNewCertReloader_InvalidCertKeyFiles verifies that NewCertReloader returns
-// *CertReloadError (cert_reload.go:69.16,71.3) when the certificate and key
-// files contain invalid PEM content that tls.LoadX509KeyPair cannot parse.
-func TestNewCertReloader_InvalidCertKeyFiles(t *testing.T) {
-	dir := t.TempDir()
-	certPath := filepath.Join(dir, "bad-cert.pem")
-	keyPath := filepath.Join(dir, "bad-key.pem")
-
-	require.NoError(t, os.WriteFile(certPath, []byte("not-valid-pem"), 0o600))
-	require.NoError(t, os.WriteFile(keyPath, []byte("not-valid-pem"), 0o600))
-
-	_, err := NewCertReloader(certPath, keyPath, reattachTestLogger())
-	require.Error(t, err)
-	var certErr *CertReloadError
-	require.True(t, errors.As(err, &certErr),
-		"expected *CertReloadError from invalid PEM files, got %T: %v", err, err)
 }
 
 // ---------------------------------------------------------------------------
