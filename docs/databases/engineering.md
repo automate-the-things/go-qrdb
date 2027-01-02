@@ -305,10 +305,11 @@ must hold, at the entry's own log position, for it to apply:
   that does not implement the interface have every replica in this
   process and always send guarded writes.
 - **A guard that is not a drop fence is enforced or refused, never dropped.**
-  `writemode.WALDurable` answers before the state machine has evaluated the
-  guard, and `BackendKVService` has no command for a guard to ride on, so
-  both refuse such a write with `service.CapabilityUnsupportedError` before
-  they store anything. A drop fence behaves on both as it always did.
+  Every write mode carries it: `writemode.WALDurable` is served exactly like
+  `Sync`, so the caller gets the state machine's result, and with it the
+  refusal. `BackendKVService` has no command for a guard to ride on, so it
+  refuses such a write with `service.CapabilityUnsupportedError` before it
+  stores anything. A drop fence does not make it refuse a write.
 - **`FastStateMachine` remembers an absent guard key.** A database with no
   incarnation of its own is live while its marker is absent, so every write
   to it would otherwise read storage for the marker; the first miss is
@@ -696,7 +697,11 @@ Invariants:
     namespace and writes no ledger entry. It logs a WARN ("released
     database's provider objects kept: release deletes no object") naming the
     provider, tenant, database and incarnation, never a setting or
-    credential. A record can be missing because a drop finished, which
+    credential. A database with no `objstore` block of its own keeps its
+    objects in the node's bucket: its line has the provider `node` and adds
+    `prefix`, the bucket prefix, read from the database's data directory
+    before that directory is removed. A prefix that cannot be read is logged
+    as such and does not stop the release. A record can be missing because a drop finished, which
     released the namespace itself, and also because the catalog was restored
     to an earlier state; a wrongly deleted database cannot be recovered and
     an orphan can be cleaned up later, so the release fails closed (owner
@@ -1197,7 +1202,7 @@ database_defaults:
   backend: raft            # when unset: raft in raft mode, pebble in standalone
   replicas: 3              # raft only
   raft:
-    clusterMode: distributed
+    cluster_mode: distributed
     state_storage: pebble
 
 databases:                 # provisioned at boot; each entry is a full create

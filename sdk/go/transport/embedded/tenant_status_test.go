@@ -41,7 +41,7 @@ func TestEmbedded_IdentityRefusedOnceTenantSuspended(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	kv := newMockKVService()
-	kv.store["app/k1"] = []byte("v1")
+	kv.Store["app/k1"] = []byte("v1")
 	tr, err := New(kv, &mockAdminService{}, WithAuthMiddleware(authmw.New(grantOnlyAuthz(permission.KVGet),
 		authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithTenantStatusReader(tenants))))
 	if err != nil {
