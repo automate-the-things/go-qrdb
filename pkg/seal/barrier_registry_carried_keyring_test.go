@@ -681,6 +681,85 @@ func TestRestoreVolumeTenants_CarriedKeyringPoolNotReady(t *testing.T) {
 	}
 }
 
+// joinedInstallErrors returns the *CarriedKeyringInstallError of each tenant
+// that err joins, by tenant.
+func joinedInstallErrors(t *testing.T, err error) map[string]*CarriedKeyringInstallError {
+	t.Helper()
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		t.Fatalf("error = %v, want joined install errors", err)
+	}
+	byTenant := make(map[string]*CarriedKeyringInstallError)
+	for _, e := range joined.Unwrap() {
+		var installErr *CarriedKeyringInstallError
+		if !errors.As(e, &installErr) {
+			t.Fatalf("joined error = %v, want a CarriedKeyringInstallError", e)
+		}
+		byTenant[installErr.TenantID] = installErr
+	}
+	return byTenant
+}
+
+// A restore that cannot list the tenants reports every carried keyring and
+// keeps it. Without one it answers as it does for a registry that has nothing
+// to restore: only a failed listing is an error.
+func TestRestoreVolumeTenants_UnlistedTenantsFailEveryCarriedKeyring(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		arm         func(t *testing.T, f *restoreFixture) *BarrierRegistry
+		cause       error
+		withoutKeys error
+	}{
+		"list fails": {
+			arm: func(t *testing.T, f *restoreFixture) *BarrierRegistry {
+				f.allocator.listFails.Store(2)
+				return f.restart(t)
+			},
+			cause:       errShardSettling,
+			withoutKeys: errShardSettling,
+		},
+		"system barrier sealed": {
+			arm: func(t *testing.T, f *restoreFixture) *BarrierRegistry {
+				reg := f.restart(t)
+				if err := f.system.Seal(); err != nil {
+					t.Fatalf("seal the system barrier: %v", err)
+				}
+				return reg
+			},
+			cause: ErrSealed,
+		},
+		"no volume catalog": {
+			arm: func(t *testing.T, f *restoreFixture) *BarrierRegistry {
+				reg, err := NewBarrierRegistry(poolTestLogger(), f.system)
+				if err != nil {
+					t.Fatalf("NewBarrierRegistry: %v", err)
+				}
+				return reg
+			},
+			cause: errCarriedKeyringNoCatalog,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRestoreFixture(t)
+			reg := tc.arm(t, f)
+			if err := reg.RestoreVolumeTenants(ctx); !errors.Is(err, tc.withoutKeys) {
+				t.Fatalf("without a carried keyring: RestoreVolumeTenants = %v, want %v", err, tc.withoutKeys)
+			}
+
+			reg.SetCarriedRecoveryKeyrings(map[string][]byte{f.tenantID: []byte("one"), "vol-other": []byte("two")})
+			failed := joinedInstallErrors(t, reg.RestoreVolumeTenants(ctx))
+			for _, id := range []string{f.tenantID, "vol-other"} {
+				if failed[id] == nil || !errors.Is(failed[id], tc.cause) {
+					t.Errorf("install error of %s = %v, want the cause %v", id, failed[id], tc.cause)
+				}
+				if !reg.hasCarriedKeyring(id) {
+					t.Errorf("the keyring of %s was dropped without an install", id)
+				}
+			}
+		})
+	}
+}
+
 func TestIsStaleRecordError(t *testing.T) {
 	for _, err := range []error{ErrDecryptionFailed, ErrNotInitialized, ErrCorruptRootKey} {
 		if !isStaleRecordError(fmt.Errorf("unseal: %w", err)) {

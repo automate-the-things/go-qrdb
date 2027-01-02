@@ -1419,14 +1419,16 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 // not skipped that way: every carried keyring this node should have
 // installed and did not, one whose pool is open here and not ready among
 // them, is returned as a *CarriedKeyringInstallError, joined with the
-// others, after all tenants were tried.
+// others, after all tenants were tried. A restore that cannot list the
+// tenants at all (the system barrier is sealed, the registry has no volume
+// catalog, the listing fails) returns one for every keyring still carried.
 func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 	if r.system == nil || r.system.IsSealed() {
-		return nil
+		return r.failPendingKeyrings(ErrSealed)
 	}
 	allocator, resolver := r.volumeResources()
 	if allocator == nil || resolver == nil {
-		return nil
+		return r.failPendingKeyrings(errCarriedKeyringNoCatalog)
 	}
 	var assignments []volume.Assignment
 	var installErrs []error
@@ -1436,6 +1438,9 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 		return lerr
 	})
 	if err != nil {
+		if kerr := r.failPendingKeyrings(err); kerr != nil {
+			return kerr
+		}
 		return err
 	}
 	for _, a := range assignments {
@@ -1577,6 +1582,9 @@ func (e *CarriedKeyringInstallError) Error() string {
 func (e *CarriedKeyringInstallError) Unwrap() error { return e.Err }
 
 var (
+	// errCarriedKeyringNoCatalog is a carried keyring on a registry that has
+	// no volume catalog or no resolver to find the tenant's store with.
+	errCarriedKeyringNoCatalog = errors.New("qrdb/seal: the registry has no volume catalog to restore tenants from")
 	// errCarriedKeyringType is a carried value that is not a keyring.
 	errCarriedKeyringType = errors.New("qrdb/seal: carried value is not a keyring")
 	// errCarriedKeyringRegistered is a carried keyring whose tenant was
@@ -1621,6 +1629,30 @@ func (r *BarrierRegistry) SetCarriedRecoveryKeyrings(keyrings map[string][]byte)
 func (r *BarrierRegistry) hasCarriedKeyring(tenantID string) bool {
 	_, ok := r.carriedKeyrings.Load(tenantID)
 	return ok
+}
+
+// pendingKeyrings returns the tenants whose carried recovery keyring is
+// neither installed nor found unneeded yet, sorted.
+func (r *BarrierRegistry) pendingKeyrings() []string {
+	var tenantIDs []string
+	r.carriedKeyrings.Range(func(key, _ any) bool {
+		if id, ok := key.(string); ok {
+			tenantIDs = append(tenantIDs, id)
+		}
+		return true
+	})
+	slices.Sort(tenantIDs)
+	return tenantIDs
+}
+
+// failPendingKeyrings returns a *CarriedKeyringInstallError with cause for
+// every pending keyring, joined, or nil when there is none.
+func (r *BarrierRegistry) failPendingKeyrings(cause error) error {
+	var installErrs []error
+	for _, tenantID := range r.pendingKeyrings() {
+		installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: cause})
+	}
+	return errors.Join(installErrs...)
 }
 
 // settleCarriedKeyring decides the carried keyring of a tenant that is
