@@ -289,7 +289,7 @@ closed tree, verifies the copy against its SHA-256 manifest, and on a failure
 removes the partial destination through the inside-pool guard, never the
 source. The node-side `seal.MoveStepRunner` calls it for the node's granted
 copy step. The copy step leaves the destination closed: the runner opens it,
-and lets it serve writes, only after `CompleteMoveStep` has recorded the
+and lets it serve writes, only after `RecordMoveStep` has recorded the
 node copied in the journal, so a crash or a failed journal write before that
 rolls back to a source that holds every acknowledged write. A self-managed
 tenant's barrier comes back sealed after its step, as after a restart: the
