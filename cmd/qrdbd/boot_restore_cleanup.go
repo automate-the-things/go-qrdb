@@ -19,6 +19,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -46,15 +48,20 @@ var (
 // of the same command (#1777). begin claims the trail before the audit
 // phase: it creates the file when there is none, or opens the empty one, and
 // keeps it open. When the boot ends before the restore is done, undo removes
-// the file begin created, or empties the one that was empty, so the retry
-// starts from the state the failed attempt started from.
+// what the restore wrote and leaves no trail, or an empty one where there was
+// one, so the retry starts from the state the failed attempt started from.
 //
-// undo acts on the claimed file only, and only on records importTrail wrote:
-// a trail that held any record before the restore is never claimed, and one
-// that was replaced, or that holds more or less than the import left, is left
-// as it is. The trail's lock is held from begin until handOver, and again
-// over undo, so no audit logger writes the trail, or puts another in its
-// place, while it is imported, compared or taken back.
+// The backup's trail is the active file and the rotated files beside it, and
+// RestoreAudit writes each of them as a new file, the active one in the
+// claimed file's place. importTrail keeps the files the audit phase left
+// open, so undo takes back those and the claimed one.
+//
+// undo acts on no other file: a trail that held any record before the restore
+// is never claimed, and one with a file that was replaced, or that holds more
+// or less than the import left, is left as it is. The trail's lock is held
+// from begin until handOver, and again over undo, so no audit logger writes
+// the trail, or puts another in its place, while it is imported, compared or
+// taken back.
 type bootRestoreTrail struct {
 	path string
 	// root and file are the trail's directory and the claimed trail, nil
@@ -66,9 +73,17 @@ type bootRestoreTrail struct {
 	lock *filelock.File
 	// created is set when there was no trail before the audit phase.
 	created bool
-	// imported is the size the audit phase left the trail with, zero when it
-	// wrote nothing.
-	imported int64
+	// imported is set once the audit phase may have written the trail, and
+	// written holds the trail's files as that phase left them.
+	imported bool
+	written  []writtenTrailFile
+}
+
+// writtenTrailFile is a trail file the audit phase wrote, open for the same
+// reason as the claimed one, and the size that phase left it with.
+type writtenTrailFile struct {
+	file *os.File
+	size int64
 }
 
 // beginBootRestoreTrail claims the trail at path before a boot restore's
@@ -152,31 +167,83 @@ func (t *bootRestoreTrail) claim() error {
 	return nil
 }
 
-// importTrail runs the audit phase, which writes the backup's trail to the
-// claimed file. A phase that refuses its target as not empty wrote nothing,
-// so undo then leaves whatever the trail holds. A trail another writer
-// filled since begin is refused before run.
-func (t *bootRestoreTrail) importTrail(run func() error) error {
-	if t.file != nil {
-		fi, err := t.file.Stat()
-		if err != nil {
-			return &DataDirError{Path: t.path, Err: err}
-		}
-		if fi.Size() > 0 {
-			return &service.RestoreTargetNotEmptyError{Unit: t.path}
+// files names the trail's files in its directory: the rotated ones, and the
+// active one when it exists. A rotated file has the active one's name with a
+// suffix that starts with "-" before the extension.
+func (t *bootRestoreTrail) files() ([]string, error) {
+	dir, err := t.root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	entries, err := dir.ReadDir(-1)
+	if err := errors.Join(err, dir.Close()); err != nil {
+		return nil, err
+	}
+	active := filepath.Base(t.path)
+	ext := filepath.Ext(active)
+	rotated := strings.TrimSuffix(active, ext) + "-"
+	var names []string
+	for _, e := range entries {
+		name := e.Name()
+		if name == active || (!e.IsDir() && strings.HasPrefix(name, rotated) && filepath.Ext(name) == ext) {
+			names = append(names, name)
 		}
 	}
-	err := run()
+	return names, nil
+}
+
+// importTrail runs the audit phase, which writes the backup's trail files. A
+// phase that refuses its target as not empty wrote nothing, so undo then
+// leaves whatever the trail holds. A trail another writer filled since begin,
+// or one with a rotated file, is refused before run.
+func (t *bootRestoreTrail) importTrail(run func() error) error {
+	if t.file == nil {
+		return run()
+	}
+	fi, err := t.file.Stat()
+	if err != nil {
+		return &DataDirError{Path: t.path, Err: err}
+	}
+	names, err := t.files()
+	if err != nil {
+		return &DataDirError{Path: t.path, Err: err}
+	}
+	active := filepath.Base(t.path)
+	if fi.Size() > 0 || slices.ContainsFunc(names, func(name string) bool { return name != active }) {
+		return &service.RestoreTargetNotEmptyError{Unit: t.path}
+	}
+	err = run()
 	var notEmpty *service.RestoreTargetNotEmptyError
-	if t.file == nil || errors.As(err, &notEmpty) {
+	if errors.As(err, &notEmpty) {
 		return err
 	}
-	fi, serr := t.file.Stat()
-	if serr != nil {
-		return errors.Join(err, &DataDirError{Path: t.path, Err: serr})
+	t.imported = true
+	if kerr := t.keepWritten(); kerr != nil {
+		return errors.Join(err, &DataDirError{Path: t.path, Err: kerr})
 	}
-	t.imported = fi.Size()
 	return err
+}
+
+// keepWritten opens every file the audit phase left in the trail and records
+// its size.
+func (t *bootRestoreTrail) keepWritten() error {
+	names, err := t.files()
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		f, err := t.root.Open(name)
+		if err != nil {
+			return err
+		}
+		t.written = append(t.written, writtenTrailFile{file: f})
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		t.written[len(t.written)-1].size = fi.Size()
+	}
+	return nil
 }
 
 // complete marks the boot restore done: the trail it imported stays.
@@ -203,46 +270,85 @@ func (t *bootRestoreTrail) undo() {
 	slog.Warn("boot restore failed; the audit trail is as it was before, so the restore can be retried", "path", t.path)
 }
 
-// takeBack removes the trail begin created, or empties the one that was
-// empty, and makes that durable. It holds the trail's lock: a trail an audit
-// logger has open is left as it is.
+// takeBack removes the files the audit phase wrote and the one begin created,
+// leaves an empty active file where there was one, and makes that durable. It
+// changes nothing when any file of the trail is not one of those. Without an
+// import the restore wrote no rotated file, so only the active one counts. It
+// holds the trail's lock: a trail an audit logger has open is left as it is.
 func (t *bootRestoreTrail) takeBack() error {
 	if t.lock == nil {
 		if err := t.takeLock(); err != nil {
 			return err
 		}
 	}
-	name := filepath.Base(t.path)
-	claimed, err := t.file.Stat()
+	names, err := t.files()
 	if err != nil {
 		return err
 	}
-	current, err := t.root.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	active := filepath.Base(t.path)
+	if !t.imported {
+		names = slices.DeleteFunc(names, func(name string) bool { return name != active })
 	}
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(claimed, current) || claimed.Size() != t.imported {
-		return errBootRestoreTrailNotOurs
-	}
-	if !t.created {
-		if err := t.file.Truncate(0); err != nil {
+	for _, name := range names {
+		ours, err := t.wrote(name)
+		if err != nil {
 			return err
 		}
-		return t.file.Sync()
+		if !ours {
+			return errBootRestoreTrailNotOurs
+		}
 	}
-	if err := t.root.Remove(name); err != nil {
-		return err
+	if !t.created && !t.imported {
+		return nil
+	}
+	for _, name := range names {
+		if err := t.root.Remove(name); err != nil {
+			return err
+		}
+	}
+	if !t.created {
+		f, err := t.root.OpenFile(active, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
 	}
 	return fsync.Dir(filepath.Dir(t.path))
 }
 
-// release closes the claimed trail and its directory, and releases the
-// trail's lock. Nothing is written through them that is not already synced.
+// wrote reports whether the trail file name is the claimed file, still empty,
+// or one the audit phase wrote, still the size that phase left it with.
+func (t *bootRestoreTrail) wrote(name string) (bool, error) {
+	current, err := t.root.Lstat(name)
+	if err != nil {
+		return false, err
+	}
+	for _, w := range t.written {
+		fi, err := w.file.Stat()
+		if err != nil {
+			return false, err
+		}
+		if os.SameFile(fi, current) {
+			return current.Size() == w.size, nil
+		}
+	}
+	claimed, err := t.file.Stat()
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(claimed, current) && current.Size() == 0, nil
+}
+
+// release closes the claimed trail, the files the audit phase wrote and their
+// directory, and releases the trail's lock. Nothing is written through them.
 func (t *bootRestoreTrail) release() {
 	t.handOver()
+	for _, w := range t.written {
+		_ = w.file.Close()
+	}
+	t.written = nil
 	if t.file != nil {
 		_ = t.file.Close()
 	}

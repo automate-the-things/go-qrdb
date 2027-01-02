@@ -108,12 +108,25 @@ func bootNodeUnits(t *testing.T) (units service.StandaloneUnitProvider, system s
 	return set.Provider(trail), system, trail
 }
 
+// rotatedTrail is a rotated file of the trail at path, of a day the trail's
+// retention keeps.
+func rotatedTrail(path string) string {
+	ext := filepath.Ext(path)
+	return strings.TrimSuffix(path, ext) + "-2999-12-31" + ext
+}
+
 // seedBootRestoreBackup writes a standalone backup holding a system unit
-// and a compliance trail, as a standalone node's backup does.
-func seedBootRestoreBackup(t *testing.T) (backupDir, keyDir string, trail []byte) {
+// and a compliance trail, as a standalone node's backup does. A non-empty
+// rotated is the content of a rotated file of that trail.
+func seedBootRestoreBackup(t *testing.T, rotated ...byte) (backupDir, keyDir string, trail []byte) {
 	t.Helper()
 	units, system, trailPath := bootNodeUnits(t)
 	bootPut(t, system, "restored", "sys")
+	if len(rotated) > 0 {
+		if err := os.WriteFile(rotatedTrail(trailPath), rotated, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	trail = []byte("rec-1\n")
 	if err := os.WriteFile(trailPath, trail, 0o600); err != nil {
 		t.Fatal(err)
