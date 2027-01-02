@@ -16,8 +16,10 @@
 package hnsw
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -33,6 +35,15 @@ type HNSWIndex struct {
 	dimensions   atomic.Int32
 	rng          *rand.Rand
 	rngMu        sync.Mutex
+
+	// structureMu orders the writers: inserts share it, and Delete and Replace,
+	// which rewire the graph around a node, hold it alone. It is taken before
+	// viewMu.
+	structureMu sync.RWMutex
+
+	// viewMu makes a Delete or a Replace one step for a search: a search shares
+	// it, and the two hold it alone while they change the graph.
+	viewMu sync.RWMutex
 }
 
 // NewHNSWIndex creates a new HNSW index with the given configuration.
@@ -89,12 +100,19 @@ func (idx *HNSWIndex) Insert(id uint64, vector []float32) error {
 	return idx.insertAtLayer(id, vector, idx.selectLayer())
 }
 
+// maxNodeLayer is the highest layer a node may be placed on. InsertAtLayer
+// refuses a layer above it, and selectLayer places a draw above it on it: a
+// large Config.Ml gives such draws.
+const maxNodeLayer = 4095
+
 // InsertAtLayer adds a new vector to the index at a caller-supplied layer,
 // instead of drawing one from the index's internal random source. It exists
 // so a replicated namespace can place a node deterministically -- the same
 // (namespace, id) pair always computes to the same layer on every replica
 // (see vector.DeterministicLayer) -- without disturbing Insert's existing
-// behaviour for every other caller, which still draws from idx.rng.
+// behaviour for every other caller, which still draws from idx.rng. A layer
+// below 0 or above 4095 is refused with ErrInvalidOperation, and the index
+// stays as it was.
 func (idx *HNSWIndex) InsertAtLayer(id uint64, vector []float32, layer int) error {
 	return idx.insertAtLayer(id, vector, layer)
 }
@@ -104,6 +122,12 @@ func (idx *HNSWIndex) insertAtLayer(id uint64, vector []float32, layer int) erro
 	if id == 0 {
 		return ErrInvalidID
 	}
+	if layer < 0 || layer > maxNodeLayer {
+		return fmt.Errorf("%w: layer %d is outside 0 to %d", ErrInvalidOperation, layer, maxNodeLayer)
+	}
+
+	idx.structureMu.RLock()
+	defer idx.structureMu.RUnlock()
 
 	// Set dimensions on first insert using atomic compare-and-swap
 	if idx.dimensions.Load() == 0 {
@@ -160,6 +184,9 @@ func (idx *HNSWIndex) Search(query []float32, k int) ([]*SearchResult, error) {
 // falls below k. The index itself is not changed, so searches with different
 // widths may run side by side.
 func (idx *HNSWIndex) searchWithEf(query []float32, k, ef int) ([]*SearchResult, error) {
+	idx.viewMu.RLock()
+	defer idx.viewMu.RUnlock()
+
 	// Check if index is empty first
 	if idx.nodeCount.Load() == 0 {
 		return nil, ErrEmptyIndex
@@ -230,33 +257,43 @@ func (idx *HNSWIndex) Get(id uint64) (*HNSWNode, error) {
 	return n, nil
 }
 
-// Delete removes a node from the index.
+// Delete removes a node from the index. The nodes that were linked through it
+// are linked to each other instead, so a search still reaches all of them.
 func (idx *HNSWIndex) Delete(id uint64) error {
-	node, ok := idx.nodes.Load(id)
-	if !ok {
-		return ErrNotFound
-	}
+	idx.structureMu.Lock()
+	defer idx.structureMu.Unlock()
 
-	n, ok := node.(*HNSWNode)
-	if !ok {
-		return ErrInternal
+	n, err := idx.Get(id)
+	if err != nil {
+		return err
 	}
+	inbound := idx.inbound(id)
+	gaps := idx.gapsWithout(n)
+
+	idx.viewMu.Lock()
+	defer idx.viewMu.Unlock()
 
 	// Remove all connections to this node
-	idx.nodes.Range(func(key, value interface{}) bool {
-		otherNode, ok := value.(*HNSWNode)
-		if !ok {
-			return true
+	for layer, sources := range inbound {
+		for _, source := range sources {
+			source.RemoveConnection(layer, id)
 		}
-		for layer := 0; layer <= otherNode.Layer; layer++ {
-			otherNode.RemoveConnection(layer, id)
-		}
-		return true
-	})
+	}
 
 	// Remove the node itself
 	idx.nodes.Delete(id)
 	idx.nodeCount.Add(-1)
+
+	// A node that linked to this one without a link back is not among the
+	// joined neighbors, so it gets a link to the nearest of them.
+	for _, gap := range gaps {
+		idx.closeGap(gap)
+		for _, source := range inbound[gap.layer] {
+			if !slices.Contains(gap.neighbors, source) {
+				idx.linkTo(source, idx.nearestNode(source.Vector, gap.neighbors).ID, gap.layer)
+			}
+		}
+	}
 
 	// Update entry point if necessary
 	if idx.entryPoint.Load() == id {
@@ -277,19 +314,22 @@ func (idx *HNSWIndex) Count() int64 {
 }
 
 // selectLayer randomly selects a layer for a new node using exponential decay.
+// The layer is at most maxNodeLayer, whatever positive Ml the index has.
 func (idx *HNSWIndex) selectLayer() int {
 	idx.rngMu.Lock()
 	defer idx.rngMu.Unlock()
 
-	// Generate random number in (0, 1)
+	// Generate random number in [0, 1)
 	uniform := idx.rng.Float64()
-	// Use exponential decay: -ln(uniform) * ml
-	layer := int(math.Floor(-math.Log(uniform) * idx.config.Ml))
+	// Use exponential decay: -ln(uniform) * ml. The product is bounded while it
+	// is a float64: it can be infinite, and an int holds no such value.
+	layer := math.Min(math.Floor(-math.Log(uniform)*idx.config.Ml), maxNodeLayer)
 
-	return layer
+	return int(layer)
 }
 
-// updateEntryPoint updates the entry point to the node with the highest layer.
+// updateEntryPoint updates the entry point to the node with the highest layer,
+// and of several to the one with the lowest ID.
 func (idx *HNSWIndex) updateEntryPoint() {
 	var maxLayer int32 = -1
 	var newEntryPoint uint64
@@ -299,8 +339,9 @@ func (idx *HNSWIndex) updateEntryPoint() {
 		if !ok {
 			return true
 		}
-		if int32(node.Layer) > maxLayer { //nolint:gosec // G115: Safe conversion - layer value bounded
-			maxLayer = int32(node.Layer) //nolint:gosec // G115: Safe conversion - layer value bounded
+		layer := int32(node.Layer) //nolint:gosec // G115: Safe conversion - layer value bounded
+		if layer > maxLayer || (layer == maxLayer && node.ID < newEntryPoint) {
+			maxLayer = layer
 			newEntryPoint = node.ID
 		}
 		return true

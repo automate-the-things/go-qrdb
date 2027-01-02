@@ -112,6 +112,7 @@ const (
 	QRDBService_VlogProveConsistency_FullMethodName               = "/qrdb.v1.QRDBService/VlogProveConsistency"
 	QRDBService_VlogHead_FullMethodName                           = "/qrdb.v1.QRDBService/VlogHead"
 	QRDBService_VlogSignHead_FullMethodName                       = "/qrdb.v1.QRDBService/VlogSignHead"
+	QRDBService_VlogAddCosignatures_FullMethodName                = "/qrdb.v1.QRDBService/VlogAddCosignatures"
 	QRDBService_VlogExpireBodies_FullMethodName                   = "/qrdb.v1.QRDBService/VlogExpireBodies"
 	QRDBService_VlogRotateKey_FullMethodName                      = "/qrdb.v1.QRDBService/VlogRotateKey"
 	QRDBService_Health_FullMethodName                             = "/qrdb.v1.QRDBService/Health"
@@ -531,6 +532,9 @@ type QRDBServiceClient interface {
 	VlogHead(ctx context.Context, in *VlogHeadRequest, opts ...grpc.CallOption) (*VlogHeadResponse, error)
 	// VlogSignHead signs the current head with the log's owner key and records the checkpoint.
 	VlogSignHead(ctx context.Context, in *VlogSignHeadRequest, opts ...grpc.CallOption) (*VlogSignHeadResponse, error)
+	// VlogAddCosignatures stores the signature lines of a log's configured
+	// cosigners with the checkpoint they cover, after verifying each.
+	VlogAddCosignatures(ctx context.Context, in *VlogAddCosignaturesRequest, opts ...grpc.CallOption) (*VlogAddCosignaturesResponse, error)
 	// VlogExpireBodies drops the entry bodies below a cutoff, keeping their leaf hashes.
 	VlogExpireBodies(ctx context.Context, in *VlogExpireBodiesRequest, opts ...grpc.CallOption) (*VlogExpireBodiesResponse, error)
 	// VlogRotateKey makes a new key the one that signs the log's heads; heads
@@ -1967,6 +1971,16 @@ func (c *qRDBServiceClient) VlogSignHead(ctx context.Context, in *VlogSignHeadRe
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(VlogSignHeadResponse)
 	err := c.cc.Invoke(ctx, QRDBService_VlogSignHead_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) VlogAddCosignatures(ctx context.Context, in *VlogAddCosignaturesRequest, opts ...grpc.CallOption) (*VlogAddCosignaturesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(VlogAddCosignaturesResponse)
+	err := c.cc.Invoke(ctx, QRDBService_VlogAddCosignatures_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -4343,6 +4357,9 @@ type QRDBServiceServer interface {
 	VlogHead(context.Context, *VlogHeadRequest) (*VlogHeadResponse, error)
 	// VlogSignHead signs the current head with the log's owner key and records the checkpoint.
 	VlogSignHead(context.Context, *VlogSignHeadRequest) (*VlogSignHeadResponse, error)
+	// VlogAddCosignatures stores the signature lines of a log's configured
+	// cosigners with the checkpoint they cover, after verifying each.
+	VlogAddCosignatures(context.Context, *VlogAddCosignaturesRequest) (*VlogAddCosignaturesResponse, error)
 	// VlogExpireBodies drops the entry bodies below a cutoff, keeping their leaf hashes.
 	VlogExpireBodies(context.Context, *VlogExpireBodiesRequest) (*VlogExpireBodiesResponse, error)
 	// VlogRotateKey makes a new key the one that signs the log's heads; heads
@@ -5222,6 +5239,9 @@ func (UnimplementedQRDBServiceServer) VlogHead(context.Context, *VlogHeadRequest
 }
 func (UnimplementedQRDBServiceServer) VlogSignHead(context.Context, *VlogSignHeadRequest) (*VlogSignHeadResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method VlogSignHead not implemented")
+}
+func (UnimplementedQRDBServiceServer) VlogAddCosignatures(context.Context, *VlogAddCosignaturesRequest) (*VlogAddCosignaturesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method VlogAddCosignatures not implemented")
 }
 func (UnimplementedQRDBServiceServer) VlogExpireBodies(context.Context, *VlogExpireBodiesRequest) (*VlogExpireBodiesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method VlogExpireBodies not implemented")
@@ -7306,6 +7326,24 @@ func _QRDBService_VlogSignHead_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).VlogSignHead(ctx, req.(*VlogSignHeadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_VlogAddCosignatures_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(VlogAddCosignaturesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).VlogAddCosignatures(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_VlogAddCosignatures_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).VlogAddCosignatures(ctx, req.(*VlogAddCosignaturesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -11534,6 +11572,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "VlogSignHead",
 			Handler:    _QRDBService_VlogSignHead_Handler,
+		},
+		{
+			MethodName: "VlogAddCosignatures",
+			Handler:    _QRDBService_VlogAddCosignatures_Handler,
 		},
 		{
 			MethodName: "VlogExpireBodies",

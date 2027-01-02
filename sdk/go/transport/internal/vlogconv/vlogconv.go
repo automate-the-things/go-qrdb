@@ -65,6 +65,8 @@ func (c Caller) Create(ctx context.Context, req *vlogwire.CreateRequest) (*vlogw
 		VerifierKeys:      req.VerifierKeys,
 		AllowExpireBodies: req.AllowExpireBodies,
 		SigningKeyType:    keyType,
+		Cosigners:         cosignersToProto(req.Cosigners),
+		CosignThreshold:   int64(req.CosignThreshold),
 	})
 	if err != nil {
 		return nil, c.MapError("VlogCreate", err)
@@ -144,21 +146,26 @@ func (c Caller) ProveConsistency(ctx context.Context, req *vlogwire.ConsistencyR
 }
 
 // Head issues VlogHead.
-func (c Caller) Head(ctx context.Context, req *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (c Caller) Head(ctx context.Context, req *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	if req == nil {
 		return nil, nilRequest("VlogHead")
 	}
-	resp, err := c.Client.VlogHead(ctx, &pb.VlogHeadRequest{Log: req.Log})
+	resp, err := c.Client.VlogHead(ctx, &pb.VlogHeadRequest{Log: req.Log, Cosigned: req.Cosigned})
 	if err != nil {
 		return nil, c.MapError("VlogHead", err)
 	}
-	return &vlogwire.Head{
+	out := &vlogwire.Head{
 		Size:           resp.GetSize(),
 		Root:           resp.GetRoot(),
 		BodiesFrom:     resp.GetBodiesFrom(),
 		Checkpoint:     resp.GetCheckpoint(),
 		CheckpointSize: resp.GetCheckpointSize(),
-	}, nil
+	}
+	if r := resp.GetReport(); r != nil {
+		report := cosignReport(r)
+		out.Report = &report
+	}
+	return out, nil
 }
 
 // SignHead issues VlogSignHead.
@@ -185,6 +192,18 @@ func (c Caller) SignHead(ctx context.Context, req *vlogwire.LogRequest) (*vlogwi
 		},
 		Checkpoint: resp.GetCheckpoint(),
 	}, nil
+}
+
+// AddCosignatures issues VlogAddCosignatures.
+func (c Caller) AddCosignatures(ctx context.Context, req *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	if req == nil {
+		return nil, nilRequest("VlogAddCosignatures")
+	}
+	resp, err := c.Client.VlogAddCosignatures(ctx, &pb.VlogAddCosignaturesRequest{Log: req.Log, Checkpoint: req.Checkpoint})
+	if err != nil {
+		return nil, c.MapError("VlogAddCosignatures", err)
+	}
+	return &vlogwire.AddCosignaturesResult{Checkpoint: resp.GetCheckpoint(), Report: cosignReport(resp.GetReport())}, nil
 }
 
 // RotateKey issues VlogRotateKey.
@@ -219,6 +238,31 @@ func (c Caller) ExpireBodies(ctx context.Context, req *vlogwire.ExpireRequest) (
 // server-side, as on every other transport.
 func headKey(k *pb.VlogHeadKey) vlogwire.HeadKey {
 	return vlogwire.HeadKey{Version: k.GetVersion(), PublicKey: k.GetPublicKey()}
+}
+
+// cosignersToProto converts a create request's cosigner keys.
+func cosignersToProto(keys []vlog.CosignerKey) []*pb.VlogCosignerKey {
+	var out []*pb.VlogCosignerKey
+	for _, k := range keys {
+		out = append(out, &pb.VlogCosignerKey{Name: k.Name, Type: string(k.Type), Party: k.Party, PublicKey: k.PublicKey})
+	}
+	return out
+}
+
+// cosignReport converts a protobuf cosignature report. Cosignatures is never
+// nil, as on every other transport.
+func cosignReport(r *pb.VlogCosignReport) vlogwire.CosignReport {
+	out := vlogwire.CosignReport{
+		Size:         r.GetSize(),
+		Root:         r.GetRoot(),
+		Cosignatures: make([]vlogwire.Cosignature, 0, len(r.GetCosignatures())),
+		Threshold:    int(r.GetThreshold()),
+		Cosigned:     r.GetCosigned(),
+	}
+	for _, c := range r.GetCosignatures() {
+		out.Cosignatures = append(out.Cosignatures, vlogwire.Cosignature{Cosigner: c.GetCosigner(), Timestamp: c.GetTimestamp()})
+	}
+	return out
 }
 
 // toProto maps a requested key type onto its enum, refusing one the protocol

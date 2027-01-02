@@ -1101,6 +1101,8 @@ var identityRules = []rule{
 	as(&role.SystemRoleImmutableError{}, PermissionDenied),
 	// A grantor may grant only permissions it holds (go-qrdb#1278).
 	as(&role.GrantExceedsHolderError{}, PermissionDenied),
+	// Reserved for a service principal: no role may carry it, whoever asks.
+	as(&role.ReservedPermissionError{}, PermissionDenied),
 	as(&role.TenantAgentBuiltInRoleError{}, PermissionDenied),
 	as(&role.ValidationError{}, InvalidArgument),
 	// IAM groups map like their role equivalents.

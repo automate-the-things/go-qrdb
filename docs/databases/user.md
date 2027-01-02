@@ -250,6 +250,26 @@ N already exists"; `*vlog.CheckpointExistsError` to an SDK caller): append an
 entry first. `qrdb vlog head` shows the latest
 checkpoint and the size it signs.
 
+**Have other parties cosign a log.** Create the log with each cosigner's key
+and the number of parties that must sign:
+
+```bash
+qrdb vlog create --log releases --origin db.example.com/releases --signing-key-type ed25519 \
+  --cosigner name=w1.example.com,party=example,type=ed25519,key=BASE64 \
+  --cosigner name=w2.example.org,party=other,type=ml-dsa-44,key=BASE64 \
+  --cosign-threshold 2
+qrdb vlog sign-head --log releases > checkpoint
+qrdb vlog add-cosignatures --log releases --checkpoint cosigned
+qrdb vlog head --log releases --cosigned
+```
+
+Send the checkpoint to the cosigners and hand in what they return with
+`add-cosignatures` (`--checkpoint -` reads stdin). The server verifies every
+line and refuses the whole note when one is bad or is by a key the log does not
+list. `vlog head` then shows which cosigners signed, when, and whether the
+threshold is met; `--cosigned` shows the newest checkpoint that meets it, of
+the last 1000. The command needs `vlog:cosign`, which Admin and Operator hold.
+
 **Expire old entry bodies.** On a log created with `--allow-expire-bodies`,
 `qrdb vlog expire --log releases --cutoff 1000` drops the bodies of the
 entries before index 1000. Their hashes stay, so every head and proof is still

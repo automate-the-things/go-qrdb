@@ -669,6 +669,14 @@ func (s *forwardingScope) UpdateDocument(ctx context.Context, a1 transport.Updat
 	return err
 }
 
+func (s *forwardingScope) VlogAddCosignatures(ctx context.Context, a1 *vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+	r0, err := s.Transport.VlogAddCosignatures(ctx, a1)
+	if remote, ok := s.forwardTo(ctx, err); ok {
+		return remote.VlogAddCosignatures(ctx, a1)
+	}
+	return r0, err
+}
+
 func (s *forwardingScope) VlogAppend(ctx context.Context, a1 *vlogwire.AppendRequest) (*vlogwire.AppendResult, error) {
 	r0, err := s.Transport.VlogAppend(ctx, a1)
 	if remote, ok := s.forwardTo(ctx, err); ok {
@@ -701,7 +709,7 @@ func (s *forwardingScope) VlogGet(ctx context.Context, a1 *vlogwire.GetRequest) 
 	return r0, err
 }
 
-func (s *forwardingScope) VlogHead(ctx context.Context, a1 *vlogwire.LogRequest) (*vlogwire.Head, error) {
+func (s *forwardingScope) VlogHead(ctx context.Context, a1 *vlogwire.HeadRequest) (*vlogwire.Head, error) {
 	r0, err := s.Transport.VlogHead(ctx, a1)
 	if remote, ok := s.forwardTo(ctx, err); ok {
 		return remote.VlogHead(ctx, a1)
