@@ -1,6 +1,6 @@
 # Clustering — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Forming a cluster, watching it, changing its membership, and moving shards
@@ -144,9 +144,12 @@ secret is not authentication.
 
 Kubernetes needs no special method — point `dns` at a headless Service.
 
-Bootstrap runs: discover peers → validate addresses → add self → check quorum →
-start the shard. If discovery finds too few peers, bootstrap fails at the quorum
-check rather than starting a cluster that cannot commit.
+With `static`, the shard starts from the list as given. With `dns`, `multicast`
+and `token`, bootstrap runs: discover peers → validate addresses → add self →
+check quorum → start the shard. The quorum is a majority of
+`--cluster-min-peers` (default 3, so 2 nodes with this one counted). If
+discovery finds fewer, bootstrap fails at the quorum check rather than starting
+a cluster that cannot commit.
 
 ### Every node needs the other nodes' identities
 
@@ -166,7 +169,8 @@ whose certificate a member signs (see "Adding a node: member-side CSR join"
 below) gets the members' identities with the certificate and needs no list. It
 keeps them in its data directory for later starts; an entry you do configure
 takes precedence. Renewing a certificate on the same key keeps the identity; a
-new key changes it.
+new key changes it. `--join` takes effect only with
+`static` discovery.
 
 A single-node cluster has no network transport and needs no identities. It
 still records its own, from the certificate it holds, in the membership it
@@ -214,7 +218,9 @@ Configuring only the first half (an anchor-fetch method with none of the
 join-transport flags) is refused at startup with `EnrollmentUnavailableError`,
 before any dial or write.
 
-**On the member doing the signing**, start it with `--cluster-join-enabled`.
+**On the member doing the signing**, start it with `--cluster-join-enabled`
+(refused at startup when the seal barrier is off: `seal.enabled` in the
+configuration file, which has no flag).
 This runs the Noise_NK join listener (`--cluster-join-listen-host` /
 `--cluster-join-listen-port`, defaulting to `--host` and `63007`) and
 registers the SPKI/Direct route (`/v1/enroll/join`) on the member's existing
@@ -236,10 +242,14 @@ node is gone for good. See
 **Minting a token for the joining node:**
 
 ```bash
-qrdb admin join-token mint node-7 --ttl 1h
+qrdb admin join-token mint node7.db.example.com:63001 --ttl 1h
 # Token:      <opaque single-use token>
 # ExpiresAt:  2026-10-03T18:00:00Z
 ```
+
+The argument is the joining node's `--raft-address`, spelled the same way. The
+leaf carries it as the node's identity, and `admin member add` looks the node up
+by it: a token minted for another name gives a node that cannot be added.
 
 Copy the printed token into the joining node's `--bootstrap-join-token-file`
 (it is shown exactly once — there is no way to retrieve it again, only to
@@ -295,14 +305,15 @@ qrdb admin join-request list
 # SubmittedAt:  2026-10-05T12:00:00Z
 # ExpiresAt:    2026-10-08T12:00:00Z
 
-qrdb admin join-request approve 3fae8d0b... --node-id node-9
+qrdb admin join-request approve 3fae8d0b... --node-id node9.db.example.com:63001
 # OK
 ```
 
 `NodeURI` is the joiner's own claim, shown for information only — `approve`
 chooses the identity the leaf actually carries (`--node-id`, bound under
 the cluster's trust domain), exactly as a minted token's bound identity
-already is never the joiner's to choose. The waiting node picks up the
+already is never the joiner's to choose. Give the node's `--raft-address`, as
+for a token. The waiting node picks up the
 decision on its next retry (every `--bootstrap-join-approval-poll-interval`,
 default 15s) and finishes starting with a signed leaf.
 
@@ -332,11 +343,11 @@ never be (re-)admitted, even once its old certificate's lapse would
 otherwise have let it renew:
 
 ```bash
-qrdb admin join-token retire node-7 --reason "decommissioned"
+qrdb admin join-token retire node7.db.example.com:63001 --reason "decommissioned"
 # OK
 ```
 
-A later `admin join-token mint node-7` is refused permanently. Retiring
+A later `admin join-token mint` for the same node ID is refused permanently. Retiring
 requires permission `cluster:join_identity_retire`, held only by `Owner` by
 default.
 
@@ -512,7 +523,9 @@ new one.
 **Automatically.** The membership manager reconciles the Raft group as nodes
 come and go, using leases and watches: each node holds a lease-backed member
 entry and refreshes it; when a node dies the lease expires, the entry
-disappears, and the leader reconfigures.
+disappears, and the leader reconfigures. A brand-new node still needs one
+`qrdb admin member add` with `--identity`: the manager supplies no identity, so
+it adds back only a node whose identity the cluster has committed.
 
 It is **off by default**:
 
@@ -520,8 +533,9 @@ It is **off by default**:
 qrdbd start --dynamic-membership --cluster-min-peers 3
 ```
 
-`--cluster-min-peers` is the quorum floor: the manager **refuses** to remove a
-replica if doing so would drop active membership below quorum. That guard is
+`--cluster-min-peers` sets the quorum floor, which is its majority (2 for the
+default 3): the manager **refuses** to remove a replica when fewer registered
+members than that remain. That guard is
 the reason automatic membership is usable at all — without it a transient
 network blip becomes a destroyed cluster.
 
@@ -531,7 +545,8 @@ network blip becomes a destroyed cluster.
 qrdb admin drain
 ```
 
-Then remove it from the shard if it is going away for good.
+A drained node refuses new reads and writes until it is restarted. If it is
+going away for good, remove it from the shard through another member.
 
 ## Rebalancing
 
@@ -583,9 +598,12 @@ A move of a shared shard keeps the number of voters as it was:
 **Start the replica on the target.** Nothing starts a shared shard there by
 itself. The node running the move logs `rebalance: adding replica` with the
 shard and the new replica ID; start that replica on the target with the admin
-start-shard call and `join` set. The move gives up after 30 seconds in which
-the new replica makes no progress, or after 10 minutes in all. A move sent over
-REST also ends with its request, after 60 seconds.
+start-shard call and `join` set. Each wait for the new replica, in steps 2 and
+3, gives up after 30 seconds without progress, or after 10 minutes in all. A
+move sent over REST also ends with its request, after 60 seconds at most, and
+the server sends no answer after 30. A client that gives up sooner ends the move
+too: over REST and gRPC `qrdb` waits for `--timeout`, 10 seconds by default, so
+raise it for a move.
 
 The move runs on the shard's leader, and REST forwards the request there. When
 the source is the leader it hands leadership over first.
@@ -794,7 +812,9 @@ not expire, and the member removes it once it runs. From the Go SDK, a node can 
 registered through dynamic membership over a client of the running cluster,
 with its features in the registration published before the add.
 
-Before activation, rolling a node back is safe. A node stopped gracefully
+Before activation, rolling a node back is safe. To stop an activation that is
+waiting for a node you will not upgrade, run `qrdb cluster features withdraw
+<feature>`; see [api.md](api.md#cluster-feature-withdrawal). A node stopped gracefully
 withdraws its advertisement at once. After a crash its advertisement lapses
 only when its lease expires, so **after a crash, wait out the lease TTL (10
 seconds by default) before starting the node on an older release**.
@@ -838,8 +858,8 @@ quorum of nodes has its entry on disk. The warning names the WAL directory, and
 took. There is nothing to configure: look at the disk under that directory.
 
 **Bootstrap fails at the quorum check.** Discovery did not find enough peers.
-Check the method's inputs: the `raft.peers` list, the DNS SRV record, the
-multicast secret matching on every node, or the token service.
+Check the method's inputs: the DNS SRV record, the multicast secret matching on
+every node, or the token service. `static` has no such check.
 
 **A node logs `still waiting for a Raft leader` with `server: shard 1: no raft
 leader after ...`.** The system shard has not elected a leader yet, and the
@@ -907,8 +927,8 @@ contents into one with an init container before qrdb starts. See
 
 **Automatic removal did not happen.** Either dynamic membership is off (it is by
 default), the local node is not the leader (reconfiguration is leader-only), or
-the quorum guard refused because removing that replica would drop you below
-`--cluster-min-peers`. The last one is the guard working.
+the quorum guard refused because fewer registered members than a majority of
+`--cluster-min-peers` remain. The last one is the guard working.
 
 **A node came back and got added twice.** It did not — joins and leaves are
 idempotent. The manager checks `IsMember` and skips both directions.
@@ -916,7 +936,7 @@ idempotent. The manager checks `IsMember` and skips both directions.
 **Membership looks stale after a network partition heals.** On startup and after
 a watch re-subscribe the manager reconciles against a full membership snapshot,
 so both joins and leaves that happened while it was not watching converge. Give
-it a poll interval.
+it a few seconds.
 
 **`WatchMembership` events lag.** It polls at a fixed interval by design, so it
 works over unary-only transports. It is not a streaming feed.
