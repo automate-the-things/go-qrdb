@@ -880,7 +880,7 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 	id := s.idGen()
 	// The backup's key is wrapped before anything is captured, so a bad key
 	// reference is refused without pausing the node's writes.
-	env, err := s.prepareEnvelope(ctx, opts)
+	env, err := s.prepareEnvelope(ctx, opts, s.algorithms.AEAD)
 	if err != nil {
 		return nil, err
 	}
@@ -929,7 +929,6 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 	}
 	sealedManifest, err := sealManifest(env.gcm, &backupManifest{
 		FormatVersion: envelopeFormatVersion,
-		Algorithm:     manifestAlgorithm,
 		ProviderID:    env.providerID,
 		KeyRef:        env.keyRef,
 		BackupID:      id,
@@ -939,16 +938,17 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		Units:         units,
 		AuditOffset:   capture.AuditOffset,
 		WholeNode:     true,
-	}, buildManifestAAD(id, opts.Destination, envelopeFormatVersion))
+	}, buildManifestAAD(id, opts.Destination, envelopeFormatVersion, env.header))
 	if err != nil {
 		return fail(fmt.Errorf("seal the manifest: %w", err))
 	}
 	envelope := &BackupEnvelope{
-		FormatVersion:  envelopeFormatVersion,
-		ProviderID:     env.providerID,
-		KeyRef:         env.keyRef,
-		WrappedDEK:     env.wrappedDEK,
-		SealedManifest: sealedManifest,
+		FormatVersion:   envelopeFormatVersion,
+		AlgorithmHeader: env.header,
+		ProviderID:      env.providerID,
+		KeyRef:          env.keyRef,
+		WrappedDEK:      env.wrappedDEK,
+		SealedManifest:  sealedManifest,
 	}
 
 	info.ShardCount = len(artifacts)
@@ -1004,12 +1004,14 @@ func (s *BackupService) sealUnits(ctx context.Context, id string, opts BackupOpt
 		key := env
 		if uc.Unit.Kind == BackupUnitTenant {
 			var err error
-			if key, err = s.prepareEnvelope(ctx, opts); err != nil {
+			if key, err = s.prepareEnvelope(ctx, opts, s.algorithms.AEAD); err != nil {
 				return nil, nil, fmt.Errorf("unit %s: make its key: %w", uc.Unit.Name(), err)
 			}
 			unit.WrappedDEK = key.wrappedDEK
 		}
-		stored, err := encryptShard(key.gcm, buildShardAAD(id, opts.Destination, unit.Artifact, envelopeFormatVersion), uc.Data)
+		// A unit under a key of its own is bound to the envelope's header too:
+		// that is the one a reader has.
+		stored, err := encryptShard(key.gcm, buildShardAAD(id, opts.Destination, unit.Artifact, envelopeFormatVersion, env.header), uc.Data)
 		if err != nil {
 			return nil, nil, fmt.Errorf("unit %s: encrypt it: %w", uc.Unit.Name(), err)
 		}

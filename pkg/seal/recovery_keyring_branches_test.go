@@ -190,6 +190,8 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 	wrapEdit := func(edit func(w *wrappedRootKey)) []byte {
 		return mutateKeyring(t, blob, func(_ *SealedRootKey, w *wrappedRootKey) { edit(w) })
 	}
+	// A well-formed algorithm header that names an AEAD no build has.
+	unknownAEAD := []byte{0x01, 0x04, 'N', 'O', 'N', 'E', 0, 0, 0, 0}
 	cases := []struct {
 		name string
 		blob []byte
@@ -211,7 +213,8 @@ func TestRecoveryKeyring_ImportRefusesEachMalformedPart(t *testing.T) {
 		{"strategy-payload", sealedEdit(func(s *SealedRootKey) { s.HardwarePayload = []byte("w") }), ErrRecoveryKeyringInvalid},
 		{"strategy-metadata", sealedEdit(func(s *SealedRootKey) { s.Metadata = []byte("w") }), ErrRecoveryKeyringInvalid},
 		{"wrap-version", wrapEdit(func(w *wrappedRootKey) { w.Version++ }), ErrRecoveryKeyringInvalid},
-		{"wrap-algorithm", wrapEdit(func(w *wrappedRootKey) { w.Algorithm++ }), ErrRecoveryKeyringInvalid},
+		{"wrap-no-header", wrapEdit(func(w *wrappedRootKey) { w.Header = nil }), ErrRecoveryKeyringInvalid},
+		{"wrap-algorithm", wrapEdit(func(w *wrappedRootKey) { w.Header = unknownAEAD }), ErrRecoveryKeyringInvalid},
 		{"wrap-short-nonce", wrapEdit(func(w *wrappedRootKey) { w.Nonce = w.Nonce[1:] }), ErrRecoveryKeyringInvalid},
 		{"wrap-no-ciphertext", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = nil }), ErrRecoveryKeyringInvalid},
 		{"wrap-short-tag", wrapEdit(func(w *wrappedRootKey) { w.Ciphertext = w.Ciphertext[:wrapTagSize-1] }), ErrRecoveryKeyringInvalid},

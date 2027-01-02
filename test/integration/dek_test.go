@@ -122,6 +122,19 @@ func decryptsOn(t *testing.T, ca *testCA, port int, ciphertext, aad []byte) []by
 	return dec.Plaintext
 }
 
+// changedAlgorithm returns ciphertext with one byte of the algorithm name in
+// its header changed. It fails the test if the ciphertext names no algorithm.
+func changedAlgorithm(t *testing.T, ciphertext []byte, algorithm string) []byte {
+	t.Helper()
+	at := bytes.Index(ciphertext, []byte(algorithm))
+	if algorithm == "" || at < 0 {
+		t.Fatalf("ciphertext does not name its algorithm %q", algorithm)
+	}
+	changed := bytes.Clone(ciphertext)
+	changed[at] ^= 1
+	return changed
+}
+
 func TestDEK_Cluster_EveryNodeDecryptsEveryVersion(t *testing.T) {
 	dekKeyDir := t.TempDir()
 	writeDEKKeyFile(t, dekKeyDir, "system")
@@ -176,6 +189,17 @@ func TestDEK_Cluster_EveryNodeDecryptsEveryVersion(t *testing.T) {
 			transport.TenantDEKDecryptRequest{Ciphertext: v2.Ciphertext, AAD: []byte("other")}, nil)
 		if code != http.StatusBadRequest {
 			t.Errorf("node %d: mismatched AAD answered %d, want 400", i+1, code)
+		}
+	}
+
+	// The ciphertext names the algorithm the status reports, and every node
+	// refuses it with that name changed.
+	changed := changedAlgorithm(t, v2.Ciphertext, st.Algorithm)
+	for i, port := range ports {
+		code := dekCall(t, ca, port, http.MethodPost, "/v1/dek/decrypt",
+			transport.TenantDEKDecryptRequest{Ciphertext: changed, AAD: aad}, nil)
+		if code != http.StatusBadRequest {
+			t.Errorf("node %d: a changed algorithm header answered %d, want 400", i+1, code)
 		}
 	}
 
@@ -267,4 +291,5 @@ func TestDEK_VersionsSurviveARestart(t *testing.T) {
 	if st.CurrentVersion != 2 || len(st.Versions) != 2 {
 		t.Errorf("status after restart = %+v, want two versions with v2 current", st)
 	}
+	changedAlgorithm(t, v2.Ciphertext, st.Algorithm)
 }

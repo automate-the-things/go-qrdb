@@ -33,6 +33,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -258,6 +259,24 @@ func TestTenantExportImport_EmptyTenantRoundTrips(t *testing.T) {
 	if !dst.active || len(dst.dbs) != 0 || got.Admin != nil {
 		t.Fatalf("empty tenant import: active=%v databases=%d admin=%v", dst.active, len(dst.dbs), got.Admin)
 	}
+}
+
+// TestTenantExport_IgnoresAlgorithmSelection: a bundle carries no algorithm
+// header, so a service that writes its backups with another AEAD still exports
+// one that a service with the defaults imports.
+func TestTenantExport_IgnoresAlgorithmSelection(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xC5)
+	signer := newTestTenantBundleSigner(t)
+	exporter := newTenantExportService(t, signer)
+	exporter.algorithms = algparams.Selection{AEAD: algparams.ChaCha20Poly1305}
+	res := exportAcme(t, exporter, keyRef)
+
+	dst := &memTenantTarget{}
+	importer := newTenantExportService(t, signer)
+	if _, err := importer.ImportTenant(t.Context(), dst, ImportTenantOptions{Bundle: res.Bundle, Isolation: tenant.IsolationPrefix}); err != nil {
+		t.Fatalf("ImportTenant: %v", err)
+	}
+	assertAcmeContent(t, dst)
 }
 
 // recordingWrapProvider keeps a copy of every data key it wraps.
@@ -664,12 +683,10 @@ func TestTenantImport_RefusesInconsistentBundleSealedWithItsOwnKey(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := mutateTenantBundle(t, res.Bundle, func(b *TenantBundle) {
-				gcm, err := svc.resolveDEK(t.Context(), &backupEntry{
-					info:     BackupInfo{ID: b.BundleID},
-					envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
-				}, "")
+				gcm, err := svc.openWrappedDEK(t.Context(), b.BundleID,
+					&BackupEnvelope{ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK}, "", newTenantBundleGCM)
 				if err != nil {
-					t.Fatalf("resolveDEK: %v", err)
+					t.Fatalf("openWrappedDEK: %v", err)
 				}
 				plain, err := decryptShard(gcm, buildTenantManifestAAD(b), b.SealedManifest)
 				if err != nil {
@@ -721,12 +738,10 @@ func TestTenantImport_DataKeyHolderCannotForgeABundle(t *testing.T) {
 	res := exportAcme(t, svc, writeTestKeyFile(t, 0xD8))
 	for name, forge := range map[string]func(b *TenantBundle){
 		"manifest sealed again": func(b *TenantBundle) {
-			gcm, err := svc.resolveDEK(t.Context(), &backupEntry{
-				info:     BackupInfo{ID: b.BundleID},
-				envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
-			}, "")
+			gcm, err := svc.openWrappedDEK(t.Context(), b.BundleID,
+				&BackupEnvelope{ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK}, "", newTenantBundleGCM)
 			if err != nil {
-				t.Fatalf("resolveDEK: %v", err)
+				t.Fatalf("openWrappedDEK: %v", err)
 			}
 			plain, err := decryptShard(gcm, buildTenantManifestAAD(b), b.SealedManifest)
 			if err != nil {

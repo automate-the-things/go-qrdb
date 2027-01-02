@@ -1,0 +1,3 @@
+Changed:
+
+- **Sealed credential values and the wrapped credential data key name their algorithm (#2723).** A sealed credential value (now `QCK2`), the data key record and a key wrapped by the software `KeyWrapper` carry an authenticated algorithm header, and are opened with the algorithm it names. The earlier forms are refused with `*algparams.MissingHeaderError`: nothing is migrated, so a store that holds `QCK1` values must be created again. A cluster writes sealed values, and allows the credential lifecycle calls, once both `credential-sealed-values` and the new feature `credential-algorithm-header` are active. A custom `KeyWrapper` is now handed the header and the data key together, 49 bytes today rather than 32.

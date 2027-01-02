@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -134,6 +135,9 @@ type CredentialService struct {
 	// reserved are the name prefixes the hosting program keeps for itself
 	// (WithReservedPrefixes). A derived tenant service has none.
 	reserved []string
+	// algorithms names what a new data key is wrapped with and used under
+	// (withAlgorithms); derived services take the same.
+	algorithms algparams.Selection
 
 	// sealGate says whether the sealed value format may be written
 	// (SetSealedFormatGate). Never nil; shared with derived services.
@@ -336,7 +340,7 @@ func (s *CredentialService) deriveTenant(tenantID string, home Store, legacy *se
 	}
 	out, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, home, s.logger,
 		WithAuditLogger(s.auditLogger()), WithRotationValueSource(s.rotationSource),
-		WithLegacyStore(legacy), withBackend(s.backend), WithKeyWrapper(s.keyWrapper), WithTenant(tenantID))
+		WithLegacyStore(legacy), withBackend(s.backend), WithKeyWrapper(s.keyWrapper), withAlgorithms(s.algorithms), WithTenant(tenantID))
 	if err != nil {
 		return nil, err
 	}

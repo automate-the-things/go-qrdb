@@ -14,8 +14,8 @@
 package keywrap
 
 import (
+	"cmp"
 	"context"
-	"crypto/aes"
 	"crypto/cipher"
 	"io"
 	"log/slog"
@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -48,24 +49,21 @@ const softwareKeyReadLimit = softwareKeyLength + 1
 // the same reason. Never swapped outside a test.
 var wipeFn = secure.Wipe
 
-// newGCM constructs the AES-256-GCM AEAD over a key, indirected so a test
-// can force the construction-failure branch -- otherwise unreachable in
-// production, since readKeyFile only ever hands this a key already
-// confirmed to be exactly 32 bytes, which aes.NewCipher accepts
-// unconditionally, and cipher.NewGCMWithRandomNonce never fails over a
-// valid *aes.Block. Never swapped outside a test.
-var newGCM = func(key []byte) (cipher.AEAD, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCMWithRandomNonce(block)
-}
+// newAEAD builds the AEAD a wrapped key's header names, indirected so a test
+// can force the construction-failure branch: readKeyFile only ever hands over
+// a key of exactly 32 bytes, which the registered AEAD always takes. Never
+// swapped outside a test.
+var newAEAD = algparams.Header.NewAEAD
 
 // SoftwareProvider is qrdb's built-in Provider: it wraps and unwraps with
 // an operator-supplied 32-byte key read from a key file, using
-// AES-256-GCM from the Go standard library (crypto/aes + crypto/cipher,
-// both FIPS-capable).
+// AES-256-GCM from the Go standard library unless another AEAD is selected.
+//
+// A wrapped key starts with an algorithm header (pkg/crypto/algparams) that
+// names the AEAD. Unwrap builds the AEAD from the header it reads, and the
+// header's bytes are the associated data, so a changed header fails
+// authentication. There is no other form: a wrapped key without a header is
+// refused.
 //
 // Every key file this provider ever opens lives directly inside ONE
 // configured directory, opened once at construction as an *os.Root
@@ -87,6 +85,9 @@ type SoftwareProvider struct {
 	root   *os.Root
 	dir    string // server-log detail only; never returned to a caller
 	closed atomic.Bool
+
+	// algorithms names the AEAD Wrap writes with. Unwrap follows the header.
+	algorithms algparams.Selection
 }
 
 // Compile-time interface check.
@@ -121,57 +122,61 @@ func (p *SoftwareProvider) Close() error {
 	return p.root.Close()
 }
 
-// Wrap encrypts dek with AES-256-GCM under the 32-byte key named by keyRef
-// (a bare file name inside this provider's configured key directory),
-// returning a fresh 12-byte nonce prepended to the ciphertext.
-// Wrap encrypts dek with AES-256-GCM under the 32-byte key named by keyRef
-// (a bare file name inside this provider's configured key directory). The
-// AEAD (cipher.NewGCMWithRandomNonce) samples its own 96-bit nonce and
-// prepends it to the returned ciphertext; SP 800-38D requires the module to
-// own IV generation, and GODEBUG=fips140=only refuses any construction that
-// lets the caller supply one.
+// Wrap encrypts dek with the selected AEAD, AES-256-GCM by default, under the
+// 32-byte key named by keyRef (a bare file name inside this provider's
+// configured key directory) and returns
+// header || nonce (12) || ciphertext || tag (16). The AEAD draws its
+// own nonce: SP 800-38D requires the module to own IV generation, and
+// GODEBUG=fips140=only refuses any construction that lets the caller supply
+// one.
 func (p *SoftwareProvider) Wrap(ctx context.Context, keyRef string, dek []byte) ([]byte, error) {
-	gcm, key, err := p.gcm(keyRef)
+	h := algparams.Header{AEAD: cmp.Or(p.algorithms.AEAD, algparams.AES256GCM)}
+	header, err := h.MarshalBinary()
+	if err != nil {
+		return nil, &WrapFailedError{Err: err}
+	}
+	aead, key, err := p.aead(keyRef, h)
 	if err != nil {
 		return nil, err
 	}
 	defer wipeFn(key)
 
 	// The nonce argument must be empty: the AEAD generates and prepends it.
-	return gcm.Seal(nil, nil, dek, nil), nil // #nosec G407 -- the AEAD is NewGCMWithRandomNonce (newGCM), which draws a fresh random nonce per Seal and prepends it; the nil nonce argument is required, a non-nil one panics
+	return aead.Seal(header, nil, dek, header), nil
 }
 
-// Unwrap decrypts wrapped (a nonce prepended to AES-256-GCM ciphertext,
-// exactly what Wrap returned) under the 32-byte key named by keyRef.
+// Unwrap decrypts wrapped, exactly what Wrap returned, under the 32-byte key
+// named by keyRef and with the AEAD its header names. A header that is
+// missing, malformed or names an algorithm this build does not have or allow
+// is refused with the error of algparams.Parse before the key file is read.
 // Returns *UnwrapFailedError when authentication fails -- the wrong key,
-// or wrapped was tampered with -- and *KeyAccessError when keyRef itself
-// could not be resolved to a usable key file.
-// Unwrap decrypts wrapped (the nonce-prepended AES-256-GCM ciphertext
-// exactly what Wrap returned) under the 32-byte key named by keyRef.
-// Returns *UnwrapFailedError when authentication fails -- the wrong key,
-// wrapped was tampered with, or wrapped is shorter than the nonce+tag
-// overhead -- and *KeyAccessError when keyRef itself could not be resolved
-// to a usable key file.
+// wrapped was tampered with, or it is shorter than the nonce+tag overhead --
+// and *KeyAccessError when keyRef itself could not be resolved to a usable
+// key file.
 func (p *SoftwareProvider) Unwrap(ctx context.Context, keyRef string, wrapped []byte) ([]byte, error) {
-	gcm, key, err := p.gcm(keyRef)
+	h, sealed, err := algparams.Parse(wrapped)
+	if err != nil {
+		return nil, err
+	}
+	aead, key, err := p.aead(keyRef, h)
 	if err != nil {
 		return nil, err
 	}
 	defer wipeFn(key)
 
 	// The nonce argument must be empty: the AEAD reads the nonce back off
-	// the front of wrapped itself, including the short-input check.
-	dek, err := gcm.Open(nil, nil, wrapped, nil)
+	// the front of sealed itself, including the short-input check.
+	dek, err := aead.Open(nil, nil, sealed, wrapped[:len(wrapped)-len(sealed)])
 	if err != nil {
 		return nil, &UnwrapFailedError{}
 	}
 	return dek, nil
 }
 
-// gcm reads and validates the key file named by keyRef and returns a ready
-// cipher.AEAD over it, along with the raw key bytes so the caller can wipe
-// them once done. The returned AEAD does not retain a reference to key.
-func (p *SoftwareProvider) gcm(keyRef string) (cipher.AEAD, []byte, error) {
+// aead reads and validates the key file named by keyRef and returns the AEAD h
+// names over it, along with the raw key bytes so the caller can wipe them
+// once done. The returned AEAD does not retain a reference to key.
+func (p *SoftwareProvider) aead(keyRef string, h algparams.Header) (cipher.AEAD, []byte, error) {
 	// A Wrap/Unwrap call reaching an already-Closed provider is a
 	// lifecycle error in the CALLER (something held this instance past
 	// its owner's Close), not a key-reference problem -- returning a
@@ -188,14 +193,14 @@ func (p *SoftwareProvider) gcm(keyRef string) (cipher.AEAD, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	gcm, err := newGCM(key)
+	aead, err := newAEAD(h, key)
 	if err != nil {
 		wipeFn(key)
 		slog.Error("keywrap: constructing the AEAD cipher over an otherwise-valid key failed",
 			"dir", p.dir, "error", err)
 		return nil, nil, &WrapFailedError{Err: err}
 	}
-	return gcm, key, nil
+	return aead, key, nil
 }
 
 // validKeyRefName reports whether keyRef is an acceptable bare file name:

@@ -666,6 +666,7 @@ func (b *StorageBarrier) ReopenKeyed(ctx context.Context, strategy SealingStrate
 	if err != nil {
 		return nil, err
 	}
+	nb.algorithms = b.algorithms
 	if !b.rootKeyAdopted.Load() {
 		nb.reopenedFrom = b.id
 	}

@@ -29,7 +29,8 @@ import (
 )
 
 // recordingKeyWrapProvider wraps by XOR with a fixed byte, so a wrapped key
-// differs from its raw key, and records every raw key it is handed at Wrap.
+// differs from its raw key, and records every raw key it is handed at Wrap,
+// without the algorithm header in front of it.
 type recordingKeyWrapProvider struct {
 	mu  sync.Mutex
 	raw [][]byte
@@ -41,7 +42,7 @@ func (p *recordingKeyWrapProvider) ProviderID() string { return keywrap.Software
 
 func (p *recordingKeyWrapProvider) Wrap(_ context.Context, _ string, key []byte) ([]byte, error) {
 	p.mu.Lock()
-	p.raw = append(p.raw, append([]byte(nil), key...))
+	p.raw = append(p.raw, append([]byte(nil), key[len(key)-KeySize:]...))
 	p.mu.Unlock()
 	return xorKey(key), nil
 }

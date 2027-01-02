@@ -98,6 +98,18 @@ func newTestKeyring(t *testing.T) (*Keyring, *tenantStores) {
 	return k, stores
 }
 
+// The keyring's statement about its destroy is what the destroy does.
+func TestDestroyErasesHistoryStatesWhatDestroyKeyDoes(t *testing.T) {
+	k, store := newRevisionKeyring(t, withEraser)
+	mustRotatedKey(t, k, "orders")
+	if _, err := k.DestroyKey(context.Background(), "acme", "orders"); err != nil {
+		t.Fatalf("DestroyKey: %v", err)
+	}
+	if erased := len(store.revisions[recordKey("orders")]) == 1; k.DestroyErasesHistory() != erased {
+		t.Errorf("DestroyErasesHistory = %v, but the destroy erased the history: %v", k.DestroyErasesHistory(), erased)
+	}
+}
+
 func mustEncrypt(t *testing.T, k *Keyring, tenantID string, pt, aad []byte) *Sealed {
 	t.Helper()
 	s, err := k.Encrypt(context.Background(), tenantID, pt, aad)
@@ -429,7 +441,7 @@ func TestStatusNeverCarriesKeyMaterial(t *testing.T) {
 	// regression that adds one. ProviderID/KeyRef are metadata, not key
 	// material, and are expected on the status.
 	if len(st.Versions) != 1 || st.Versions[0].Version != 1 || st.Versions[0].ProviderID != "software" ||
-		st.Versions[0].KeyRef != "acme" || len(rec.Versions[0].WrappedKey) != KeySize {
+		st.Versions[0].KeyRef != "acme" || len(rec.Versions[0].WrappedKey) != len(defaultHeader())+KeySize {
 		t.Fatalf("status = %+v", st)
 	}
 }

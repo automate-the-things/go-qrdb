@@ -19,7 +19,6 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
-	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 )
 
 const (
@@ -35,6 +34,13 @@ const (
 	// does not ride on the request's budget.
 	dekAuditSettleTimeout = 5 * time.Second
 )
+
+// historyEraser is a provider that states whether its destroy of a named key
+// removes the earlier revisions of the key's record, as *dek.Keyring does and
+// whatever embeds it.
+type historyEraser interface {
+	DestroyErasesHistory() bool
+}
 
 // WithDEKAudit records every destroy of a named key to logger under policy.
 // A nil logger records nothing.
@@ -76,7 +82,7 @@ func (s *DEKService) beginDestroyAudit(ctx context.Context, tenantID, keyName st
 		ev := event(audit.OutcomeSuccess)
 		if err != nil {
 			ev.Outcome = audit.OutcomeFailure + ":destroy-failed"
-		} else if _, software := s.provider.(*dek.Keyring); software {
+		} else if eraser, ok := s.provider.(historyEraser); ok && eraser.DestroyErasesHistory() {
 			ev.Attributes["earlier_revisions"] = "removed"
 		}
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dekAuditSettleTimeout)

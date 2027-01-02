@@ -258,11 +258,11 @@ bytes — see [../key-wrapping/](../key-wrapping/architecture.md).
 A backup is its `BackupInfo` (ID, timestamp, size, shard count, status,
 checksum, destination, compression, encryption, metadata), the stored bytes of
 each captured shard, and, unless it is an `EncryptionNone` backup, a
-`BackupEnvelope`: the format version, provider ID, key reference, wrapped DEK,
-and a manifest sealed under the DEK that records the algorithm, backup ID,
-destination and the SHA-256 digest of each shard's stored bytes. `Checksum` is
-SHA-256 over the stored (for an encrypted backup, ciphertext) bytes of every
-shard in shard-ID order.
+`BackupEnvelope`: the format version, the algorithm header that names the AEAD,
+provider ID, key reference, wrapped DEK, and a manifest sealed under the DEK
+that records the backup ID, destination and the SHA-256 digest of each shard's
+stored bytes. `Checksum` is SHA-256 over the stored (for an encrypted backup,
+ciphertext) bytes of every shard in shard-ID order.
 
 **Compatibility**: the shard snapshot format is the compatibility surface.
 Restoring onto a materially different topology is not a supported migration

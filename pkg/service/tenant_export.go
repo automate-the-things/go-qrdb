@@ -16,6 +16,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -24,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -51,6 +54,20 @@ import (
 
 // tenantBundleFormatVersion is the encoded bundle's format version.
 const tenantBundleFormatVersion uint32 = 1
+
+// tenantBundleAlgorithm is the one algorithm a bundle of format version 1 is
+// sealed with, as its manifest records it.
+const tenantBundleAlgorithm = "aes-256-gcm"
+
+// newTenantBundleGCM constructs the AES-256-GCM AEAD a bundle of format
+// version 1 is sealed with, over dek.
+func newTenantBundleGCM(dek []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(dek)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
 
 // tenantBundleMagic opens every encoded tenant bundle.
 const tenantBundleMagic = "QRDB-TENANT-BUNDLE"
@@ -379,7 +396,7 @@ func tenantKeyEnvelope(ctx context.Context, src tenantExportKeySource, tenantID,
 		return nil, &BackupCreateError{Err: err}
 	}
 	defer secure.Wipe(dek)
-	gcm, err := newShardGCM(dek)
+	gcm, err := newTenantBundleGCM(dek)
 	if err != nil {
 		return nil, &BackupCreateError{Err: err}
 	}
@@ -399,7 +416,9 @@ func (s *BackupService) tenantExportEnvelope(ctx context.Context, src TenantData
 		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
 	}
 	if !strict {
-		return s.prepareEnvelope(ctx, BackupOptions{KeyProviderID: opts.KeyProviderID, KeyRef: opts.KeyRef})
+		// A bundle has no algorithm header, so it does not follow the
+		// service's selection.
+		return s.prepareEnvelope(ctx, BackupOptions{KeyProviderID: opts.KeyProviderID, KeyRef: opts.KeyRef}, algparams.AES256GCM)
 	}
 	keySrc, ok := src.(tenantExportKeySource)
 	if !ok {
@@ -443,7 +462,7 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 	}
 	manifest := &tenantBundleManifest{
 		FormatVersion:   bundle.FormatVersion,
-		Algorithm:       manifestAlgorithm,
+		Algorithm:       tenantBundleAlgorithm,
 		BundleID:        bundle.BundleID,
 		TenantID:        opts.TenantID,
 		TenantName:      opts.TenantName,
@@ -588,10 +607,8 @@ func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, k
 	if err := s.checkTenantBundleSignature(b); err != nil {
 		return nil, nil, err
 	}
-	gcm, err := s.resolveDEK(ctx, &backupEntry{
-		info:     BackupInfo{ID: b.BundleID},
-		envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
-	}, keyRefOverride)
+	gcm, err := s.openWrappedDEK(ctx, b.BundleID,
+		&BackupEnvelope{ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK}, keyRefOverride, newTenantBundleGCM)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -605,7 +622,7 @@ func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, k
 	if err := json.Unmarshal(plain, &manifest); err != nil {
 		return nil, nil, tampered
 	}
-	if manifest.FormatVersion != b.FormatVersion || manifest.Algorithm != manifestAlgorithm ||
+	if manifest.FormatVersion != b.FormatVersion || manifest.Algorithm != tenantBundleAlgorithm ||
 		manifest.BundleID != b.BundleID || manifest.TenantID != b.TenantID ||
 		manifest.ProviderID != b.ProviderID || manifest.KeyRef != b.KeyRef ||
 		len(manifest.Databases) != len(b.Databases) {
