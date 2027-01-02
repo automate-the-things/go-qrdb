@@ -305,6 +305,66 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	}
 }
 
+// The listener follows a configuration object that is changed in place and
+// submitted again: the server compares it with its own copy of the setting
+// the listener was started with, the client URLs included.
+func TestApplyEtcdConfig_FollowsAnObjectChangedInPlace(t *testing.T) {
+	mgr := newEtcdPathManager(t)
+	if _, err := mgr.CreateForTenant(etcdPathCtx(), raftDB(nil)); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	f := newEtcdScopeFixture(t, true, WithDatabaseManager(mgr))
+	t.Cleanup(func() { f.srv.StopEtcd("acme", "app") })
+	// The fixture's certificate names 127.0.0.1 and not the second address.
+	clientTLS := f.clientTLS.Clone()
+	clientTLS.ServerName = "127.0.0.1"
+
+	cfg := &database.EtcdConfig{
+		Enabled:             true,
+		ListenAddr:          "127.0.0.1:0",
+		AdvertiseClientURLs: []string{"https://one.example:2379"},
+	}
+	// submit updates the database with cfg and returns the listener serving
+	// it, which must be on host.
+	submit := func(host string) EtcdProtocolServer {
+		t.Helper()
+		if err := mgr.UpdateEtcdForTenant(etcdPathCtx(), "app", cfg); err != nil {
+			t.Fatalf("UpdateEtcdForTenant: %v", err)
+		}
+		if err := f.srv.applyEtcdConfig("acme", "app", cfg); err != nil {
+			t.Fatalf("applyEtcdConfig: %v", err)
+		}
+		val, ok := f.srv.etcdServers.Load(newEtcdServerKey("acme", "app"))
+		if !ok {
+			t.Fatal("no etcd listener after an enabled setting was submitted")
+		}
+		running, ok := val.(EtcdProtocolServer)
+		if !ok {
+			t.Fatalf("etcd listener is a %T, want an EtcdProtocolServer", val)
+		}
+		if got, _, err := net.SplitHostPort(running.Addr()); err != nil || got != host {
+			t.Fatalf("etcd listener is on %q (%v), want it on %s", running.Addr(), err, host)
+		}
+		assertEtcdAddrServing(t, clientTLS, running.Addr())
+		return running
+	}
+
+	first := submit("127.0.0.1")
+	firstAddr := first.Addr()
+	if again := submit("127.0.0.1"); again != first {
+		t.Error("an unchanged setting replaced the running listener")
+	}
+
+	cfg.ListenAddr = "127.0.0.2:0"
+	moved := submit("127.0.0.2")
+	assertEtcdAddrRefused(t, clientTLS, firstAddr)
+
+	cfg.AdvertiseClientURLs[0] = "https://two.example:2379"
+	if submit("127.0.0.2") == moved {
+		t.Error("the listener started with the earlier client URLs was kept")
+	}
+}
+
 // etcdListenerServes reports whether addr is served by an etcd listener of
 // this fixture: one that completes a TLS handshake verified against the
 // fixture's own freshly generated CA. A stopped listener's port can be bound
