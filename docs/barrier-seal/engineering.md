@@ -111,7 +111,7 @@ func NewSoftwareStrategyWithParams(ctx context.Context, passphrase []byte, time,
 func NewSoftwareStrategyFIPS(ctx context.Context, passphrase []byte, iterations int) (*SoftwareStrategy, error)                        // PBKDF2-SHA256
 func NewDeferredSoftwareStrategy() *SoftwareStrategy
 func NewDeferredSoftwareStrategyWithParams(version KDFVersion, params KDFParams) (*SoftwareStrategy, error)
-func NewNoneStrategy() SealingStrategy
+func NewNoneStrategy() *quicraftseal.NoneStrategy
 
 type KDFVersion = quicraftseal.KDFVersion // KDFArgon2id, KDFPbkdf2SHA256
 type KDFParams  = quicraftseal.KDFParams  // read off a strategy with KDFVersion() / KDFParams()
@@ -307,7 +307,7 @@ services and to the server, which wraps the node's sealed-window probe with
 
   MCP is the one transport that cannot honour this end to end: tool arguments
   are JSON strings, so `pkg/api/mcp.secretArg` and
-  `sdk/go/transport/mcp.secretArg` are the single documented conversion points
+  `sdk/go/transport/mcp.putSecret` are the single documented conversion points
   on each side. The residue is one string per call and goes no further.
 
   The rule does **not** reach SO/User PINs, which are text strings on every
@@ -366,8 +366,9 @@ services and to the server, which wraps the node's sealed-window probe with
   version travels with the params
   so the FIPS leg cannot be got wrong: a PBKDF2 strategy stays PBKDF2 and an
   Argon2id one stays Argon2id, and a version the build or runtime policy
-  refuses is refused by the constructor. A strategy of another type registered
-  under `StrategyPassphrase` has no parameters to preserve and is refused with
+  refuses is refused by the constructor. A strategy registered under
+  `StrategyPassphrase` that does not report them (`seal.KDFDescriber`) has no
+  parameters to preserve and is refused with
   `ErrPassphraseStrategyNotSoftware` rather than re-sealed under defaults.
 - **Multiple registered strategies require an explicit choice.**
   `ErrNoStrategySpecified` otherwise. `BarrierConfig.PreferenceOrder`, when
