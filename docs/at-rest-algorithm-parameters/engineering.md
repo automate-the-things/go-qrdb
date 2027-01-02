@@ -8,9 +8,16 @@ plan is [plans/2723.md](../plans/2723.md).
 
 ## State
 
-The header and its registry exist (`pkg/crypto/algparams`). No construction
-writes or reads a header yet: every stored format is what it was. The
-constructions take the header one at a time, each in its own change.
+The header and its registry exist (`pkg/crypto/algparams`). The constructions
+take the header one at a time, each in its own change; one that is not in this
+list still has the stored format it had:
+
+- `pkg/keywrap` `SoftwareProvider`: the wrapped key, written on a clustered
+  node while `key-wrap-algorithm-header` is active
+  ([key-wrapping](../key-wrapping/engineering.md)).
+- `pkg/dek` `Keyring`: each key version, its wrapped key and every ciphertext,
+  written on a clustered node while `dek-algorithm-header` is active
+  ([tenant-dek](../tenant-dek/engineering.md#the-algorithm-header)).
 
 ## Exported surface
 
@@ -106,3 +113,6 @@ registered algorithms are approved.
 | `TestParse_RefusesMissingTruncatedAndUnknown` | the refusals above, a cut at every byte included |
 | `TestRegistry_RefusesIdentifierTheBuildDisallows` | an algorithm FIPS 140 mode forbids never sees the key |
 | `TestAEADIdentifier_MatchesEpochBarrier` (`pkg/seal`) | the name and the cipher are those of the `EpochBarrier` |
+| `TestSoftwareWrap_HeaderAuthenticated`, `TestSoftwareUnwrap_RefusesHeaderlessBlob` (`pkg/keywrap`) | a wrapped key carries its header, and is refused without it or with a changed one |
+| `TestSoftwareWrap_RefusedBeforeFeatureActive`, `TestAlgorithmHeaderGates_*` (`pkg/server/lifecycle`) | a clustered node waits for the feature, a standalone one does not |
+| `TestDEKKeyring_RecordCarriesHeaderPerVersion`, `TestDEKCiphertext_RefusesFormatsWithoutHeader`, `TestDEKCiphertext_TamperedHeaderFailsOpen` (`pkg/dek`), `TestDEKAlgorithmHeaderGate_ClusteredWaitsForFeature` (`pkg/server/lifecycle`) | the same for the tenant DEK keyring |

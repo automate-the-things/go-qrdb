@@ -76,11 +76,21 @@ func (s *DEKService) beginDestroyAudit(ctx context.Context, tenantID, keyName st
 		ev := event(audit.OutcomeSuccess)
 		if err != nil {
 			ev.Outcome = audit.OutcomeFailure + ":destroy-failed"
-		} else if _, software := s.provider.(*dek.Keyring); software {
+		} else if overSoftwareKeyring(s.provider) {
 			ev.Attributes["earlier_revisions"] = "removed"
 		}
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dekAuditSettleTimeout)
 		defer cancel()
 		audit.EmitBestEffort(actx, s.audit, dekAuditComponent, ev)
 	}, nil
+}
+
+// overSoftwareKeyring reports whether provider is the software keyring, or a
+// wrapper that names the software keyring it serves.
+func overSoftwareKeyring(provider dek.Provider) bool {
+	if w, ok := provider.(interface{ SoftwareKeyring() *dek.Keyring }); ok {
+		return w.SoftwareKeyring() != nil
+	}
+	_, ok := provider.(*dek.Keyring)
+	return ok
 }
