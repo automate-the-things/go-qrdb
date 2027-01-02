@@ -618,7 +618,7 @@ func TestCountTenantCollections_DatabaseOnOtherNodes(t *testing.T) {
 			t.Fatalf("create %s: %v", at.db, err)
 		}
 		if err := placements.Put(ctx, &placement.Placement{
-			TenantID: "rt", Database: at.db, ShardID: shardID, RF: 1, LeaderReplicaID: 1,
+			TenantID: "rt", Database: at.db, ShardID: shardID, RF: 1,
 			Replicas: []placement.Replica{{ReplicaID: 1, NodeID: at.node, RaftAddr: at.node}},
 		}); err != nil {
 			t.Fatalf("place %s: %v", at.db, err)
