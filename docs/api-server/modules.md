@@ -16,8 +16,6 @@ full contract, see [engineering.md](engineering.md#servicemodule).
 
 - A Go program that embeds a node ([../run-modes/user.md](../run-modes/user.md#embed-qrdb-in-a-go-program)).
 - `protoc` with the `protoc-gen-go` and `protoc-gen-go-grpc` plugins.
-- `google/api/annotations.proto` and `google/api/http.proto`, if you want to
-  choose your REST paths.
 - A TLS certificate for the node. The network transports do not serve plaintext.
 
 ## One descriptor
@@ -93,14 +91,15 @@ message GetWidgetRequest {
 message ExportWidgetsRequest {}
 ```
 
-`qrdb/v1/permission.proto` ships in the `proto/` directory of the
+`qrdb/v1/permission.proto`, `google/api/annotations.proto` and
+`google/api/http.proto` ship in the `proto/` directory of the
 `github.com/jeremyhahn/go-qrdb/sdk/go` module. Put that directory on the
-include path. Here `third_party` holds the two `google/api` files:
+include path:
 
 ```bash
 QRDB_SDK=$(go list -m -f '{{.Dir}}' github.com/jeremyhahn/go-qrdb/sdk/go)
 
-protoc -I . -I third_party -I "$QRDB_SDK/proto" \
+protoc -I . -I "$QRDB_SDK/proto" \
   --go_out=. --go_opt=module=example.com/widgets \
   --go-grpc_out=. --go-grpc_opt=module=example.com/widgets \
   widgets/v1/widgets.proto
