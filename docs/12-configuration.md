@@ -1621,7 +1621,7 @@ to a node that does, as the caller.
    names no field in the `Config` schema fails the load as
    `*UnknownFieldError`, naming the key's full path (e.g.
    `databases[2].protocol`) and, where known, the file and line.
-1. `DefaultConfig()` initializes all fields with production-ready defaults.
+1. `DefaultConfig()` initializes all fields with their defaults.
 2. The YAML file (given with `--config`) overlays the defaults. Only fields
    present in the file override them.
 3. `QRDB_`-prefixed environment variables override both, with nested keys
@@ -1675,7 +1675,7 @@ tag.
 
 ### Minimal Single-Node
 
-The simplest deployment. Uses an in-memory node store, static discovery and
+The simplest deployment. Uses an in-memory state machine, static discovery and
 auto-generated TLS, and leaves the native QUIC API off (the default).
 
 ```yaml
@@ -1690,9 +1690,6 @@ raft:
   replica_id: 1
   raft_address: "127.0.0.1:63001"
   sm_type: "memory"
-
-storage:
-  backend: "memory"
 
 tls:
   enabled: true  # ca_file/cert_file/key_file omitted: auto-generated
@@ -1740,12 +1737,6 @@ raft:
   # snapshot/backup tier and is refused as the hot apply path.
   # sm_storage: "pebble"
 
-storage:
-  backend: "pebble"
-  cache_size: 1073741824  # 1 GB
-  wal_dir: "/var/lib/qrdb/wal"
-  max_open_files: 4096
-
 tls:
   enabled: true
   ca_file: "/etc/qrdb/tls/ca.pem"
@@ -1786,12 +1777,6 @@ raft:
   # snapshot/backup tier and is refused as the hot apply path.
   # sm_storage: "pebble"
 
-storage:
-  backend: "pebble"
-  cache_size: 1073741824
-  wal_dir: "/var/lib/qrdb/wal"
-  max_open_files: 4096
-
 tls:
   enabled: true
   ca_file: "/etc/qrdb/tls/ca.pem"
@@ -1831,12 +1816,6 @@ raft:
   # (sm_type disk/fast): pebble (default), file, memory. Objstore is a
   # snapshot/backup tier and is refused as the hot apply path.
   # sm_storage: "pebble"
-
-storage:
-  backend: "pebble"
-  cache_size: 1073741824
-  wal_dir: "/var/lib/qrdb/wal"
-  max_open_files: 4096
 
 tls:
   enabled: true
@@ -1883,12 +1862,6 @@ raft:
   max_total_in_mem_log_size: 104857600 # 100 MB total
   sm_type: "mvcc"
 
-storage:
-  backend: "pebble"
-  cache_size: 4294967296   # 4 GB block cache
-  wal_dir: "/mnt/nvme/qrdb-wal"
-  max_open_files: 16384
-
 tls:
   enabled: true
   ca_file: "/etc/qrdb/tls/ca.pem"
@@ -1909,7 +1882,6 @@ watch:
 lease:
   min_ttl: 5
   max_ttl: 86400          # 24 hours
-  check_interval: 1
   checkpoint_interval: 5m
   failover_grace: 5s
 
@@ -1926,13 +1898,13 @@ timeseries:
 - **`raft.snapshot_entries: 50000`** -- Takes a snapshot every 50k entries to bound log replay time during recovery.
 - **`raft.compaction_overhead: 10000`** -- Retains 10k entries after snapshot for slow followers to catch up without requiring a full snapshot transfer.
 - **`raft.max_in_mem_log_size: 10485760`** -- Limits per-shard in-memory log to 10 MB, enabling rate limiting under sustained write pressure.
-- **`storage.cache_size: 4294967296`** -- Allocates 4 GB to the PebbleDB block cache to minimize disk reads for hot keys.
-- **`storage.wal_dir: "/mnt/nvme/qrdb-wal"`** -- Isolates WAL writes on a dedicated NVMe device to eliminate I/O contention with SSTable compaction.
-- **`storage.max_open_files: 16384`** -- Raises the file descriptor limit to handle large LSM trees without thrashing.
-- **`watch.buffer_size: 4096`** -- Large event buffers reduce back-pressure on the watch publisher under bursty write loads.
+- **`watch.buffer_size: 4096`** -- Lets a slow watcher fall 4096 responses behind under bursty write loads. A watcher that falls further behind is closed; it never blocks the publisher.
 - **`watch.max_watchers: 10000`** -- Caps concurrent watchers to bound memory allocation.
 - **`lease.max_ttl: 86400`** -- Prevents clients from acquiring leases longer than 24 hours.
-- **`timeseries.default_retention: 604800`** -- Automatically expires time-series data points older than 7 days.
+- **`timeseries.default_retention: 604800`** -- Automatically expires time-series data points older than 7 days in a metric whose retention policy sets no duration of its own.
+
+The raft-mode examples set no `storage.cache_size`, `storage.wal_dir` or
+`storage.max_open_files`: the Raft state machines do not read them.
 
 ---
 
@@ -2034,6 +2006,10 @@ precedence. The following table maps CLI flags to their YAML equivalents.
 | `--restore-decryption-key-file` | N/A (key file name, inside `--backup-key-dir`, for the restore) |
 | `--allow-plaintext-restore`     | N/A (permits restoring a plaintext backup) |
 
+`--mysql-port` and `--enable-mysql` exist only in a binary built with the tag
+`qrdb_mysql`, `--pgsql-port` and `--enable-pgsql` only with `qrdb_pgsql`, and
+`--sql-database` only with `qrdb_sql`. All three are in the default build.
+
 There is no `--audit-enabled` flag or `audit.enabled` key -- audit logging is
 always on; see the [audit](#audit) section above.
 
@@ -2043,8 +2019,8 @@ always on; see the [audit](#audit) section above.
 
 The authoritative table — every listener, its protocol, whether it is on by
 default, and who must reach it — is
-[Network ports](clustering/user.md#network-ports) in the clustering feature
-folder. The configuration fields that move each one:
+the [pinned port set](cluster-verification/user.md#pinned-port-set) in the
+cluster verification feature folder. The configuration fields that move each one:
 
 | Service | Default Port | Configuration Field |
 |---------|-------------|---------------------|
@@ -2058,3 +2034,4 @@ folder. The configuration fields that move each one:
 | MySQL | 3306 | `server.mysql_port` |
 | PostgreSQL | 5432 | `server.pgsql_port` |
 | etcd | none; `qrdb database create --etcd` uses `localhost:2379` | `databases[].etcd.listen_addr` |
+| Multicast peer discovery | 63777 | `discovery.multicast_group` |
