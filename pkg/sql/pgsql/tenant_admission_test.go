@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/dolthub/go-mysql-server/sql/variables"
 	wire "github.com/jeroenrinzema/psql-wire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -57,7 +58,7 @@ func newAdmittedHandler(t *testing.T) (*ParseHandler, context.Context, *suspenda
 	eng := engine.New(engine.Config{Provider: prov, Dialect: engine.DialectPostgreSQL})
 	t.Cleanup(func() { _ = eng.Close() })
 	adm := &suspendableAdmitter{}
-	ctx, err := newConnectionSessionHandler(provider.WithSessionAdmitter(adm))(context.Background())
+	ctx, err := newConnectionSessionHandler(eng.Variables(), provider.WithSessionAdmitter(adm))(context.Background())
 	require.NoError(t, err)
 	return NewParseHandler(eng, engine.NewTranslator(), "qrdb"), ctx, adm
 }
@@ -139,7 +140,7 @@ func TestHandleParse_DropTableCascadeRefusedBeforeSideEffectWhenTenantSuspended(
 // server's session middleware -- admits every statement.
 func TestAdmitConnection_NoSessionAdmits(t *testing.T) {
 	require.NoError(t, admitConnection(context.Background()))
-	ctx, err := newConnectionSessionHandler()(context.Background())
+	ctx, err := newConnectionSessionHandler(variables.NewEngineVariables())(context.Background())
 	require.NoError(t, err)
 	require.NoError(t, admitConnection(ctx))
 }

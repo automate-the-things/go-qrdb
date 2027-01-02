@@ -14,6 +14,7 @@
 package featuregate
 
 import (
+	"context"
 	"errors"
 	"testing"
 )
@@ -24,7 +25,7 @@ import (
 // and refused.
 func TestAdmitReplica_DataShardRefusesAnUnannouncedNonMember(t *testing.T) {
 	g, _, _ := startAdmissionGate(t)
-	_, err := g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+	_, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n9:7000")
 	var unannounced *UnannouncedCandidateError
 	if !errors.As(err, &unannounced) {
 		t.Fatalf("AdmitReplicaAt(data shard, unannounced non-member) = %v, want *UnannouncedCandidateError", err)
@@ -38,7 +39,7 @@ func TestAdmitReplica_DataShardRefusesAnUnannouncedNonMember(t *testing.T) {
 // data shard: its release is on record and it is judged by features.
 func TestAdmitReplica_DataShardAdmitsACommittedMember(t *testing.T) {
 	g, _, _ := startAdmissionGate(t)
-	if _, err := g.AdmitReplicaAt(dedicatedShard, "n3:7000"); err != nil {
+	if _, err := g.AdmitReplicaAt(context.Background(), dedicatedShard, "n3:7000"); err != nil {
 		t.Fatalf("AdmitReplicaAt(data shard, committed member n3) = %v, want admitted", err)
 	}
 }
