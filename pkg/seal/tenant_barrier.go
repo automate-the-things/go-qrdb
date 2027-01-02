@@ -51,10 +51,10 @@ func sameIncarnation(t, other *TenantBarrier) bool {
 	return t != nil && other != nil && t.tenantID == other.tenantID && t.incarnation == other.incarnation
 }
 
-// init lends onSealingUnlessBegun and sameIncarnation to the module's
-// internal/homecoord through internal/sealhook, and the two halves of the
-// epoch bookkeeping a caller outside this package needs to the callers that
-// package names.
+// init lends onSealingUnlessBegun, sameIncarnation and the registry's
+// homeServices to the module's internal/homecoord through internal/sealhook,
+// and the two halves of the epoch bookkeeping a caller outside this package
+// needs to the callers that package names.
 func init() {
 	sealhook.OnSealingUnlessBegun = func(b any, fn func(context.Context) error) bool {
 		sb, _ := b.(*StorageBarrier)
@@ -83,6 +83,21 @@ func init() {
 		}
 		turn := sb.retirement.reads.begin()
 		return func() { sb.retirement.reads.end(turn) }
+	}
+	sealhook.SetHomeServices = func(registry, source any) {
+		if r, _ := registry.(*BarrierRegistry); r != nil {
+			r.homeServices.Store(&source)
+		}
+	}
+	sealhook.HomeServices = func(registry any) any {
+		r, _ := registry.(*BarrierRegistry)
+		if r == nil {
+			return nil
+		}
+		if source := r.homeServices.Load(); source != nil {
+			return *source
+		}
+		return nil
 	}
 }
 
