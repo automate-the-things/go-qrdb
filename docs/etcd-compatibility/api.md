@@ -1,6 +1,6 @@
 # etcd Compatibility — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This feature is **not** one of the six qrdb transports. It is a separate,
@@ -64,6 +64,7 @@ A key and `range_end` address the keys they do in etcd: a `range_end` of one
 | more than 128 compares, or 128 operations in a branch | `ErrGRPCTooManyOps` |
 | a branch, its nested transactions included, that puts one key twice or puts a key it also deletes | `ErrGRPCDuplicateKey` |
 | nested more than 31 levels deep | `INVALID_ARGUMENT` |
+| a request message over 4 MiB, gRPC's default, on any RPC | `RESOURCE_EXHAUSTED`, before the call is served |
 | larger than one Raft entry (8 MiB less 64 KiB) | `ErrGRPCRequestTooLarge` |
 | a read result too large to answer | `RESOURCE_EXHAUSTED` |
 
@@ -137,7 +138,9 @@ they cover:
 - the API server's compaction cycle: several clients race a compare-and-swap on
   the version of one key, exactly one wins and calls `Compact`, and the
   compacted-revision and future-revision errors follow;
-- the leader `Maintenance.Status` reports after a leadership transfer.
+- the leader `Maintenance.Status` reports after a leadership transfer;
+- KV and lease calls while the leader changes: each succeeds or answers
+  `UNAVAILABLE`.
 
 **Requirements for any etcd client:**
 

@@ -1,6 +1,6 @@
 # Reading etcd status
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Any etcd v3 client can read the status of a database through its etcd listener. First set up [the listener and the client certificate](../etcd-compatibility/user.md) and [the `etcdctl` environment](../etcd-compatibility/cli.md). The caller needs `admin:status` for the status and `admin:peers` for the members.
@@ -45,5 +45,5 @@ The member list carries Raft addresses, not etcd listeners. Do not use `etcdctl 
 |---|---|
 | `serving group not configured` | The database's store is on one node and has no Raft group. Its status is not available through etcd. |
 | `serving group <id> is not held by this node` | Ask a node that holds a replica of the group. |
-| `INTERNAL`, `status: ...` | The group could not serve a read, for example because it has no leader. Retry. |
+| `etcdserver: no leader` or `etcdserver: leader changed` | The group could not serve a read. Retry. |
 | `endpoint status` is slow after writes | The size is read again when the revision changes. Ask less often on a large database. |

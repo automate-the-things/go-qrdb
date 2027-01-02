@@ -1,6 +1,6 @@
 # Using etcd watch
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Any etcd v3 client can watch a database through its etcd listener. First set up [the listener and the client certificate](../etcd-compatibility/user.md) and [the `etcdctl` environment](../etcd-compatibility/cli.md). The caller needs the permission `watch:watch_prefix`.
