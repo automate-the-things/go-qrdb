@@ -179,10 +179,12 @@ type StandaloneUnitCatalogCreator interface {
 // unit.
 var ErrUnitRecordHeld = errors.New("the catalog holds another record for the unit")
 
-// StandaloneUnitCatalogRemover is a catalog that can take back the record of a
-// tenant the restore created. A restore calls RemoveRecord when CreateRecord
-// failed and its record is in the catalog all the same. It checks no
-// permission: the caller must have authorised the restore it takes back.
+// StandaloneUnitCatalogRemover is a catalog that can take back the record a
+// restore wrote. A restore that fails calls RemoveRecord when the catalog held
+// no record before and holds the restored one after: CreateRecord or
+// RestoreRecord failed and wrote it all the same, or the unit's data failed
+// after RestoreRecord. It checks no permission: the caller must have authorised
+// the restore it takes back.
 type StandaloneUnitCatalogRemover interface {
 	RemoveRecord(ctx context.Context) error
 }
@@ -1049,7 +1051,7 @@ func (p *LocalUnitProvider) RestoreUnit(ctx context.Context, unit BackupUnit, da
 			return restoreFault(unit, errNoRecordCreator)
 		}
 	}
-	return p.loadUnit(ctx, unit, parts, created >= 0)
+	return p.loadUnit(ctx, src, unit, parts)
 }
 
 // errNoRecord refuses to create a tenant whose record the backup does not hold:
@@ -1370,74 +1372,136 @@ func scopeEmpty(ctx context.Context, src StandaloneUnitSource) (empty bool, err 
 	return true, it.Error()
 }
 
-// loadUnit writes every part of a unit or none: its data under the write
-// fence, then its catalog record. The record goes last, since it is what makes
-// the restored tenant one of the node's, and with the fence released, since it
-// passes the fence like any other write. created tells that this restore
-// created the tenant. The caller holds p.serial.
-func (p *LocalUnitProvider) loadUnit(ctx context.Context, unit BackupUnit, parts unitParts, created bool) error {
-	src, undo, err := p.importParts(ctx, unit, parts, created)
-	if err != nil || len(parts.record) == 0 {
+// loadUnit writes every part of a unit or none. src is the target as this
+// restore's first listing gave it. The catalog record passes the write fence
+// like any other write, so the fence cannot be held across it. The record of a
+// tenant the node held before therefore goes first: the unit's data is then
+// written last, and taken back, if at all, inside the one hold of the fence
+// that wrote it, where no other write can have joined it. A created tenant's
+// record goes last, since it is what makes it a tenant callers can reach. The
+// caller holds p.serial.
+func (p *LocalUnitProvider) loadUnit(ctx context.Context, src StandaloneUnitSource, unit BackupUnit, parts unitParts) error {
+	if src.Created {
+		return p.loadCreated(ctx, unit, parts)
+	}
+	if len(parts.record) == 0 {
+		_, _, err := p.importParts(ctx, unit, parts, false)
 		return err
 	}
-	if err := writeRecord(ctx, src, parts.record); err != nil {
-		if errors.Is(err, ErrUnitRecordHeld) {
-			err = errors.Join(&RestoreTargetNotEmptyError{Unit: unit.Name()}, err)
-		} else {
-			err = restoreFault(unit, err)
-		}
-		if terr := p.takeBack(ctx, src, undo); terr != nil {
-			err = errors.Join(err, restoreFault(unit, fmt.Errorf("take its restored data back: %w", terr)))
-		}
+	// importParts checks it again under the fence. A target refused here gets
+	// no record.
+	if err := requireEmpty(ctx, src); err != nil {
 		return err
 	}
-	return nil
-}
-
-// writeRecord writes a tenant's catalog record. A created tenant whose record
-// was written although the write failed gets it removed again; a record
-// another create wrote stays.
-func writeRecord(ctx context.Context, src StandaloneUnitSource, record []byte) error {
-	if !src.Created {
-		if err := src.Catalog.RestoreRecord(ctx, record); err != nil {
-			return fmt.Errorf("restore its catalog record: %w", err)
-		}
-		return nil
+	held, err := src.Catalog.ReadRecord(ctx)
+	if err != nil {
+		return restoreFault(unit, fmt.Errorf("read its catalog record: %w", err))
 	}
-	creator, ok := src.Catalog.(StandaloneUnitCatalogCreator)
-	if !ok {
-		return errNoRecordCreator
+	if err = src.Catalog.RestoreRecord(ctx, parts.record); err != nil {
+		err = restoreFault(unit, fmt.Errorf("restore its catalog record: %w", err))
+	} else {
+		_, _, err = p.importParts(ctx, unit, parts, false)
 	}
-	err := creator.CreateRecord(ctx, record)
-	if err == nil {
-		return nil
-	}
-	err = fmt.Errorf("create its catalog record: %w", err)
-	if errors.Is(err, ErrUnitRecordHeld) {
+	if err == nil || held != nil {
 		return err
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardCreatedTimeout)
-	defer cancel()
-	held, rerr := src.Catalog.ReadRecord(rctx)
-	if rerr == nil && !bytes.Equal(held, record) {
-		return err
-	}
-	if rerr == nil {
-		if remover, ok := src.Catalog.(StandaloneUnitCatalogRemover); ok {
-			rerr = remover.RemoveRecord(rctx)
-		} else {
-			rerr = errors.New("the catalog cannot remove a record")
-		}
-	}
-	if rerr != nil {
-		return errors.Join(err, fmt.Errorf("take its catalog record back: %w", rerr))
+	if _, terr := takeRecordBack(ctx, src, parts.record); terr != nil {
+		err = errors.Join(err, restoreFault(unit, terr))
 	}
 	return err
 }
 
-// takeBack removes the data importParts wrote into src once the fence was
-// released, also when ctx is cancelled. It takes the fence again, and leaves
-// what another write put there meanwhile.
+// loadCreated writes the data of a tenant this restore created, then its
+// catalog record. When the record fails, the data is taken back only if the
+// catalog held no record for the tenant: under one, callers may have written to
+// it, and a write of the restored bytes looks like the restore's own. The data
+// then goes only with the tenant, which the caller discards. The caller holds
+// p.serial.
+func (p *LocalUnitProvider) loadCreated(ctx context.Context, unit BackupUnit, parts unitParts) error {
+	src, undo, err := p.importParts(ctx, unit, parts, true)
+	if err != nil {
+		return err
+	}
+	reached, err := createRecord(ctx, src, parts.record)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrUnitRecordHeld) {
+		err = errors.Join(&RestoreTargetNotEmptyError{Unit: unit.Name()}, err)
+	} else {
+		err = restoreFault(unit, err)
+	}
+	if reached {
+		return errors.Join(err, errDataReached)
+	}
+	if terr := p.takeBack(ctx, src, undo); terr != nil {
+		err = errors.Join(err, restoreFault(unit, fmt.Errorf("take its restored data back: %w", terr)))
+	}
+	return err
+}
+
+// errDataReached reports that the restored data of a created tenant was not
+// taken back record by record.
+var errDataReached = errors.New("its restored data goes only with the created tenant: the catalog held a record for it, so another write may be among the data")
+
+// createRecord writes a created tenant's catalog record. One that was written
+// although the write failed is removed again; a record another create wrote
+// stays. reached tells, beside an error, that the catalog held a record for the
+// tenant, or may have.
+func createRecord(ctx context.Context, src StandaloneUnitSource, record []byte) (reached bool, err error) {
+	creator, ok := src.Catalog.(StandaloneUnitCatalogCreator)
+	if !ok {
+		return false, errNoRecordCreator
+	}
+	if err = creator.CreateRecord(ctx, record); err == nil {
+		return true, nil
+	}
+	err = fmt.Errorf("create its catalog record: %w", err)
+	if errors.Is(err, ErrUnitRecordHeld) {
+		return true, err
+	}
+	reached, terr := takeRecordBack(ctx, src, record)
+	return reached, errors.Join(err, terr)
+}
+
+// takeRecordBack removes the catalog record this restore wrote, also when ctx
+// is cancelled. Another record stays, and so does that of a tenant the node
+// held before once the unit holds data: the data would be out of reach. held
+// tells whether the catalog held a record, or may have.
+func takeRecordBack(ctx context.Context, src StandaloneUnitSource, record []byte) (held bool, err error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardCreatedTimeout)
+	defer cancel()
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("take its catalog record back: %w", err)
+		}
+	}()
+	current, err := src.Catalog.ReadRecord(rctx)
+	if err != nil {
+		return true, err
+	}
+	if !bytes.Equal(current, record) {
+		return current != nil, nil
+	}
+	if !src.Created {
+		empty, err := unitEmpty(rctx, src)
+		if err != nil {
+			return true, fmt.Errorf("check that the unit is empty: %w", err)
+		}
+		if !empty {
+			return true, errors.New("the unit holds data")
+		}
+	}
+	remover, ok := src.Catalog.(StandaloneUnitCatalogRemover)
+	if !ok {
+		return true, errors.New("the catalog cannot remove a record")
+	}
+	return true, remover.RemoveRecord(rctx)
+}
+
+// takeBack removes the data importParts wrote into a created tenant once the
+// fence was released, also when ctx is cancelled. It takes the fence again. The
+// caller knows that no request could reach the tenant meanwhile.
 func (p *LocalUnitProvider) takeBack(ctx context.Context, src StandaloneUnitSource, undo *undoBatch) error {
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shardRevertTimeout)
 	defer cancel()
@@ -1447,13 +1511,11 @@ func (p *LocalUnitProvider) takeBack(ctx context.Context, src StandaloneUnitSour
 	}
 	defer release()
 	var errs []error
+	// A shard that cannot take its import back is removed with the tenant.
 	if reverter, ok := src.Shard.(StandaloneShardRevert); ok {
 		if err := reverter.RevertImport(tctx); err != nil {
 			errs = append(errs, fmt.Errorf("its shard's import: %w", err))
 		}
-	} else if src.Shard != nil && !src.Created {
-		// A created tenant is removed with its shard.
-		errs = append(errs, errors.New("its shard cannot take an import back"))
 	}
 	if undo != nil {
 		if err := undo.revert(src.Store); err != nil {
