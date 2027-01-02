@@ -33,8 +33,8 @@ only when go-qrdb itself is the main module.
   and truncates a WT_CLOSE_SESSION message instead of rejecting one that is
   over 1024 bytes or not UTF-8.
 
-Return to the upstream module once a release fixes all ten patches below
-("Dropping this copy").
+A return to the upstream module is possible only once a release fixes all ten
+patches below; none is planned ("Dropping this copy").
 
 ## Patches
 
@@ -262,8 +262,8 @@ release or tracker read is handed over:
    tests, outside `make test`) and the contract tests under "Tests".
 6. Set the three lines above and NOTICE.
 
-A release that meets the gate G1 to G4 of `docs/plans/1688.md` is reported to
-the coordinator as a candidate for the later swap ("Dropping this copy").
+The watch is a record only. No swap to an upstream release is planned
+("Dropping this copy").
 
 ### Upstream changes not carried
 
@@ -281,8 +281,8 @@ From the audit of v0.14.0:
 
 ## Dropping this copy
 
-The drop is post-alpha (ruling 1957): it is made under the gate G1 to G4 in
-`docs/plans/1688.md`, and no slice of row 1688 makes it.
+The drop is not planned: this copy and its patches stay local. The condition
+and steps below record what a drop would take.
 
 Condition: a tagged upstream webtransport-go release that builds against
 the quic-go version go-qrdb requires and covers every patch above, so that

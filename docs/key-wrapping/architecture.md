@@ -1,6 +1,6 @@
 # Key Wrapping — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Envelope encryption for every data-encrypting key (DEK) go-qrdb mints, through
@@ -303,9 +303,14 @@ forging a new one requires the KEK, which this threat model assumes they do
 not have) — that residual gap is why `storage.Storage` write access to a
 backup repository is itself a privileged operation, outside this
 document's scope. Restoring a backup that is genuinely plaintext (no
-envelope ever existed) is unaffected: it is logged at WARN and, where an
-audit logger is configured, recorded in the compliance trail, exactly as
-an explicit-plaintext `CreateBackup` already was.
+envelope ever existed) is not refused by this check, but it requires an
+explicit opt-in, because stored state alone cannot tell it from the
+substitution above: `RestoreOptions.AllowPlaintext` (`qrdb backup restore
+--allow-plaintext`). Without it `RestoreBackup` refuses with
+`*BackupPlaintextRestoreNotAllowedError` before touching any shard. An
+opted-in restore passes the plaintext audit gate and, where an audit logger
+is configured, is recorded in the compliance trail, exactly as an
+explicit-plaintext `CreateBackup` already was.
 
 **`format_version` is recorded, not inferred.** A backup's metadata carries
 the envelope format version it was written under, so a future format change
@@ -373,10 +378,10 @@ client-to-server channel for raw key bytes.
 `BackupInfo` carries one field for this feature, safe to expose on every transport because
 it names a provider, not a key: `KeyProviderID string` (empty for `none`
 backups). The wrapped DEK, key reference, and format version are NOT
-surfaced on `BackupInfo` — they live in the backup's own persisted manifest
+surfaced on `BackupInfo` — they live in the backup's own envelope
 (wherever shard data already lives: the in-memory registry or the
-configured `BackupSink`), read back only by `RestoreBackup` and `VerifyBackup`
-internally.
+configured `BackupSink`), used only by `RestoreBackup` and
+`DecryptBackupShard`.
 
 A GCM authentication failure on `Unwrap` (wrong KEK, or a tampered wrapped
 DEK) surfaces as `*BackupDecryptionFailedError` (`InvalidArgument`) on every
@@ -399,10 +404,6 @@ actually wraps or unwraps the DEK. The CLI itself never opens the file.
 No flag accepts key bytes (see [No inline key](#no-inline-key)). A key
 passed as a flag value would be visible in `ps`, in shell history and in
 any process-listing tool on the host for the life of the process.
-
-The desktop/web UI's key-reference field is a plain text input (it carries a
-key file name, not a secret): the key file's bytes never pass through the
-browser or the Wails bridge in either direction.
 
 ## Target: cloud-KMS references
 
@@ -466,7 +467,9 @@ consumers, rather than a second one invented for the keyring.
 identical option shapes `NewBackupService` uses; `lifecycle.BuildServices`
 passes it the SAME `Infra.KeyWrapRegistry`/`KeyWrapProvider` values it
 passes to Backup, so a hardware or cloud-KMS provider registered once is
-available to both. The keyring's own confinement directory for the
+available to both. The keyring wraps new versions under `"software"` unless
+`dek.WithProviderID` (`server.WithDEKProviderID`, `node.WithDEKProviderID`)
+names another provider. The keyring's own confinement directory for the
 built-in "software" provider is separate from backup's (`Infra.DEKKeyDir`,
 `dek.WithKeyDir`, `qrdbd --dek-key-dir`), because the two naming domains
 differ: the keyring's key reference defaults to the tenant ID itself
@@ -527,6 +530,8 @@ and [release/extension-seams.md](../release/extension-seams.md).
   scheduler, no expiry, and no re-wrap-on-rotation step. A backup's own
   wrapped DEK is never re-wrapped after the fact — restoring an old backup
   still asks for the KEK that wrapped it, by the `keyRef` it was wrapped
-  under (or `RestoreOptions.DecryptionKeyRef`'s override).
+  under (or `RestoreOptions.DecryptionKeyRef`'s override). The tenant DEK
+  keyring does have an explicit call that wraps one stored key again: see
+  [Replacing a wrapped key](../tenant-dek/architecture.md#replacing-a-wrapped-key).
 - **No multi-recipient envelopes.** One `keyRef`, one provider, one wrapped
   DEK per backup — not an envelope multiple KEKs can independently open.

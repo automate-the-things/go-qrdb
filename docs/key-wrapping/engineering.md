@@ -1,6 +1,6 @@
 # Key Wrapping — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-06
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -39,6 +39,8 @@ func (r *DefaultRegistry) ListAvailable() []string
 // other than a registry inspector actually wants.
 func Lookup(r Registry, id string) (Provider, error)
 func (r *DefaultRegistry) Lookup(id string) (Provider, error)
+
+const SoftwareProviderID = "software"
 
 type SoftwareProvider struct { /* unexported */ }
 
@@ -91,6 +93,12 @@ type RestoreOptions struct {
 	// own envelope. Left empty, the stored reference is used -- restore
 	// needs no key material supplied at all in the common case.
 	DecryptionKeyRef string
+
+	// AllowPlaintext is the explicit opt-in to restore a backup whose
+	// stored state is plaintext. Left false, such a restore is refused
+	// with *BackupPlaintextRestoreNotAllowedError. It does not affect an
+	// encrypted backup.
+	AllowPlaintext bool
 }
 
 func WithKeyWrapRegistry(r keywrap.Registry) BackupServiceOption
@@ -134,7 +142,7 @@ directory for `"software"`, never a path), never raw bytes.
   configured directory itself cannot be opened.
 - **AES-256-GCM, both envelope layers, no hand-rolled crypto.** `Wrap`/
   `Unwrap` and the per-shard payload encryption both use `crypto/aes` +
-  `crypto/cipher.NewGCM`, a fresh 12-byte nonce per call (`crypto/rand`),
+  `crypto/cipher.NewGCMWithRandomNonce`, a fresh 12-byte nonce per call (`crypto/rand`),
   never a static or derived nonce.
 - **AAD at the payload layer binds a shard to its backup.** The additional
   authenticated data `Open` checks is recomputed from the backup's own
@@ -187,8 +195,10 @@ directory for `"software"`, never a path), never raw bytes.
 | `KeyAccessError` | `keyRef` is not a bare name, or does not resolve to a regular, exactly-32-byte file inside the configured directory | yes |
 | `KeyDirectoryError` | `NewSoftwareProvider`'s configured directory cannot be opened as an `*os.Root` | yes (construction-time) |
 | `ProviderClosedError` | `Wrap`/`Unwrap` called after this provider's own `Close` has already run | yes |
+| `ProviderRegisterError` | `Register` called with a nil factory or an empty ID | yes |
 | `ProviderAlreadyRegisteredError` | `Register` called with a duplicate ID | yes |
 | `ProviderNotRegisteredError` | `LookupFactory`/`Lookup` called with an unregistered ID | yes |
+| `WrapFailedError` | The AEAD could not be built from an otherwise valid key file (`Wrap` or `Unwrap`) | yes |
 | `UnwrapFailedError` | GCM authentication failed on `Unwrap` (wrong KEK or tampered `wrapped`) | **yes** |
 
 `pkg/service` (backup), additions:
@@ -298,8 +308,8 @@ format](architecture.md#envelope-format), not to be confused with the
 backup's own ordinary metadata record below) is stored SEPARATELY from
 `BackupInfo` (ID, timestamp, checksum, ...), wherever that metadata record
 already lives — the in-memory registry for a non-durable backup, or the
-configured `BackupSink` for a durable one. The envelope is read back only
-by `RestoreBackup`, `DecryptBackupShard`, and `VerifyBackup`;
+configured `BackupSink` for a durable one. The envelope is used only
+by `RestoreBackup` and `DecryptBackupShard`;
 `ListBackups`/`GetBackup` expose `KeyProviderID` alone
 (see [architecture.md](architecture.md#backup-integration) for why the
 wrapped DEK itself is not surfaced on the wire).

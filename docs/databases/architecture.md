@@ -10,11 +10,14 @@
 > - **Target design** sections are the requirements contract for the
 >   multi-model database program: every database supports every engine on the
 >   storage backend it chose, for every tenant isolation mode. Of the design,
->   rule 3 below (the `engine` field's removal) has shipped, and
+>   rule 3 below (the `engine` field's removal) has shipped, and so has
+>   owner-node forwarding for non-replicated backends.
 >   `database.ResolveBinding` (`pkg/database/binding.go`) with its typed
->   refusals is written but has no production caller; the rest is not
->   implemented. Every design question, with its options and the decision, is
->   in "Decisions" at the end.
+>   refusals is written, and its one production caller
+>   (`NewObjstoreTenantEncryptor` in `pkg/server/lifecycle`) uses it to pick the
+>   encryptor scope only. The data plane does not resolve through it yet, so
+>   the rest of the target design is not implemented. Every design question,
+>   with its options and the decision, is in "Decisions" at the end.
 
 ## Problem
 
@@ -49,8 +52,7 @@ lives under, for every kind of data it holds.
    gate reports that every member of the group applies it; until then the
    capability that needs it is refused with a typed error rather than proposed
    into a group that would reject it.
-7. **Every design question is decided**, in "Decisions" below (OD-1 to
-   OD-16).
+7. **Every design question is decided**, in "Decisions" below.
 
 ## Current state
 
@@ -65,24 +67,24 @@ node-level settings decide instead.
 | Prefix or barrier tenant, no per-database barrier | the shared system shard, under a `<tenant>/<db>/` key prefix | all except vector (vector goes to the node-local store below) | **no** — the node's `--sm` / `raft.sm_type` in raft mode, or the node's single local store in standalone mode |
 | Prefix or barrier tenant, database with its own barrier and an explicit data directory | the database's own store, opened by `database.Manager` | **KV and collections only**; MVCC, batch, transactions, leases, watches, indexes, time series and vector are absent, so the SQL surface and sequences are too | partly — memory, file and pebble are opened; nothing else is |
 | Volume tenant | one Raft shard on a per-tenant host, shared by all of the tenant's databases under the `<tenant>/<db>/` prefix | all except vector | **no** |
+| Prefix or barrier tenant, `backend: objstore` | the database's own store, opened by `database.Manager` | **KV and collections only**, as in the row above | **yes** |
 | Raft tenant | a dedicated Raft group per database on the system host | all except vector | forced to `raft` |
 
 Supporting facts:
 
 - `database.Manager` opens a per-database store through `openStorage`
-  (`pkg/database/factory.go`). That store is read by exactly one resolution
-  path — `buildDedicatedStoreServices` in `pkg/server`, used only for a
-  barrier-enabled database with an explicit data directory — and even there it
-  backs KV and collections only.
-- `backend: raft` opens an **in-memory placeholder** store. The comment says
-  so: the data plane for a dedicated-raft database is the tenant's Raft shard,
-  reached through the request resolver, not through the store the manager
-  opened.
+  (`pkg/database/factory.go`). The data plane reads that store through
+  `buildDedicatedStoreServices` in `pkg/server` only, for a `backend: objstore`
+  database and for a barrier-enabled database with an explicit data directory.
+  It backs KV and collections only.
+- `backend: raft` opens an **in-memory placeholder** store: the data plane of a
+  dedicated-raft database is the tenant's Raft shard, reached through the
+  request resolver, not through the store the manager opened.
 - `backend: objstore` with no `objstore` block opens through the node's
   `database.ObjstoreOpener` (`lifecycle.DatabaseObjstoreOpener`): the Pebble
   engine over the node's bucket under the prefix `db-<instance>`, its WAL and
-  manifest in the database's data directory. It is served on the same path as
-  `pebble` and `file`. A prefix- or barrier-isolated tenant, the system tenant
+  manifest in the database's data directory. It is served from that store,
+  with or without a barrier. A prefix- or barrier-isolated tenant, the system tenant
   included, may create one; a volume- or raft-isolated tenant is refused
   (`database.BackendIsolationConflictError`).
 - `backend: objstore` with its own `objstore` block (provider, settings, key
@@ -107,9 +109,11 @@ Supporting facts:
   service registry refuses every engine of a sealed database with
   `service.BarrierSealedError`, so it fails closed rather than serving the
   shared shard.
-- `restServiceRegistry.resolve` (`pkg/server/rest_registry.go`) routes every
-  other database to the shared default service set under the composite
-  `<tenant>/<db>/` prefix, regardless of the database's recorded backend.
+- `restServiceRegistry.resolve` (`pkg/server/rest_registry.go`) serves the
+  databases of a volume tenant from the tenant's host and those of a raft
+  tenant from their own Raft groups. It routes every other database to the
+  shared default service set under the composite `<tenant>/<db>/` prefix,
+  regardless of the database's recorded backend.
 - In standalone mode the node store is one local store whose backend is
   **`storage.backend`** (`pebble` when empty); no `databases[]` entry selects
   it (`cmd/qrdbd` start path, `sdk/go/node.resolveBackend`). A `databases[]`
@@ -146,16 +150,18 @@ Supporting facts:
   (`index.StoragePebbleIndex`, used unconditionally) and stage into the
   apply batch; there is no separate in-memory fallback.
 - Every backend — memory, file, pebble and objstore — composes the
-  MVCC-capable engine (`pkg/server/lifecycle.NewLocalEngine`). The plain KV
-  engine (`pkg/engine/kv_engine.go`) is not composed by any production
-  composition root. The objstore batch is atomic (all-or-nothing after
-  recovery, via a commit journal), matching the file backend.
+  MVCC-capable engine (`pkg/server/lifecycle.NewLocalEngine`). The node never
+  composes the plain KV engine (`pkg/engine/kv_engine.go`); the Go SDK's
+  `NewEmbeddedKVStore` runs on it. The objstore batch is atomic
+  (all-or-nothing after recovery, via a commit journal), matching the file
+  backend.
 - **Remote-mode databases** (`mode: remote` with a `connection`) are validated
   and persisted, and the factory never constructs the remote proxy: such a
   database is opened on a local store like any other.
-- The etcd protocol serves a database of any backend on a raft-mode node;
-  nothing on the data path checks the backend (the target design adds that
-  check, "Combinations that are refused").
+- The etcd protocol needs the `raft` backend. Creating a database, and
+  `UpdateEtcd`, refuse etcd on any other backend with
+  `database.EtcdRequiresRaftBackendError` (invalid argument). `qrdbd` applies
+  the same check to every configured database at boot.
 
 ## Target design — shape chosen
 
@@ -245,22 +251,24 @@ Rules that hold in every cell:
 - **An explicit `data_dir` must lie under the tenant's data root** for volume
   and raft tenants, as today.
 - **A per-database barrier layers on the binding**, it does not replace the
-  tenant's (OD-6). Every database has a store of its own, so the only
+  tenant's. The tenant's encryption stays under the database's: sealing either
+  one fails the database closed (see "Decisions", encryption when a database
+  has its own barrier). Every database has a store of its own, so the only
   barrier refusal is the one on `memory`, below.
 - **A sealed barrier — the tenant's or the database's — fails every engine of
   the database closed**, vector and time series included.
 
 The group granularity of `backend: raft` — one group per database for every
-isolation mode (OD-1) — is what makes the right-hand column
-per-database for every isolation mode.
+isolation mode (see "Decisions", Raft group granularity) — is what makes the
+right-hand column per-database for every isolation mode.
 
 ### Combinations that are refused
 
 Refusals happen at resolution, before anything is created, with typed errors.
 None of them degrades to another backend. `database.ResolveBinding` returns
 each `database.*` refusal below except `database.BindingOwnerUnavailableError`,
-which does not exist yet. Under the binding,
-`database.SharedStoreBarrierUnsupportedError` and
+which the forwarding layer returns at request time (see below). Under the
+binding, `database.SharedStoreBarrierUnsupportedError` and
 `database.BarrierOffDataPathError` have no condition left to refuse: every
 database's barrier layers on its own binding, which is its data path.
 
@@ -271,10 +279,18 @@ database's barrier layers on its own binding, which is its data path.
 | a per-database barrier on `backend: memory` | `database.BarrierRequiresPersistentBackendError` | nothing is at rest to encrypt; the barrier would be decorative |
 | etcd protocol on a non-raft backend | `database.EtcdRequiresRaftBackendError` | etcd's revision counter needs a replicated log |
 | `data_dir` outside the tenant's data root (volume, raft tenants) | `database.DataDirOutsideTenantRootError` | the tenant's contract is that its data lives under its root |
-| `file` or `objstore` for a volume or raft tenant | `database.BackendIsolationConflictError` (OD-7), `Reason` `KEY_NAMES_VISIBLE` (file) or `KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` (objstore) | those backends expose key names outside the tenant's encryption; `objstore` also places the data outside the tenant's data root |
+| `file` or `objstore` for a volume or raft tenant | `database.BackendIsolationConflictError`, `Reason` `KEY_NAMES_VISIBLE` (file) or `KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` (objstore) | those backends expose key names outside the tenant's encryption; `objstore` also places the data outside the tenant's data root |
 | any backend while the tenant's or the database's barrier is sealed | `service.BarrierSealedError` at request time | fail closed |
 
-A non-replicated backend in a multi-node cluster is **not** refused (OD-2): the catalog records its owning node and every other node forwards its
+Over the API, `database.EtcdRequiresRaftBackendError` and
+`database.RaftOptionsRequireRaftBackendError` map to 400 /
+`INVALID_ARGUMENT`, and `database.BackendIsolationConflictError` maps to 422 /
+`FAILED_PRECONDITION`. `database.RaftBackendUnavailableError`,
+`database.BarrierRequiresPersistentBackendError` and
+`database.DataDirOutsideTenantRootError` have no mapping in `pkg/api/errclass`.
+
+A non-replicated backend in a multi-node cluster is **not** refused: the
+catalog records its owning node and every other node forwards its
 requests there. When the owner cannot be reached the request fails with
 `database.BindingOwnerUnavailableError`, which names the owner.
 
@@ -287,7 +303,8 @@ memory, file, pebble or objstore database and left empty for:
 - a provisioned database;
 - a database created on a standalone node.
 
-A record with no owner opens on every node, as before. On every other node, a
+A record with no owner opens on every node, except an objstore one: a
+clustered node refuses it with `database.SingleWriterBackendError`. On every other node, a
 record naming another node:
 
 - is never opened: no store, directory or barrier exists for it there;
@@ -448,10 +465,12 @@ has to reclaim the keyspace. `DROP DATABASE` therefore reclaims, in this order:
    (platform) database runs this step too: the log service keeps its logs
    under the `system` tenant (`routingTenant`), and `DropDatabaseLogs` and
    `CheckDropDatabaseLogs` map its empty tenant there.
-3. Its barrier, if it had one.
+3. Its objects, if it keeps its data in object storage, and then its barrier,
+   if it had one.
 4. Its configuration directory, which for a database with a dedicated store
    also holds that store's files.
-5. Its catalog entry.
+5. Its catalog entry. The namespace of an object-storage database is released
+   at the provider after this; a release that fails is tried again later.
 
 **Fence first, dependents next, the record that makes the database
 resolvable last.** The dependents-before-record half is what makes a residue
@@ -558,7 +577,9 @@ daemon provisions its configured databases only after the data plane has
 attached the reclaimer. Boot provisioning (`Manager.Provision`) opens the configured name when the
 catalog already records it, from an earlier boot or another node. Otherwise
 it creates it with the empty incarnation, which every node provisioning the
-same configured name agrees on. It clears a tombstone to absent and refuses a
+same configured name agrees on; an object-storage database gets a fresh
+incarnation instead. A raft configuration is refused with
+`*database.ProvisionRaftError`. Provisioning clears a tombstone to absent and refuses a
 marker live under another incarnation, like a create.
 
 A failed drop is rolled back by the drop that holds the catalog record's drop
@@ -618,37 +639,37 @@ activation later happens, only its next write.
 
 The fence (`Database.Dropping`) is its own field, deliberately independent
 of `Database.Status`. Status answers its own question —
-was there an open backend for step 2 to close — undisturbed by the fence;
+was there an open backend for the drop to close — undisturbed by the fence;
 Close, and the boot-time barrier re-registration that also writes Status,
 would otherwise be able to silently clear the fence as a side effect of
 work that has nothing to do with a drop. It also means a database a crash
 left mid-drop reopens on restart as an ordinary `StatusOpen` (or
-`StatusSealed`) database with `Dropping` true: the retried `Drop`'s own
-step 2 still finds a backend to close, and the OWNING tenant's
+`StatusSealed`) database with `Dropping` true: the retried `Drop`
+still finds a backend to close, and the OWNING tenant's
 `DropForTenant` — which checks ownership directly against the catalog
 rather than through the fenced `Get`, precisely so this retry is possible —
 can still finish the job.
 
-With this order, the worst an interrupted drop leaves is a **fenced, empty
-database**: unresolvable to ordinary operations, but still in the catalog, so
-re-issuing the drop finishes it — the reclamation is idempotent, and an
+With this order, the worst an interrupted drop leaves is a **fenced database**
+with some, all or none of its data: unresolvable to ordinary operations, but
+still in the catalog, so re-issuing the drop finishes it — the reclamation is idempotent, and an
 already-empty keyspace is a success. A crash between the fence and the
 catalog removal is indistinguishable from an interrupted drop still in
 progress: the fence is persisted in the database's catalog record, so a
 restart reopens it fenced rather than silently resolvable again.
 
-A reclamation that fails **fails the whole drop**. The database, its catalog
-record and its data are left exactly as they were — the fence clears, and
-Status was never touched in the first place — because reporting a
-successful drop over data that is still in the store is worse than
-refusing, and a permanently fenced database from a failed attempt would
-turn one failure into an outage.
+A reclamation that fails **fails the whole drop**, because reporting a
+successful drop over data that is still in the store is worse than refusing.
+When the keyspace reclamation fails, the fence is rolled back and the
+database and its catalog record stay; keys already deleted are not restored.
+A failure in a later step — the logs, the objects, closing the backend, the
+directory — leaves the database fenced until the drop is issued again.
 
 **A dedicated-raft (`IsolationRaft`) database needs a second, REPLICATED
 fence, and has one.** Its existence and ownership are authoritative in the
-replicated placement table, not a node's database manager — a follower's local
-`database.Manager` entry may legitimately be absent even though the
-follower hosts a live replica (see `RaftBackendFactory`) — so a fence that
+replicated placement table, not a node's database manager — a replica
+is resolved through that table, not through `database.Manager` (see
+`RaftBackendFactory`) — so a fence that
 only lived in `database.Manager` would close the race solely on the node
 that issued the `Drop`. `DropForTenant` (and `Drop`, which shares the same
 logic) therefore commits a second fence, `placement.Placement.Dropping`,
@@ -690,8 +711,8 @@ before the write, which leaves a window between the check and the write.
 writes to that store directly; its drop closes and removes the whole store,
 so a late write has no keyspace to survive in, and the check before the
 write only turns a closed-store failure into `database.DroppingError`.
-Leases are global, not scoped to a database; attaching a lease to a key is
-a KV or MVCC write and is guarded.
+A lease ID is unique in the store, and a lease belongs to the database that
+granted it; attaching a lease to a key is a KV or MVCC write and is guarded.
 
 **The default database cannot be dropped.** Every tenant's unscoped requests
 resolve to it and the bootstrap records live in it, so every drop entry
@@ -707,8 +728,10 @@ through when it is updating an EXISTING entry — the fence
 membership change (`addObserverReplica`/`removeReplicaFromGroup`), and the
 reconciler's own observer-promotion writes all read-then-CAS against the
 exact snapshot they read, so a write that lands between that read and the
-CAS is retried against the fresh value instead of silently discarding it or
-being silently discarded itself. A replica removal confirms its snapshot
+CAS is neither silently discarded nor silently discards the other. The fence
+writes and `Store.RemoveReplica` read again and retry; a scale or a move step
+fails with `*placement.ConflictError`; a promotion waits for the reconciler's
+next pass. A replica removal confirms its snapshot
 with a CAS before evicting the replica from Raft, and records the eviction
 afterwards with `Store.RemoveReplica`, which applies to the entry as it then
 stands. A KV backend with no `AtomicKV` support
@@ -730,12 +753,11 @@ service the drop.** `DropForTenant` resolves the local record through
 returns the database while its own local fence is set, since resuming this
 very drop's claim is exactly the one caller that fence must never refuse --
 BEFORE it ever touches the replicated placement fence. A request that
-reaches a node with no local record at all (an ordinary, load-balanced
-client landing on a non-authoritative replica -- a dedicated-raft
-database's local `database.Manager` record exists only on the node that
-created it) is refused immediately, unless `Placement.DropCommitted` (see
-below) already proves an earlier attempt, on whichever node held the
-record, finished the local half. This closes the cross-node half of two-
+names a database the catalog holds no record of for the caller's tenant (the
+catalog is replicated, so a node opens a database another node created on
+first use) is refused immediately, unless `Placement.DropCommitted` (see
+below) already proves an earlier attempt, on whichever node ran it,
+finished the local half. This closes the cross-node half of two-
 `Drop`-attempts-racing outright: only the one node that can legitimately
 progress a drop is ever allowed to claim its fence in the first place.
 
@@ -766,18 +788,18 @@ discarded, so a later retry is never stranded believing a marker was set
 that never actually committed.
 
 **`Placement.DropCommitted` tells a legitimate retry-after-teardown apart
-from a request that reached a node with no local record.**
+from a request for a database with no catalog record.**
 `manager.DropForTenant` returning `NotFoundError` is otherwise ambiguous:
-it means either "an earlier attempt on this node already finished the local
-drop" (a legitimate retry that only needs to finish the placement teardown)
-or "this node never had the local record at all" (refused upfront, per
+it means either "an earlier attempt already removed the catalog record"
+(a legitimate retry that only needs to finish the placement teardown)
+or "there never was a record for this tenant" (refused upfront, per
 above). `DropCommitted`, set
 once — via `Store.MarkDropCommitted` — right before the placement entry is
 removed at the end of a successful drop, is the signal that tells them
 apart: only when it is already true does `DropForTenant` finish the
 placement teardown on a `NotFoundError`; otherwise the error is returned as
 the genuine failure it is, and the fenced placement entry survives for a
-retry against the node that actually holds the record. The same
+retry. The same
 `GetForTenantIgnoringFence` resolution also recovers Backend/Replicas/
 DedicatedWAL for a RESUMED drop (one whose local fence survived a restart),
 so the tenant's quota is still released correctly even though `GetForTenant`
@@ -891,8 +913,11 @@ store instead of walking it (see "Drop under a binding").
   pair, on every engine, whichever store serves the database — not by the
   store, because most stores are shared and cannot tell one sealed database
   from the rest. A database opened from disk with a barrier starts sealed.
-  Sealing is a node's own state, not replicated: a database sealed on one node
-  of a cluster is still served by any node on which it is unsealed.
+  Once the cluster has activated `cluster-seal`, a seal is a replicated record:
+  every node holding the barrier seals it and every node refuses the database.
+  Before that, a database sealed on one node is still served by any node on
+  which it is unsealed. An unseal clears the record, but opens the barrier only
+  on the node that ran it.
 - **Secrets set on a database are write-only.** A Raft discovery secret
   (static or multicast shared secret, bootstrap token) goes in with a request
   and never comes out: every transport reports only that it is set. The
@@ -920,7 +945,7 @@ policies, rekey and revocation that serve the system and tenant barriers.
   barrier, each under its own enrolment.
 - **Holder identity.** Enrolment has the ceremony CA issue the holder's
   certificate as `CN=<username>`, `OU=[<database's tenant>, <profile>]`, with
-  no SAN; the CSR contributes only its public key. A holder certificate
+  one SAN, the URI `spiffe://<database's tenant>/user/<username>`; the CSR contributes only its public key. A holder certificate
   authenticates with no roles, as for every other scope.
 - **Lifecycle.** A database is created with `barrier: {enabled: true, mode:
   "shamir", sharesRequired: M, sharesTotal: N}` and no secret. It then has a
@@ -964,9 +989,10 @@ policies, rekey and revocation that serve the system and tenant barriers.
   therefore cannot create one; the storage binding (target design) allows it,
   as it does the passphrase barrier.
 - **Where it lives.** The database barrier's wrapped key and holder roster
-  live with the barrier's metadata in the database's dedicated store, beside
-  the passphrase barrier's: a Shamir database barrier needs a dedicated store
-  exactly as a passphrase one does. Holder records live under the database's
+  live in the barrier's metadata store, as a passphrase barrier's key does.
+  That store is in the database's configuration directory, apart from the
+  dedicated store that holds the data. A Shamir database barrier needs a
+  dedicated store exactly as a passphrase one does. Holder records live under the database's
   barrier (encrypted at rest once it is initialized). After a restart the
   database opens sealed and its holders' authority is re-installed; a quorum
   unseals it.
@@ -989,7 +1015,8 @@ barrier, has the unseal domain only).
 > replicated audit trail is the log instance `<tenant>/system/audit`.
 > [Decided](#decided) states what the design does not reopen; [Design](#design) implements it, and its
 > [§9](#9-design-choices) records its choices with the alternatives not taken.
-> One choice is still open, with go-xkms: [Open questions](#open-questions).
+> The one choice that was open, with go-xkms, is recorded in
+> [Open questions](#open-questions).
 
 ### Decided
 
@@ -1036,12 +1063,12 @@ The engine half of the log and the replicated audit chain share one mechanism
 | `vlog.Chain` | `pkg/vlog/log.go`, `pkg/vlog/named.go` | The per-state-machine registry: an in-memory head per audit tenant (`headState{seq, lo, digest}`) and per named log (`vlog.LogID{TenantID, Database, Log}`), restored from storage, updated only in Apply. `Create`, `AppendEntries`, `Checkpoint` and `ExpireBodies` are the named-log mutations; the Merkle tree comes from `github.com/transparency-dev/merkle` (`compact`, `rfc6962`, `proof`). |
 | `audit.Chain` | `pkg/audit/chain.go` | The audit trail over a `vlog.Chain` (`audit.ChainOn`). `Append` assigns the next sequence and a linear SHA-256 digest (`digest = SHA-256(prev ‖ event JSON)`, `PrevHash` embedded in the event); `Prune` drops a retired prefix; `Query` and `Verify` read. |
 | The tables | `pkg/vlog/table.go` | Two reserved raw-keyspace tables: `TablePrefix = "\x00qrdb.audit/"`, with `h/<tenant>` head records and `e/<tenant>/<seq>` event records, and `LogTablePrefix = "\x00qrdb.vlog/"` for named logs. `vlog.IsTableKey` keeps both out of KV `Range` and watch. |
-| The opcodes | `pkg/protocol/audit.go`, `pkg/protocol/vlog.go` | `OpAuditAppend` (79) with sub-types `AuditSubtypeAppend` and `AuditSubtypePrune`; `EncodeAuditAppend` refuses a zero timestamp or a tenant mismatch before proposal. `OpVerifiableLog` (82) with sub-types `VerifiableLogSubtypeCreate`, `…Append`, `…Checkpoint`, `…ExpireBodies`, `…RotateKey` and `…AuditAppend` (the audit instance's trusted append, §7), built by the `EncodeVerifiableLog*` functions. |
-| The gates | `pkg/cluster/featuregate/featuregate.go` | `featuregate.AuditAppend` (`"audit-append"`), `featuregate.VerifiableLog` (`"verifiable-log"`) and `featuregate.VerifiableLogKeys` (`"verifiable-log-keys"`, the head-signing-key wire: the keyed `Create` body and `RotateKey`) and `featuregate.VerifiableLogAudit` (`"verifiable-log-audit"`, the audit trail's switch to its log instance, §7). |
+| The opcodes | `pkg/protocol/audit.go`, `pkg/protocol/vlog.go` | `OpAuditAppend` (79) with sub-types `AuditSubtypeAppend` and `AuditSubtypePrune`; `EncodeAuditAppend` refuses a zero timestamp or a tenant mismatch before proposal. `OpVerifiableLog` (82) with sub-types `VerifiableLogSubtypeCreate`, `…Append`, `…Checkpoint`, `…ExpireBodies`, `…RotateKey`, `…AuditAppend` and `…AuditAppendOnce` (the audit instance's trusted appends, §7), `…DropDatabase`, `…AppendSealed`, `…CreateSealedKey` and `…RotateSealedKey`, built by the `EncodeVerifiableLog*` functions. |
+| The gates | `pkg/cluster/featuregate/featuregate.go` | `featuregate.AuditAppend` (`"audit-append"`), `featuregate.VerifiableLog` (`"verifiable-log"`), `featuregate.VerifiableLogKeys` (`"verifiable-log-keys"`, the head-signing-key wire: the keyed `Create` body and `RotateKey`) and `featuregate.VerifiableLogAudit` (`"verifiable-log-audit"`, the audit trail's switch to its log instance, §7), with `featuregate.VerifiableLogAuditOnce`, `featuregate.VerifiableLogDrop` and `featuregate.VerifiableLogSealed` for the later sub-types. |
 | Dispatch | `pkg/engine/mvcc_engine.go` (`handleAuditAppend`, `handleVerifiableLog`), `pkg/store/pebble.go` (`pebbleHandleAuditAppend`, `pebbleHandleVerifiableLog`), `pkg/statemachine/vlog_apply.go` (`ApplyVerifiableLog`) | Both families apply both opcodes, answer `audit.QueryRequest`, `audit.VerifyRequest` and `vlog.Request` (`HeadRequest`, `GetRequest`, `InclusionRequest`, `ConsistencyRequest`) in their read path, restore the registry on open and snapshot recovery, and resync it after a failed apply. |
 | Attachment | `pkg/store/factory.go` (`WithLogs`), `pkg/store/mvcc.go` and `pkg/store/pebble.go` (`SetLogs`), `pkg/engine/mvcc_engine.go` (`WithMVCCLogs`), `cmd/qrdbd/start.go` (`buildSMCreateFunc`), `pkg/server/tenant_host.go` (`newDataPlaneCreateFunc`), `pkg/server/lifecycle/local.go` (`NewLocalEngine`) | Every create function builds a fresh `vlog.Chain` for each state machine it creates, unconditionally: the system shard, every tenant and database group, and every local engine. No two state machines share heads. |
-| Proposer and reader | `pkg/service/audit_replicated_logger.go` (`ReplicatedLogger`), `audit_optin_logger.go`, `audit_shard_resolver.go`, `audit_errors.go` | Routes an isolated tenant's audit append to its home group and every other tenant's to the system shard (`homeAuditResolver`, `pkg/server/lifecycle/audit_home.go`; a standalone node uses `SystemShardAuditResolver`, which refuses a volume or raft tenant with `DedicatedTenantAuditNotSupportedError`), checks the gate, sets the timestamp, proposes — `OpVerifiableLog`/`AuditAppend` to the tenant's audit instance (`vlog.AuditLogID`) once `featuregate.VerifiableLog` and `featuregate.VerifiableLogAudit` are enabled for the group, `OpAuditAppend` before (§7); reads back through `SyncRead`. |
-| Log service | `pkg/service/vlog_service.go` (`LogService`, its requests and responses), `vlog_log_service.go` (`qrdb_vlog`), `vlog_log_service_stub.go`, `vlog_errors.go` | Confines each request to the caller's tenant, routes it through `NewSystemShardAuditResolver` (`pkg/server/lifecycle/lifecycle.go`), which sends a barrier tenant's own logs, those of its `system` database too, to its home group (on a standalone node, to the `__vlog/` keyspace of the tenant barrier's own store, `vlog_barrier_store.go`, whose every operation passes the home-store gate, `LogStoreAdmission`, so an encryption migration fences, drains and re-encrypts it); an isolated tenant's audit instance (`system`/`vlog.AuditLogID`) is written and read in its home group in a cluster, and on a standalone node a barrier tenant's is on the system shard, under the system barrier: the log service reads it through the replicated audit logger's own resolver (`ResolveAuditShard`, `pkg/service/audit_shard_resolver.go`; `logRoute.auditGroup` in `vlog_log_service.go`), so the audit reader and writer always use one group; a sealed barrier refuses with its own error, and a node without the group with `BarrierStoreUnavailableError` (§3); looks the database a call names up in the `LogDatabaseLookup` (the node's `database.Manager`) a composer must pass and serves a barrier-enabled database's logs from that same group, each body and software key sealed under the database's key before the propose (`barrierDatabaseTarget`, `vlog_database_store.go`; sub-types 8, 9 and 10, gated by `featuregate.VerifiableLogSealed`), refusing with `BarrierSealedError` while it is sealed and with `database.BarrierOffDataPathError` for a legacy raft barrier record; refuses a write with `LogFeatureNotActiveError` until `featuregate.VerifiableLog` is active on the group, and a create or key rotation until `featuregate.VerifiableLogKeys` is too, before any key is minted; proposes `OpVerifiableLog` and answers reads as `vlog.Request` values. A drop of a tenant's database reclaims its logs inside `database.Manager`'s fenced teardown (an untenanted database's under the `system` tenant, see "What a drop reclaims"), before the name is released, with the incarnation-guarded subtype 7 that `featuregate.VerifiableLogDrop` gates. `SignHead` admits first, reads the descriptor and head through the admitted group under its incarnation, signs through the `vlog.HeadSignerProvider` the log's `KeyRef` names, and proposes the checkpoint through that same group, so a signer paused across a drop and re-create of its database is refused with `database.DroppingError`; `RotateKey` re-reads the descriptor under the admitted incarnation. Without `qrdb_vlog`, `NewLogService` refuses with `vlog.NotCompiledError`. Composed by `server.WithLogService` (wired by `qrdbd` and `sdk/go/node`) and by `embedded.WithLogService`. |
+| Proposer and reader | `pkg/service/audit_replicated_logger.go` (`ReplicatedLogger`), `audit_optin_logger.go`, `audit_shard_resolver.go`, `audit_errors.go` | Routes an isolated tenant's audit append to its home group and every other tenant's to the system shard (`homeAuditResolver`, `pkg/server/lifecycle/audit_home.go`; a standalone node uses `SystemShardAuditResolver`, which refuses a volume or raft tenant with `DedicatedTenantAuditNotSupportedError`), checks the gate, sets the timestamp, proposes — `OpVerifiableLog`/`AuditAppend` to the tenant's audit instance (`vlog.AuditLogID`) once `featuregate.VerifiableLogAudit` is enabled for the group, `OpAuditAppend` before (§7); reads back through `SyncRead`. |
+| Log service | `pkg/service/vlog_service.go` (`LogService`, its requests and responses), `vlog_log_service.go` (`qrdb_vlog`), `vlog_log_service_stub.go`, `vlog_errors.go` | Confines each request to the caller's tenant, routes it through `NewSystemShardLogResolver` (`pkg/server/lifecycle/lifecycle.go`), which sends a barrier tenant's own logs, those of its `system` database too, to its home group (on a standalone node, to the `__vlog/` keyspace of the tenant barrier's own store, `vlog_barrier_store.go`, whose every operation passes the home-store gate, `LogStoreAdmission`, so an encryption migration fences, drains and re-encrypts it); an isolated tenant's audit instance (`system`/`vlog.AuditLogID`) is written and read in its home group in a cluster, and on a standalone node a barrier tenant's is on the system shard, under the system barrier: the log service reads it through the replicated audit logger's own resolver (`ResolveAuditShard`, `pkg/service/audit_shard_resolver.go`; `logRoute.auditGroup` in `vlog_log_service.go`), so the audit reader and writer always use one group; a sealed barrier refuses with its own error, and a node without the group with `BarrierStoreUnavailableError` (§3); looks the database a call names up in the `LogDatabaseLookup` (the node's `database.Manager`) a composer must pass and serves a barrier-enabled database's logs from that same group, each body and software key sealed under the database's key before the propose (`barrierDatabaseTarget`, `vlog_database_store.go`; sub-types 8, 9 and 10, gated by `featuregate.VerifiableLogSealed`), refusing with `BarrierSealedError` while it is sealed and with `database.BarrierOffDataPathError` for a legacy raft barrier record; refuses a write with `LogFeatureNotActiveError` until `featuregate.VerifiableLog` is active on the group, and a create or key rotation until `featuregate.VerifiableLogKeys` is too, before any key is minted; proposes `OpVerifiableLog` and answers reads as `vlog.Request` values. A drop of a tenant's database reclaims its logs inside `database.Manager`'s fenced teardown (an untenanted database's under the `system` tenant, see "What a drop reclaims"), before the name is released, with the incarnation-guarded subtype 7 that `featuregate.VerifiableLogDrop` gates. `SignHead` admits first, reads the descriptor and head through the admitted group under its incarnation, signs through the `vlog.HeadSignerProvider` the log's `KeyRef` names, and proposes the checkpoint through that same group, so a signer paused across a drop and re-create of its database is refused with `database.DroppingError`; `RotateKey` re-reads the descriptor under the admitted incarnation. Without `qrdb_vlog`, `NewLogService` refuses with `vlog.NotCompiledError`. Composed by `server.WithLogService` (wired by `qrdbd` and `sdk/go/node`) and by `embedded.WithLogService`. |
 | Node-local trail | `pkg/audit/chain_file_logger.go`, `chain_verify.go`, `trail.go`, `trail_dir.go`, `verify.go` | The hash-chained NDJSON file a node writes, its rotation-set verifier and the trail composition. A separate mechanism from the replicated chain. |
 
 ### Design
@@ -1079,11 +1106,16 @@ fields.
 
 | Sub-type | Body | Apply does |
 |---|---|---|
-| `Create` | log name, `[descLen:4][vlog.Descriptor JSON]` (`Origin`, `Hash`, `VerifierKeys`, `AllowExpireBodies`, `Keys`), then one key record | Refuses a name that exists; stages the descriptor record, the sealed key record if present, and an empty head. |
+| `Create` | log name, `[descLen:4][vlog.Descriptor JSON]` (`Origin`, `Hash`, `VerifierKeys`, `AllowExpireBodies`, `Keys`, `Incarnation`), then one key record | Refuses a name that exists; stages the descriptor record, the sealed key record if present, and an empty head. |
 | `Append` | one entry, or a bounded batch of entries | Assigns each entry the next index, stages the entry, its leaf hash and every tree node the append completes, and the new head (§4). Returns the first assigned index. |
 | `Checkpoint` | tree size, root hash, signed checkpoint bytes | Checks that the size is no larger than the log's size and that the root is the tree's root at that size (§5); stages the checkpoint record. |
 | `ExpireBodies` | cutoff index | Only on a log whose descriptor allows it, a flag set at create — the audit instance's does, for its retention (§9, decision 8). Proposed by an Admin (`vlog:expire`) on a named log; on the audit instance only audit `Prune` expires bodies, and the log surface refuses `ExpireBodies` on it with `ReservedLogError` (§7). Deletes entry bodies below the cutoff; leaf and node hashes stay, so the tree and every proof remain valid. |
 | `RotateKey` | log name, `[keyLen:4][vlog.HeadKey JSON]`, then one key record | Appends the next key version to the descriptor; stages its sealed key record if present. |
+| `AuditAppend` | an `Append` body of audit events | Only on the audit instance (§7). Links each event into the linear chain and appends its record as the next leaf. |
+| `DropDatabase` | an empty log name, `[incarnationLen:2][incarnation]` | Deletes a bounded number of records of the logs of that database incarnation; the service repeats it until it deletes none. |
+| `AppendSealed` | per entry, its 32-byte leaf hash and its sealed body | `Append` for a barrier-enabled database: folds the given hash and stores the body unopened (§3). |
+| `CreateSealedKey`, `RotateSealedKey` | a `Create` or `RotateKey` body with its key record sealed | `Create` or `RotateKey` for a barrier-enabled database: stores the key record unopened (§3). |
+| `AuditAppendOnce` | an `Append` body of two entries: the key attribute's name, then one audit event | `AuditAppend`, unless the instance already records that keyed event; then it appends nothing and returns 0. |
 
 A key record is one presence byte: `0` for none (a provider that keeps the key
 outside go-qrdb), or `1` followed by `[version:4][PKCS#8 bytes]`. Nothing may
@@ -1098,8 +1130,10 @@ database type already uses
 
 Refusals follow the audit handler's rule exactly: a malformed body, a missing
 log or an out-of-range checkpoint is a deterministic consequence of the
-committed bytes, answered with `statemachine.RefusalResult`; a table-write
-fault is local to the replica and halts apply.
+committed bytes, answered with `protocol.EncodeLogRefusal` where the log
+service returns a typed error for it and with `statemachine.RefusalResult`
+otherwise. A fault in the replica's own table is local to it and halts apply,
+as does a truncated header or an unknown sub-type.
 
 #### 3. The feature gate, and a mixed-version group
 
@@ -1117,8 +1151,8 @@ advertises it.
   service goes on proposing `OpAuditAppend`, and every binary — old and new —
   applies it to the linear chain only. No new binary writes a Merkle
   node for an `OpAuditAppend`, so old and new replicas stay identical.
-- **Once the gate is enabled** for the group, the service proposes audit events
-  as `OpVerifiableLog`/`Append` to the audit instance (§7). The switch is a
+- **Once `featuregate.VerifiableLogAudit` is enabled** for the group, the service
+  proposes audit events as `OpVerifiableLog`/`AuditAppend` to the audit instance (§7). The switch is a
   property of the committed log, not of any node's view: every entry before it
   is an `OpAuditAppend`, every entry after it an `OpVerifiableLog`, and every
   replica applies both identically.
@@ -1160,9 +1194,9 @@ database reclaims its logs, so a re-created name starts empty. A database named 
 node's database registry before the call is routed. A barrier-enabled
 database's logs are applied to and read from the Raft group its tenant
 resolves to, like every other database's, and on a standalone node, which runs
-no Raft group, from the node's local store, through the same route (owner
-ruling 1234, option A; `barrierDatabaseTarget` in
-`pkg/service/vlog_database_store.go`; no second store type on either node). Each entry's
+no Raft group, from the node's local store, through the same route
+(`barrierDatabaseTarget` in `pkg/service/vlog_database_store.go`; no second
+store type on either node). Each entry's
 RFC 6962 leaf hash is computed over the plaintext before the propose, and its
 body is sealed under the database's key (`BarrierBackend.SealValue`); the
 append goes as sub-type 8 (`AppendSealed`). A software signing key's PKCS#8
@@ -1185,7 +1219,8 @@ and the system tenant are served.
 
 `OpAuditAppend`'s apply stays in both dispatch tables. Its entries are in
 existing Raft logs and snapshots, and a replica replaying them must apply them
-as they were applied. Proposers stop emitting it once the gate is enabled.
+as they were applied. Proposers stop emitting its append once
+`featuregate.VerifiableLogAudit` is enabled; audit `Prune` still travels in it (§7).
 
 #### 4. Apply-time sequencing and the tree
 
@@ -1206,9 +1241,9 @@ pack any number of committed entries into one `Update` call:
   one leaf hash and on average one node hash per entry, and on average two node
   records per entry. The Merkle algorithms (leaf and node hashing, the compact
   range, proof construction and verification) come from `github.com/transparency-dev/merkle` (§9, decision 1); go-qrdb writes no hashing of its own.
-- **The head record** holds the size, the low-watermark below which
-  `ExpireBodies` has removed entry bodies, and the compact range; the audit
-  instance keeps its linear digest as well (§7).
+- **The head record** holds the size, the low-watermark below which entry
+  bodies have been removed, and the compact range. The audit instance's linear
+  digest is in the audit table's own head record, `h/<tenant>` (§7).
 
 Records, all under `LogTablePrefix`, which `vlog.IsTableKey` keeps out of KV
 `Range` and watch; indexes and sizes in keys are 8-byte big-endian:
@@ -1220,6 +1255,8 @@ Records, all under `LogTablePrefix`, which `vlog.IsTableKey` keeps out of KV
 | Entry | `e/<index>` | the entry bytes as appended |
 | Tree node | `n/<level>/<index>` | the hash of a completed perfect subtree |
 | Checkpoint | `c/<size>` | the signed checkpoint for that size |
+| Signing key | `k/<version>` | the software provider's PKCS#8 key record (§6) |
+| Once marker | `o/<key>` | on the audit instance, marks a keyed event as recorded |
 
 The log's prefix is `<LogTablePrefix><tenant>/<database>/<log>/`, and
 `LogID.Validate` refuses a `/` in any of the three names (and an empty
@@ -1251,8 +1288,8 @@ possibly in a device, and apply must be a pure function of committed bytes.
    is done by the proposing service and by every client, and keeping it out of
    apply keeps apply independent of a verifier library's version in a
    mixed-version group. A checkpoint whose root does not match is refused.
-5. The checkpoint is appended as a record (`c/<size>`), append-only. Reading the
-   latest checkpoint, or the one at a size, is the `head` operation.
+5. The checkpoint is appended as a record (`c/<size>`), append-only. The
+   `head` operation returns the latest one with the head.
 
 **The checkpoint format** is a C2SP signed note
 (`docs/reference/c2sp-signed-note.md`) whose text is a C2SP tlog-checkpoint
@@ -1381,8 +1418,7 @@ it.
   keeps the software provider, which is the default.
 - **The software provider go-qrdb ships** (`SoftwareHeadSignerProvider`)
   creates a key at create and at each rotation (`crypto/ed25519` or
-  `crypto/ecdsa` P-256 over `crypto/rand`, the standard library's validated
-  module). It returns the key as a PKCS #8 record, `k/<version>` under the
+  `crypto/ecdsa` P-256 over `crypto/rand`). It returns the key as a PKCS #8 record, `k/<version>` under the
   log's prefix, which the service writes in the same Raft proposal as the
   descriptor, so a create or rotation either lands with its key or not at all;
   its reference is the decimal version. The record is sealed at rest by the
@@ -1400,9 +1436,8 @@ it.
 
 #### 7. The audit trail as one log instance
 
-> **Shipped.** `ReplicatedLogger.Emit` switches per group once both
-> `featuregate.VerifiableLog` and `featuregate.VerifiableLogAudit`
-> (`"verifiable-log-audit"`) are enabled, and proposes `OpAuditAppend` until
+> **Shipped.** `ReplicatedLogger.Emit` switches per group once
+> `featuregate.VerifiableLogAudit` (`"verifiable-log-audit"`) is enabled, and proposes `OpAuditAppend` until
 > then. A standalone node's system shard gates nothing (it is one binary, every
 > replica this process), so in a `qrdb_vlog` build its trail is the same
 > instance from the first event the binary writes, continuous with the
@@ -1412,10 +1447,10 @@ it.
 > (`pkg/audit/chain.go`), which creates the instance at its first append.
 
 The replicated audit chain becomes the log named `audit` in each tenant's
-reserved system database, with a descriptor that allows `ExpireBodies` and keeps
-the linear digest. Its existing records keep their keys under
-`"\x00qrdb.audit/"`: the audit instance's prefix **is** the existing table, so
-the upgrade moves no data.
+reserved system database. Its event records and its linear digest stay in the
+audit table, under `"\x00qrdb.audit/"`, so the upgrade moves no data. Its
+descriptor, tree and checkpoints are under the log's own prefix (§4), and each
+event body is stored once, in the audit table.
 
 - **Existing data reads unchanged.** Every record `OpAuditAppend` wrote stays
   where it is, `Query` reads it as it does, and `Verify`'s linear fold covers it
@@ -1504,8 +1539,8 @@ the upgrade moves no data.
   served again once it is unsealed, and reclaimed on drop. A legacy raft barrier record is refused
   with `database.BarrierOffDataPathError`.
 - **The signing key.** The software signer's `k/<version>` record is one of
-  the log's records, so the barrier of its group seals it at rest; there is no
-  second key layer. A caller that wants entries
+  the log's records, so the barrier of its group seals it at rest. In a
+  barrier-enabled database its PKCS#8 is sealed under the database's key too. A caller that wants entries
   the platform cannot read encrypts them with `DEKService` before appending; the
   leaf then commits to the ciphertext, which is the caller's choice and the
   standard shape for a confidential transparency log.
@@ -1537,7 +1572,7 @@ Each choice is kept with the alternatives not taken and the reason each lost.
    ecosystem, superseded by RFC 9162) and a go-qrdb format (nothing would verify
    it). A non-Ed25519 owner key signs ECDSA P-256 with SHA-256, the other
    RFC 9162 type and signed-note type `0x02`
-   ([Open questions](#open-questions), ruled (b)).
+   ([Open questions](#open-questions), decided (b)).
    Cosignatures (#2231) follow C2SP `tlog-cosignature`: Ed25519, type `0x04`,
    signs the note text, and ML-DSA-44, type `0x06`, signs the
    `CosignedSubtree` structure, which holds no extension line. A log's
@@ -1633,8 +1668,10 @@ permissions on its own tenant (`--database system --log audit`).
 #### Engine
 
 `pkg/vlog` addresses every log by a `vlog.LogID` (tenant, database, log). The
-mutations are `vlog.Chain` methods called in apply: `Create`, `AppendEntries`,
-`Checkpoint` (the apply half of sign-head) and `ExpireBodies`. The reads take a
+mutations are `vlog.Chain` methods called in apply: `Create`, `CreateWithKey`,
+`CreateWithSealedKey`, `AppendEntries`, `AppendSealed`, `Checkpoint` (the apply
+half of sign-head), `RotateKey`, `RotateSealedKey`, `ExpireBodies`,
+`DropDatabase`, and `AppendAudit` and `AppendAuditOnce` for the audit instance. The reads take a
 `storage.Reader`: `ReadHead` (a `vlog.Head`: the current size and root, the
 lowest unexpired index and the latest checkpoint), `Get`, `Inclusion`,
 `Consistency`, `ReadCheckpoint` and `List` (the logs in one database); the state machines answer them as
@@ -1654,6 +1691,7 @@ type LogService interface {
 	ProveConsistency(ctx context.Context, req *ConsistencyRequest) (*ConsistencyResponse, error)
 	Head(ctx context.Context, req *HeadRequest) (*HeadResponse, error)
 	SignHead(ctx context.Context, req *SignHeadRequest) (*SignHeadResponse, error)
+	RotateKey(ctx context.Context, req *RotateKeyRequest) (*RotateKeyResponse, error)
 	ExpireBodies(ctx context.Context, req *ExpireBodiesRequest) (*ExpireBodiesResponse, error)
 }
 ```
@@ -1678,6 +1716,7 @@ The six client transports, in one capability matrix in the feature folder's
 | Head | `GET /vlog/head` | `VlogHead` | `vlog.Head` | `qrdb_vlog_head` | `Head` | `vlog:head` |
 | Sign head | `POST /vlog/head/sign` | `VlogSignHead` | `vlog.SignHead` | `qrdb_vlog_sign_head` | `SignHead` | `vlog:sign_head` |
 | Add cosignatures | `POST /vlog/cosignatures` | `VlogAddCosignatures` | `vlog.AddCosignatures` | `qrdb_vlog_add_cosignatures` | `AddCosignatures` | `vlog:cosign` |
+| Rotate key | `POST /vlog/key/rotate` | `VlogRotateKey` | `vlog.RotateKey` | `qrdb_vlog_rotate_key` | `RotateKey` | `vlog:sign_head` |
 | Expire bodies | `POST /vlog/expire` | `VlogExpireBodies` | `vlog.ExpireBodies` | `qrdb_vlog_expire_bodies` | `ExpireBodies` | `vlog:expire` |
 
 REST is `pkg/api/rest`, gRPC adds the methods to
@@ -1737,12 +1776,12 @@ the tenant's data, which is Admin's. A cross-tenant request is refused by
 
 ### Open questions
 
-[§9](#9-design-choices) settles the other choices. The one below is ruled and
+[§9](#9-design-choices) settles the other choices. The one below is decided and
 kept for its record.
 
 1. **The signed-note signature type for a non-Ed25519 owner key** — ECDSA
    P-256 at least, the CA key go-xkms's transparency log signs with.
-   *Ruled (b), restricted to RFC 9162's types:* a head is signed Ed25519 (the
+   *Decided (b), restricted to RFC 9162's types:* a head is signed Ed25519 (the
    default) or ECDSA P-256 with SHA-256, and carries its signature type and
    key version; any other key type is refused (§6). Rotation appends
    `k/<version+1>` in one proposal (§5). c2sp.org/signed-note, at the
@@ -1810,13 +1849,13 @@ kept for its record.
 - **The upgrade.** A chain written by `OpAuditAppend`, then extended through the
   audit instance: `Verify` still verifies, and leaf 0 carries the pre-upgrade
   `PrevHash`.
-- **Integration, per feature.** A new `INTTEST_verifiable_log` entry in
-  `test/integration/features.mk` (and the feature folder the coverage gate
-  requires), for `make integration-test-verifiable-log`; the existing
-  `make integration-test-audit` re-run for the audit instance.
+- **Integration, per feature.** The `INTTEST_databases` entry in
+  `test/integration/features.mk` lists the `vlog_*_cli_test.go` files, for
+  `make integration-test-databases`; `make integration-test-audit` covers the
+  audit instance.
 - **CLI end to end on every transport.** Each `qrdb vlog` command, table-driven
   over REST, gRPC, QUIC, MCP, Unix socket and embedded, asserting the output —
-  entries, proof hashes, a checkpoint that `--verify` accepts — in standalone and
+  entries, proof hashes, a checkpoint that `vlog.VerifyCheckpoint` accepts — in standalone and
   on a three-node Raft cluster, including a tenant admin creating a log and a
   second tenant refused.
 
@@ -1850,8 +1889,10 @@ own SPECs:
 
 Each item is a question the rules above do not answer, with its options and the
 option chosen; the options not chosen are kept with the reason each lost.
+Where the code does not yet match a decision, the item says so.
 
-**OD-1 — Raft group granularity for `backend: raft`.**
+### Raft group granularity for `backend: raft`
+
 - A: one Raft group per database, for every tenant isolation mode. The tenant's
   isolation decides the host, data root and key; the database always gets its
   own group.
@@ -1865,10 +1906,12 @@ option chosen; the options not chosen are kept with the reason each lost.
   plane and cannot put a barrier tenant's data under the tenant's key without
   per-value envelopes in a shared log. C doubles the matrix for little gain. The
   cost of A is one group per raft database, which is what multi-group Raft is
-  for.
+  for. Shipped only for raft-isolated tenants; see "Current state" for the
+  other isolation modes.
 
-**OD-2 — Non-replicated backends in a multi-node raft-mode cluster.** A memory,
-file, pebble or objstore database exists on one node.
+### Non-replicated backends in a multi-node raft-mode cluster
+
+A memory, file, pebble or objstore database exists on one node.
 - A: the replicated catalog records the owning node; every other node forwards
   the database's requests to it, as writes are forwarded to a leader. If
   the owner is down the database is unavailable, which is what that backend
@@ -1877,30 +1920,36 @@ file, pebble or objstore database exists on one node.
 - C: allowed, reachable only on the owning node; elsewhere a typed error names
   the owner.
 - **Chosen: A**, with C's typed error as what a request gets when
-  forwarding cannot reach the owner.
+  forwarding cannot reach the owner. Shipped (see "Combinations that are
+  refused").
 
-**OD-3 — The default backend when a create leaves it empty.**
-- A: run-mode dependent — `raft` in raft mode, `pebble` in standalone mode.
+### The default backend when a create leaves it empty
+
+- A: the node's `database_defaults` backend, else the run mode's default —
+  `raft` in raft mode, `pebble` in standalone mode.
 - B: `pebble` always. In a cluster that makes every default database
   node-local and unreplicated.
 - C: no default; `backend` is required.
-- **Chosen: A.**
+- **Chosen: A.** Shipped: `database.ResolveBinding` resolves the backend in
+  this order, and the create path records the result.
 
-**OD-4 — Catalog authority.** Where the authoritative record of a database
-lives.
+### Catalog authority
+
+Where the authoritative record of a database lives.
 - A: a catalog record per database in the tenant's replicated store,
   authoritative for every backend; every node reads the same records.
 - B: a metadata file in the database's directory on the creating node for
   non-raft backends, and the placement table for raft.
-- **Chosen: A.** OD-2 A requires every node to resolve every database,
-  and B cannot give it that. Nothing reads B's metadata file: a node whose
+- **Chosen: A.** Owner-node forwarding (above) requires every node to resolve
+  every database, and B cannot give it that. Nothing reads B's metadata file: a node whose
   data directory still holds one refuses to start
   (`*database.UnmigratedDatabasesError`) rather than starting with those
   databases unlisted; they are recreated.
 
-**OD-5 — Implicit default databases of non-system tenants.** Every tenant can
-address the default database (`system`) and the SQL default database without
-creating them; both are prefixes in the shared system shard.
+### Implicit default databases of non-system tenants
+
+Every tenant can address the default database (`system`) and the SQL default
+database without creating them; both are prefixes in the shared system shard.
 - A: provision both as real databases at tenant creation, with the node defaults.
 - B: keep them on the control-plane store under the `<tenant>/<db>/` prefix, as
   the one remaining shared binding.
@@ -1908,7 +1957,8 @@ creating them; both are prefixes in the shared system shard.
 - **Chosen: A.** B keeps a second resolution path alive for two names;
   C breaks every client that relies on the default.
 
-**OD-6 — Encryption when a database has its own barrier.**
+### Encryption when a database has its own barrier
+
 - A: nested — the store is encrypted at rest under the tenant's key (or the
   node's, for prefix tenants), and values are additionally encrypted under the
   database's barrier. Sealing either one fails the database closed.
@@ -1916,7 +1966,9 @@ creating them; both are prefixes in the shared system shard.
 - **Chosen: A.** B would let a database owner take a tenant's data out
   from under the tenant's custody.
 
-**OD-7 — Key-name confidentiality on `file` and `objstore`.** Values are
+### Key-name confidentiality on `file` and `objstore`
+
+Values are
 encrypted on every backend. Pebble encrypts whole files, keys included. The file
 backend's keys are file names and objstore's are object names, so key names are
 visible to anyone who can list the directory or bucket. A remote object-store
@@ -1927,8 +1979,7 @@ refusal names every reason that applies, in its message and in its typed
 `Reason` field (`KEY_NAMES_VISIBLE` for `file`,
 `KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` for `objstore`), which every
 transport carries to the client as the metadata `reason` of the structured
-refusal `BACKEND_ISOLATION_CONFLICT` (reworded for cloud storage by ruling
-1888, QR-9e).
+refusal `BACKEND_ISOLATION_CONFLICT`.
 - A: accept and document it, for every isolation mode.
 - B: refuse `file` and `objstore` for volume and raft tenants, whose contract is
   that their data lives under their root and their key; allow them, documented,
@@ -1938,7 +1989,8 @@ refusal `BACKEND_ISOLATION_CONFLICT` (reworded for cloud storage by ruling
   backends. Not viable under rule 1.
 - **Chosen: B.**
 
-**OD-8 — State machine of a database's Raft group.**
+### State machine of a database's Raft group
+
 - A: one canonical database state machine — the MVCC engine over
   `storage.Storage` — for every database group, with its state storage chosen
   per database (`raft.state_storage: pebble | file | memory`, defaulted from
@@ -1947,16 +1999,21 @@ refusal `BACKEND_ISOLATION_CONFLICT` (reworded for cloud storage by ruling
   implement every engine, vector and time series included.
 - **Chosen: A.**
 
-**OD-9 — Remote-mode databases.** `database.ModeRemote` is accepted, validated and
+### Remote-mode databases
+
+`database.ModeRemote` is accepted, validated and
 persisted, and never constructed; the data goes to a local store.
 - A: remove remote mode, the `connection` block and the update-connection verb
   on all six transports.
 - B: implement a full multi-model proxy over the SDK client, every engine.
 - C: keep a KV-only proxy and refuse other engines — contradicts rule 1.
 - **Chosen: A.** A database that proxies to another node is a client
-  configuration, which the SDK already provides.
+  configuration, which the SDK already provides. Not yet shipped: remote mode,
+  the `connection` block and the update-connection verb still exist.
 
-**OD-10 — Relocating existing shared-shard data.** Databases whose data is in
+### Relocating existing shared-shard data
+
+Databases whose data is in
 the shared system shard (or a volume tenant's shared shard) move to their own
 bindings.
 - A: automatic, online, per database, run by the control-plane leader on first
@@ -1971,7 +2028,9 @@ bindings.
   export with the previous version and import into the new one.
 - **Chosen: A.**
 
-**OD-11 — Migrating the node-local vector stores.** In a multi-node cluster each node's vector store
+### Migrating the node-local vector stores
+
+In a multi-node cluster each node's vector store
 holds only the writes that node served, so the stores disagree.
 - A: import every node's store; last writer wins by vector version and update
   time; deletes are not propagated.
@@ -1984,10 +2043,13 @@ holds only the writes that node served, so the stores disagree.
   needs the data re-ingests it through the vector API, as from any other data
   source. No import command is built.
 
-**OD-12 — SQL virtual tables for the engines.** The time-series engine's
-tables are `datapoints` and `metrics`, the vector engine's `namespaces` and
-`vectors` (`pkg/sql/provider`).
-- A: every database exposes every compiled-in engine table under those names,
+### SQL virtual tables for the engines
+
+The time-series engine has a table of datapoints and one of metrics. The vector
+engine has a table of namespaces and one of vectors (`pkg/sql/provider`). The
+question is what SQL calls them.
+- A: every database exposes every compiled-in engine table under the plain
+  names `datapoints`, `metrics`, `namespaces` and `vectors`,
   and the names become reserved (`CREATE TABLE metrics` is refused).
 - B: every database exposes them under reserved, prefixed names —
   `qrdb_ts_datapoints`, `qrdb_ts_metrics`, `qrdb_vector_namespaces`,
@@ -1996,7 +2058,9 @@ tables are `datapoints` and `metrics`, the vector engine's `namespaces` and
 - C: stop exposing engine tables through SQL.
 - **Chosen: B.**
 
-**OD-13 — How callers learn `engine` is gone.** The CLI flag fails as an unknown
+### How callers learn `engine` is gone
+
+The CLI flag fails as an unknown
 flag and the protobuf field number is reserved either way.
 - A: strict decoding on database-create requests (REST, QUIC, MCP) and on the
   `databases:` configuration section, so `engine` is refused as an unknown field
@@ -2005,19 +2069,24 @@ flag and the protobuf field number is reserved either way.
 - **Chosen: A.** A script creating an `engine: timeseries` database
   should learn that the field means nothing.
 
-**OD-14 — The vector `shard_id` request field.** The binding decides the shard.
+### The vector `shard_id` request field
+
+The binding decides the shard.
 - A: remove it from all twenty vector requests on all six transports.
 - B: keep it and refuse any non-zero value with a typed error.
-- **Chosen: A** — a breaking change, carried by a MINOR bump.
+- **Chosen: A** — a breaking change, carried by a MINOR bump. Not yet shipped:
+  the twenty vector requests in `qrdb.proto` still carry `shard_id`.
 
-**OD-15 — Choosing a backend from SQL `CREATE DATABASE`.**
+### Choosing a backend from SQL `CREATE DATABASE`
+
 - A: node defaults only; non-default backends are created through the API or CLI.
 - B: an executable-comment extension on MySQL
   (`CREATE DATABASE x /*!qrdb backend=raft replicas=3 */`) and a `WITH` option
   on PostgreSQL.
 - **Chosen: A.**
 
-**OD-16 — Time-series retention enforcement.**
+### Time-series retention enforcement
+
 - A: include it in this program — a leader-driven retention operation, proposed
   through the binding and applied deterministically in the apply batch.
 - B: a separate program; this program only corrects the documentation.

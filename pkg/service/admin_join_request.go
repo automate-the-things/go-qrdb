@@ -74,7 +74,8 @@ func (e *ClusterJoinRequestReviewUnsupportedError) Error() string {
 // approverIdentity reports the deciding operator's identity for the audit
 // trail ApproveJoinRequest/RejectJoinRequest records, or "" when ctx carries
 // none (e.g. the embedded transport, which authenticates no caller of its
-// own -- see docs/embedding.md).
+// own -- see "Trust model of an embedded node" in
+// docs/run-modes/architecture.md).
 func approverIdentity(ctx context.Context) string {
 	if id := auth.IdentityFromContext(ctx); id != nil {
 		return id.Subject

@@ -1,6 +1,6 @@
 # Coordination — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -101,8 +101,8 @@ call site:
 - **Serving lease and watch inertly where the node cannot back them** — a
   lease that never expires, a watch that never fires. Rejected: a primitive
   that silently does nothing is worse than a refusal, because the consumer only
-  finds out when its election fails to elect. A node that does not compose the
-  lease service refuses `AcquireLease` with a typed error.
+  finds out when its election fails to elect. A node that does not serve leases
+  or watches refuses the call with a typed error.
 - **A soft ownership deadline that credits a renewal already in flight.**
   Rejected, and this is the central safety decision. A keepalive that stalls in
   transport produces no extension on the server, so crediting it client-side
@@ -130,7 +130,7 @@ call site:
 | The four sub-client interfaces it composes | `sdk/go/transport` | go-qrdb |
 | Terminal watch-error classification | `sdk/go/transport` (`WatchResponse.Err`, `ClassifyWatchError`) | go-qrdb |
 | Lease objects, TTL accounting, the expiry sweep | `pkg/lease` — see [../leases/](../leases/) | go-qrdb |
-| Transaction precondition evaluation | the state machine's apply: `pkg/store` (`pebbleEvaluateCompare`) and `pkg/engine` (`KVEngine.evaluateTxnCompare`) — see [../transactions/](../transactions/) | go-qrdb |
+| Transaction precondition evaluation | the MVCC engine's apply (`evaluateTxnCompare` in `pkg/engine/mvcc_engine.go`), which every standalone node and `raft.sm_type: mvcc` run; other state machines refuse a revision compare — see [../transactions/](../transactions/) | go-qrdb |
 | Change fan-out and watcher eviction | `pkg/watch` — see [../watch/](../watch/) | go-qrdb |
 | Commit order that makes revisions monotonic | `pkg/mvcc` over the consensus log | go-qrdb / go-quicraft |
 | Consensus, leader election | — | **go-quicraft** |
@@ -181,7 +181,8 @@ looks finished but has no reason yet.
 
 ## Standalone and raft — the same surface
 
-**Every verb behaves the same on a standalone node and a raft node.** A
+**Every verb behaves the same on a standalone node and on a raft node with the
+MVCC state machine.** A
 standalone node composes the lease, watch and lock families over the same
 engine, lessor and watch hub as raft mode's MVCC state machine, applying
 commands in process instead of through the log, and runs the lease-expiry
@@ -193,16 +194,24 @@ process, and a lease survives a restart in both modes.
 engine-direct and single-process; consensus is what makes a swap linearizable
 across *replicas*.
 
-**The storage backend is no boundary either.** A standalone node composes the
+**The storage backend of a standalone node is no boundary.** It composes the
 MVCC engine over memory, file, pebble and objstore storage alike
 (`lifecycle.NewLocalEngine`), so every verb is served on every backend.
 
+**On a raft node the state machine is the boundary.** `qrdbd` serves
+all five verbs with `raft.sm_type: mvcc` only. The default `pebble` serves
+`Get`, `Put` and `Watch`; the other types serve `Get` and `Put`. They keep no
+revisions, so they refuse the create-revision precondition of `CompareAndSwap`
+and `AcquireLease`. A raft node embedded with `sdk/go/node` runs the MVCC state
+machine for `pebble` too.
+
 **A consumer discovers what it has by asking, not by probing.**
 `Client.Admin().Capabilities(ctx)` returns `Mode` alongside per-family booleans
-including `Lease` and `Watch`, the node's sealed effective profile, the same on
-every transport. Constructing the `Coordinator` tells you nothing about it —
+including `MVCC`, `Lease` and `Watch`, the same on every transport.
+`CompareAndSwap` and `AcquireLease` need `MVCC`. Constructing the `Coordinator` tells you nothing about it —
 every transport implements all four sub-client interfaces — and a family the
-node does not compose is refused by the individual call.
+node does not serve is refused by the individual call, or, for a watch over
+gRPC, Unix, QUIC and MCP, as the stream's terminal reason.
 
 ## Trust boundaries
 

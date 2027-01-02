@@ -1,15 +1,15 @@
 # Rate Limiting — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This feature has three audiences: the **operator** who bounds how fast any
 one client address may call a node, the **embedder** who wires qrdb into a
 process and decides which operations need a capacity bound, and the **API
 caller** who occasionally gets told to slow down. The per-address limit is
-one section of the node's configuration file; per-permission policies have
-no CLI or runtime configuration surface — see [cli.md](cli.md) and
-[api.md](api.md).
+one section of the node's configuration file and has no flag. Per-permission
+policies are declared in Go code and have no command, flag or configuration
+key — see [api.md](api.md).
 
 ## For an operator: limiting each client address
 
@@ -42,8 +42,9 @@ transport:
   Unix socket carries no client address to tell its callers apart.
 - The bucket belongs to the node, not the listener: a client that spends it
   over REST is refused over gRPC, QUIC, MCP, MySQL and PostgreSQL too.
-- A MySQL or PostgreSQL client is charged once when it connects and once for
-  every statement it sends.
+- A MySQL or PostgreSQL client is charged once when it connects and again for
+  every statement it sends. A prepared statement is charged when it is prepared
+  and each time it runs.
 - Behind a reverse proxy or load balancer, list it in `trusted_proxies`;
   otherwise every client it forwards shares the proxy's bucket. A client's
   own `Forwarded` or `X-Forwarded-For` header is never read from a peer
@@ -61,6 +62,49 @@ transport:
 
 An embedder sets the same thing as `Transport.ClientRateLimit` on the
 node's `config.Config` (`sdk/go/server.ClientRateLimitConfig`).
+
+### Try it
+
+Add the `transport.client_rate_limit` section to the YAML file you start the
+node with. For a trial, use a small burst and a slow refill:
+
+```yaml
+transport:
+  client_rate_limit:
+    rate_per_second: 0.1
+    burst: 5
+```
+
+Start the node with that file:
+
+```sh
+qrdbd start --config /path/to/qrdbd.yaml
+```
+
+The admin HTTP port defaults to 63002 (`--admin-port`). Call `GET /health`
+from one address until the bucket is empty. Use the CA certificate your
+node's clients trust for `--cacert`:
+
+```sh
+for i in 1 2 3 4 5 6 7 8; do
+  curl -s -o /dev/null -w '%{http_code}\n' \
+    --cacert ca.pem https://127.0.0.1:63002/health
+done
+```
+
+The first requests answer `200`. Once the burst is spent, the node answers
+`429`. To see the wait, print the headers of one refused request:
+
+```sh
+curl -i --cacert ca.pem https://127.0.0.1:63002/health
+```
+
+The response carries `Retry-After` (seconds) and a JSON body that names the
+client address. A `qrdb` command run from the same address is refused too,
+with a message naming the rate limit. A caller on the Unix socket is still
+served, because it has its own bucket. After the wait, the same request
+succeeds. Remove the section, or raise the numbers, before you serve real
+traffic.
 
 ## For an embedder: declaring a limit
 
@@ -98,21 +142,34 @@ calls through the same authorization function this `Policy` is checked
 inside, so declaring it once throttles the permission everywhere it is
 reachable.
 
+`Register` panics on an empty permission, a policy whose rate is not a
+finite positive number or whose burst is not positive, and a second registration for the same permission. Fix these
+at startup; they are never silently accepted.
+
 **Only declare permissions that actually need a bound.** A permission with
 no `Policy` is simply unthrottled — see
 [architecture.md](architecture.md) for why that is the deliberate default
 rather than a gap to fill in for every permission in the registry.
 
-**The no-login verbs have a bucket too.** Health and invitation redemption
-are served before anyone authenticates (`pkg/api/publicverbs.Table`), so they
-never reach that authorization function. Health is still charged, before it
-is served, against a `Policy` registered for `permission.AdminHealth`
-(`admin:health`) — its rate-limit dimension in the table — keyed by the
-caller's client address, since no principal exists yet. Every transport
-does this: REST `GET /health`, gRPC and unix-socket `Health`, QUIC
-`admin.Health` and MCP `qrdb_health`. With no `admin:health` Policy, Health
-is bounded only by the node's client-address limit above. Health needs no
-grant of `admin:health`.
+**The no-login verbs have a bucket too.** Health, invitation redemption and
+registration are served before anyone authenticates
+(`pkg/api/publicverbs.Table`), so they never reach that authorization
+function. The table gives each one its own rate-limit dimension:
+
+- Health is charged against a `Policy` registered for
+  `permission.AdminHealth` (`admin:health`). Every transport does this: REST
+  `GET /health`, gRPC and unix-socket `Health`, QUIC `admin.Health` and MCP
+  `qrdb_health`. Health needs no grant of `admin:health`.
+- Registration (REST `POST /v1/registrations`, gRPC and unix-socket
+  `Register`, QUIC `user.Register`, MCP `qrdb_register`) is charged against a
+  `Policy` registered for `permission.UsersCreate` (`users:create`).
+- Invitation redemption (REST `POST /invitations/redeem`) is charged against no
+  `Policy`. It throttles itself with its own buckets; see
+  [architecture.md](architecture.md#trust-boundaries).
+
+Both charges are keyed by the caller's client address, since no principal
+exists yet. With no `Policy` for the permission, the verb is bounded only by
+the node's client-address limit above.
 
 **Picking a number.** `RatePerSecond` and `Burst` are your call, not a
 derived constant — there is no protocol fact to compute a request-frequency
@@ -198,8 +255,8 @@ PostgreSQL client gets SQLSTATE `08004` when it connects and `53400` for a
 statement, after which its session stays open.
 
 **What to do**: back off for at least the duration the refusal names (REST's
-`Retry-After` header, `RetryAfter` on the embedded error, or the wait
-mentioned in the error message on the other transports), then retry the same request. A refusal here never means
+`Retry-After` header, the RetryInfo detail on gRPC, the Unix socket and QUIC,
+`retry_after_seconds` on MCP, or `RetryAfter` on the embedded error), then retry the same request. A refusal here never means
 your request was malformed or your grant was insufficient — those are
 different error classes with different codes.
 
@@ -236,3 +293,10 @@ one bucket per node it reaches, not one shared bucket for the cluster.
 string matches exactly what the transport resolves for the route, gRPC
 method, or MCP tool you are calling — `Registry.Lookup` is an exact match on
 `permission.Permission`, not a prefix or pattern match.
+
+**The node refuses to start after you called `RegisterMethod`.** Only the REST,
+gRPC and Unix-socket listeners enforce per-method rules. The node refuses to
+start on one while the QUIC or MCP listener is enabled, or while authentication
+is disabled. It also refuses a rule on a built-in operation or on a method no
+module serves. Declare the rule on the method's permission with `Register`
+instead. See [engineering.md](engineering.md#known-gaps).

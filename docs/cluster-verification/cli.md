@@ -1,6 +1,6 @@
 # Cluster Verification — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -68,13 +68,13 @@ then `cluster-proof-check` on the bundle. It leaves the cluster running;
 `scripts/cluster-proof-ci.sh down` removes it. The faults run in the image
 `render`'s third argument names: `make cluster-proof-fault-image` builds
 `clusterproof-fault:$(BUILD_VERSION)` from `test/clusterproof/fault.Dockerfile`
-with the iptables, coreutils and util-linux tools the default faults run.
+with the iptables, coreutils, mawk and util-linux tools the default faults run.
 
 | Variable | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `CLUSTERPROOF_CI_DIR` | directory | `build/clusterproof-ci` | no | where `render` wrote the configuration; the bundle goes to its `bundle/` |
 | `PROOF_DURATION` | Go duration | `30m` | no | as for `cluster-proof` |
-| `PROOF_NEMESIS` | fault list | every fault but `clock-rate` and `slow-disk` | no | as for `cluster-proof`; the two left out need a second kernel and a known block device |
+| `PROOF_NEMESIS` | fault list | every fault but `clock-rate`, `slow-disk` and `kill-leader` | no | as for `cluster-proof`; `clock-rate` needs a second kernel and `slow-disk` a known block device |
 
 Exit codes: those of the step that failed; `0` when BOOT-01 passed and the
 bundle checks proven.
@@ -95,14 +95,14 @@ command line or in the environment.
 
 | Variable | Type | Default | Required | Meaning |
 |---|---|---|---|---|
-| `PROOF_NODES` | comma-separated `name=address` | — | yes | the nodes under test, in order; a name is letters, digits, `.`, `_` and `-`, at most 64 characters |
+| `PROOF_NODES` | comma-separated `name=address` | — | yes | the nodes under test, in order; a name is letters, digits, `.`, `_` and `-`, starting with a letter or digit, at most 64 characters |
 | `PROOF_DURATION` | Go duration (`30m`, `24h`) | `5m`, a smoke | no | how long the workload and the nemesis run; a gate run is `24h`, once per shipped seal type, and one `72h` run precedes the release-candidate tag; the gating length is always given explicitly |
-| `PROOF_NEMESIS` | comma-separated fault names, or `none` | every fault | no | the faults the schedule draws from; names are listed in [engineering.md](engineering.md#the-nemesis) |
+| `PROOF_NEMESIS` | comma-separated fault names, or `none` | every fault but `kill-leader`, which runs only when named | no | the faults the schedule draws from; names are listed in [engineering.md](engineering.md#the-nemesis) |
 | `PROOF_BUNDLE` | path | `./clusterproof-out/<UTC start>` | no | the evidence bundle directory; it must not exist yet |
 | `PROOF_TARGETS` | path to a JSON file | — | when a fault is configured | how to reach each node to inject faults, and every fault's parameters ([engineering.md](engineering.md#the-targets-file)) |
 | `PROOF_WORKLOAD` | path to a JSON file | the workload defaults over QUIC | no | the workload: transport, credentials, clients, keys, mix, timeouts ([engineering.md](engineering.md#the-workload)) |
-| `PROOF_SEED` | positive integer | drawn from the system's random source | no | seeds the workload and the fault schedule; the bundle records it, so a run can be replayed with the same schedule |
-| `PROOF_SEAL` | `none`, `passphrase` or `shamir` | — | yes | the node barrier seal type the cluster under test runs ([architecture.md](architecture.md#seal-types)); recorded in the bundle. Under `passphrase` or `shamir`, `kill` needs the targets file's `unseal` command |
+| `PROOF_SEED` | integer (signed 64-bit) | a positive one from the system's random source | no | seeds the fault schedule, and the workload when `PROOF_WORKLOAD` is unset (a workload file carries its own `seed`); the bundle records it, so a run can be replayed with the same schedule |
+| `PROOF_SEAL` | `none`, `passphrase` or `shamir` | — | yes | the node barrier seal type the cluster under test runs ([architecture.md](architecture.md#seal-types)); recorded in the bundle. Under `passphrase` or `shamir`, `kill`, `kill-leader` and `disk-full` need the targets file's `unseal` command |
 
 Exit codes:
 
@@ -117,15 +117,22 @@ even if it was also interrupted. Make itself exits `2` whenever the runner
 fails; the runner's own code is on make's `Error N` line and in
 `verdict.json`.
 
-Output: one progress line per 10 seconds on standard error (elapsed time,
-operations by outcome, faults injected so far); then on standard output the
-outcome and the seal type it was reached under, the reasons a run is not proven, one line per criterion E1–E7, the
-bundle's path and the SHA-256 of its `manifest.json`.
+Output:
+
+- on standard output, first one line with the nodes, duration, faults, seed,
+  number of fault windows and bundle path;
+- on standard error while it runs, a progress line every 10 seconds (elapsed
+  time, operations by outcome, faults injected so far), a line per fault step
+  and a line per phase after the load stops;
+- on standard output at the end, the outcome and the seal type it was reached
+  under, the reasons a run is not proven, one line per criterion E1–E7, the
+  bundle's path and the SHA-256 of its `manifest.json`.
 
 ```sh
 make cluster-proof \
-  PROOF_NODES=node-1=db1.example.com:7443,node-2=db2.example.com:7443,node-3=db3.example.com:7443 \
+  PROOF_NODES=node-1=db1.example.com:63004,node-2=db2.example.com:63004,node-3=db3.example.com:63004 \
   PROOF_TARGETS=$XDG_CONFIG_HOME/clusterproof/targets.json \
+  PROOF_WORKLOAD=$XDG_CONFIG_HOME/clusterproof/workload.json \
   PROOF_SEAL=passphrase \
   PROOF_DURATION=2h \
   PROOF_NEMESIS=kill,partition-isolate-leader,partition-majority-minority
@@ -204,15 +211,41 @@ clusterproof clock-rate -not-kernel "$HARNESS_BOOT_ID" -ppm -5000
 clusterproof clock-rate -not-kernel "$HARNESS_BOOT_ID" -ppm 0
 ```
 
+## `historycheck`
+
+Runs the linearizability check (E2) alone over one history file, such as a
+bundle's `history.jsonl`. It takes no flags and needs no cluster. The result
+is one JSON object on standard output.
+
+| Code | Meaning |
+|---|---|
+| `0` | the history is linearizable |
+| `1` | it is not |
+| `2` | wrong arguments, an unreadable file, or a history the check cannot decide |
+
+```sh
+cd test/clusterproof
+go run -tags clusterproof ./cmd/historycheck /path/to/bundle/history.jsonl
+```
+
+`go run` itself exits `1` on any failure and prints the program's code as
+`exit status N`; build the binary with `go build` to get the code directly.
+
 ## `make integration-test-cluster-verification`
 
 Runs this feature's in-CI tests on a self-spawned three-node cluster, with
 no Docker and no remote hosts: leader then follower SIGKILL under load,
-leader partition, lease reads through a leader that loses its followers, and
-the ports a node binds. It runs `TestClusterFault_SIGKILLUnderLoad`,
+leader partition, lease reads through a leader that loses its followers, the
+ports a node binds, and an old binary, one of them the released
+`v0.58.5-alpha`, refusing an upgraded data directory. It
+runs `TestClusterFault_SIGKILLUnderLoad`,
 `TestClusterFault_PartitionIsolatesLeader`,
-`TestClusterFault_LeaseReadAfterLeaderChange` and
-`TestClusterPorts_PinnedSetIsExactlyWhatQrdbdBinds`.
+`TestClusterFault_LeaseReadAfterLeaderChange`,
+`TestClusterPorts_PinnedSetIsExactlyWhatQrdbdBinds`,
+`TestUpgrade_OldBinaryRefusesActivatedDataDir_CLI` and
+`TestUpgrade_PendingUserTTLActivatedRefusesV0585_CLI`, and four tests of the
+lease test's own helpers that start no cluster, `TestLeadsPastStepDownBound`,
+`TestLeadershipLostIn`, `TestAwaitElection` and `TestAwaitElectionHistory`.
 
 The SIGKILL test runs once per seal type a three-node cluster can be
 initialized under, as the subtests `none` and `passphrase`

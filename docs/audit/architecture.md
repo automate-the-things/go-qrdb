@@ -1,6 +1,6 @@
 # Audit — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Compliance-grade audit logging: who did what, to which resource, with what
@@ -94,7 +94,7 @@ suppress the trail in the healthy ones.
 
 **A gating decision is not made unless its audit record persisted.**
 
-There are **two gates**, and they run on **one posture**:
+A request passes **two gates**, and they run on **one posture**:
 
 | Gate | What it asserts | Component |
 |---|---|---|
@@ -184,12 +184,13 @@ given up.
 is the one that just failed; writing to it again would be a retry on a sink
 that has already said no, and is exactly the fallback this feature forbids.
 
-So the event is carried on two planes that do not depend on the audit plane:
+So the event is carried on planes that do not depend on the audit plane:
 
 - the counter `qrdb_auth_audit_write_failures_total{outcome="denied"|"permitted"}`
   for the authorization gate,
 - the counter `qrdb_audit_gate_failures_total{component,outcome}` for every
-  other gate — `component="so-auth"` and `component="so-dual-factor"`,
+  other gate, labelled with the gate's component (`so-auth`, `so-dual-factor`,
+  `tenant-status` and others),
 - an `ERROR`-level line on the operational log stream.
 
 **The refusal is written to the sink exactly once.** Neither gate re-emits the
@@ -254,7 +255,7 @@ path that every authorization decision traverses.
 ## Event schema
 
 The event (`audit.AuditEvent`, `pkg/audit/audit_event.go`) carries: `Timestamp`
-(UTC), `Actor` (certificate CN, JWT `sub` or API key), `TenantID`, `Role` at the
+(UTC), `Actor` (the caller's Subject, see [api.md](api.md#event-schema)), `TenantID`, `Role` at the
 time of the event, `Resource`, `Action`, `Outcome` (`success`,
 `failure:<reason>`, `denied:<reason>`, `permitted`), `Attributes`, `ClientIP`, `RequestID`,
 and **`PrevHash`** — the hex SHA-256 digest of the previous event, empty for the
@@ -416,7 +417,8 @@ tenant:
   retention prune, gated by `featuregate.AuditAppend` so no replica of a
   group is ever sent an opcode a sibling cannot apply.
 - `protocol.OpVerifiableLog` — the named-log opcode (`pkg/protocol/vlog.go`),
-  one sub-type each for create, append, checkpoint and body expiry, gated by
+  with sub-types for create, append, checkpoint, body expiry, key rotation,
+  database drop, sealed-key logs and the audit appends, gated by
   `featuregate.VerifiableLog` on the same terms. Both families hand it to
   `pkg/statemachine.ApplyVerifiableLog`, which refuses what every replica
   refuses alike (a malformed body, a missing or existing log, a mismatched
@@ -429,7 +431,11 @@ tenant:
   `featuregate.VerifiableLogAudit` is enabled for the group,
   `ReplicatedLogger.Emit` proposes each event as `OpVerifiableLog` with the
   trusted `AuditAppend` sub-type (`protocol.VerifiableLogSubtypeAuditAppend`)
-  to it, and `OpAuditAppend` before. A standalone node's system shard gates
+  to it, and `OpAuditAppend` before. `ReplicatedLogger.EmitOnce` proposes
+  `protocol.VerifiableLogSubtypeAuditAppendOnce`, which appends a keyed event
+  only if the instance does not hold it, and is refused with
+  `*service.AuditFeatureNotActiveError` until
+  `featuregate.VerifiableLogAuditOnce` is enabled. A standalone node's system shard gates
   nothing (one binary, every replica is this process), so in a `qrdb_vlog`
   build its trail is this instance from the first event the binary writes,
   continuous with the `OpAuditAppend` records an earlier binary left; a

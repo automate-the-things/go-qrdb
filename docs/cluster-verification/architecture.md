@@ -1,6 +1,6 @@
 # Cluster Verification — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 <!--
@@ -146,15 +146,18 @@ is not decided.
 
 | Component | Package | Responsibility |
 |---|---|---|
-| Workload | `test/clusterproof/workload` | generates the operation mix against a key space; owns concurrency, reconnection and the final read |
+| Workload | `test/clusterproof/workload` | generates the operation mix over a fixed number of live keys, replacing a key that has taken its share of operations; owns concurrency, reconnection and the final read |
 | History | `test/clusterproof/history` | the record of every operation, call and return on the run's clock, and the `Checker` interface every check implements |
 | Ledger | `test/clusterproof/ledger` | the acknowledged-write check over the history (E1) |
 | Linearizability | `test/clusterproof/linearizability` | the porcupine check over the history (E2): every key a register, the whole history linearizable |
 | Nemesis | `test/clusterproof/nemesis` | the faults, their targets, the seeded schedule, and the player that injects and heals them and records each step |
+| Clock rate | `test/clusterproof/clockrate` | the `clock-rate` subcommand: sets one node's kernel clock rate, and refuses the harness's own kernel |
+| History check | `test/clusterproof/cmd/historycheck` | runs the linearizability check alone over one history file |
 | Soak | `test/clusterproof/soak` | runs the workload and the nemesis for the configured duration, heals, runs the checks, writes the evidence bundle, and re-checks a bundle |
 | Container mode | `test/clusterproof/container` | reads the node inventory, starts each node's `qrdbd` container from the release image with a static bootstrap, takes each node through first boot, and checks the result as BOOT-01 |
-| In-CI fault tests | `test/integration/cluster_crash_test.go`, `cluster_partition_test.go`, `cluster_lease_test.go` | short, self-spawned SIGKILL, partition and lease-read tests that run on every CI build; SIGKILL runs once per seal type as subtests |
+| In-CI fault tests | `test/integration/cluster_crash_test.go`, `cluster_partition_test.go`, `cluster_lease_test.go`, `cluster_lease_bound_test.go` | short, self-spawned SIGKILL, partition and lease-read tests that run on every CI build; SIGKILL runs once per seal type as subtests |
 | In-CI ports test | `test/integration/cluster_ports_test.go` | checks that the pinned port set is exactly what `qrdbd` binds |
+| In-CI upgrade refusal test | `test/integration/upgrade_refuse_test.go`, `upgrade_released_cli_test.go` | checks that an old binary refuses an activated data directory while the other members keep serving |
 
 `test/clusterproof/` is a Go module of its own, and every file in it is behind
 the `clusterproof` build tag, so it compiles only when asked for and never
@@ -197,8 +200,8 @@ and data directory. No host name or address is written into the harness.
 BOOT-01 retries each transport's round until it holds or until the
 five-minute bound expires. When the bound expires, it fails with the last
 reason. On a failure it reports the tail of every container's log. The
-containers are removed when it ends, so a stale container cannot hold a
-name into the next run.
+containers are removed when it ends, unless `PROOF_KEEP=1`, and before it
+starts, so a stale container cannot hold a name into the next run.
 
 BOOT-01 injects no fault and records no history. It is a precondition for
 the gate, not one of its criteria: a soak runs against a cluster brought up
@@ -252,7 +255,7 @@ the harness, and a check of it needs no cluster.
   passphrase or shares stay wherever that command reads them from, and none
   reaches the harness, the history or the bundle.
 - The nemesis needs privileged access to the **target hosts** — to signal and
-  restart the daemon, to install packet filters, to set the clock, to fill or
+  restart the daemon, to install packet filters, to change a kernel's clock rate, to fill or
   throttle a disk. That access is configured per run and pointed only at the
   hosts named in the run's configuration. It is never exercised against the
   machine running the harness, and never from a unit test: unit tests drive
@@ -268,7 +271,7 @@ the harness, and a check of it needs no cluster.
 | Rely on the existing integration suites | they assert the result of one operation on a healthy cluster; none records a concurrent history or checks it for linearizability, so none can fail on the properties the gate is about |
 | Count errors during a load test | an error count says nothing about a write that returned `ok` and was later lost, or a read that returned a stale value — the two failures that matter |
 | Check linearizability inside the server | the server cannot be its own witness; the history must be recorded by the clients that observed it |
-| A long-running test inside `make integration-test` | a soak takes hours and needs real fault injection on real hosts; the CI suite carries the short SIGKILL and partition tests instead, and the soak runs on demand |
+| A long-running test inside `make integration-test` | a soak takes hours and needs real fault injection on real hosts; the CI suite carries the short SIGKILL and partition tests instead, and the soak runs nightly and on demand |
 | Declare the failover, recovery and soak bounds up front | a number chosen before it is measured is either too loose to mean anything or too tight to pass; it is measured first and ratified second |
 
 ## Decisions

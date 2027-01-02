@@ -83,6 +83,9 @@
 # substitution on both sides: $(INTTEST_$(subst -,_,$*))).
 
 INTTEST_api_server          := cli_multiprotocol_test.go metrics_test.go metrics_tenant_names_test.go grpc_web_test.go rest_cors_test.go dpop_uri_test.go
+# async-replica: a Go library with no CLI verb or configuration key (docs/async-replica/README.md). Its one
+# cluster test, replica_etcd_source_test.go, needs the etcd listener and runs under etcd-compatibility.
+INTTEST_async_replica       :=
 INTTEST_attested_caller     :=
 INTTEST_audit               := audit_cli_test.go audit_tenant_confinement_cli_test.go audit_replicated_cluster_test.go audit_home_cluster_test.go
 INTTEST_auth_factors        := auth_cli_test.go auth_factor_condition_cli_test.go login_no_bearer_cli_test.go
@@ -110,6 +113,9 @@ INTTEST_embeddings          := embedding_cli_test.go
 INTTEST_etcd_compatibility  := etcd_test.go etcd_txn_test.go etcd_compaction_cycle_test.go replica_etcd_source_test.go
 INTTEST_etcd_range_delete   := etcd_range_delete_test.go
 INTTEST_firstboot           := init_cli_test.go init_retry_test.go
+# firstboot-seed: Go API only, no CLI verb, configuration key or network surface (docs/firstboot-seed/
+# api.md); sdk/go/node/firstboot_seed_test.go drives Node.ApplyFirstBootSeed on standalone and raft nodes.
+INTTEST_firstboot_seed      :=
 # full-text-search: no CLI surface; its assertions are pkg/fts unit tests (see the note above).
 INTTEST_full_text_search    :=
 INTTEST_guarded_swap        := feature_gate_cluster_test.go write_guard_cluster_test.go

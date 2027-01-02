@@ -43,6 +43,8 @@ RFC as published: it carries neither.
 | [rfc9180.txt](rfc9180.txt) | Hybrid Public Key Encryption | RFC 9180 (February 2022); errata 6941, 7121, 7790, 7934, 7937 | `pkg/keydelivery` | https://www.rfc-editor.org/rfc/rfc9180.txt |
 | [rfc9449.txt](rfc9449.txt) | OAuth 2.0 Demonstrating Proof of Possession (DPoP) | RFC 9449 | `pkg/auth`, `pkg/auth/middleware`, `sdk/go` | https://www.rfc-editor.org/rfc/rfc9449.txt |
 | [rfc9562.txt](rfc9562.txt) | Universally Unique IDentifiers (UUIDs) | RFC 9562 (May 2024); errata 7929, 7955, 7958, 8288 | `pkg/role` (UUIDv8 over SHA-256, section 5.8) | https://www.rfc-editor.org/rfc/rfc9562.txt |
+| [rfc9883.txt](rfc9883.txt) | An Attribute for Statement of Possession of a Private Key | RFC 9883 (October 2025) | none yet; row pq-key-delivery (the request for a delivery key's certificate) | https://www.rfc-editor.org/rfc/rfc9883.txt |
+| rfc9935 (read at the source, no copy here) | Internet X.509 PKI -- Algorithm Identifiers for ML-KEM | RFC 9935 (March 2026) | none yet; row pq-key-delivery (a node's ML-KEM delivery certificate) | https://www.rfc-editor.org/rfc/rfc9935.txt |
 | [rfc9728.txt](rfc9728.txt) | OAuth 2.0 Protected Resource Metadata | RFC 9728 | `pkg/api/mcp`, `pkg/server` | https://www.rfc-editor.org/rfc/rfc9728.txt |
 | [rfc9810.txt](rfc9810.txt) | Internet X.509 Public Key Infrastructure -- Certificate Management Protocol (CMP) | RFC 9810 (July 2025), obsoletes RFC 4210 and 9480; errata 8682, 8683, 8684, 9044 | none yet: the link certificate of section 4.4 (root CA key update), row cluster-authority-replacement; the protocol itself is not implemented | https://www.rfc-editor.org/rfc/rfc9810.txt |
 | [rfc9846.txt](rfc9846.txt) | The Transport Layer Security (TLS) Protocol Version 1.3 | RFC 9846 (July 2026), obsoletes RFC 8446; erratum 9040 | `pkg/initproof` (exporter, section 7.5); every TLS listener | https://www.rfc-editor.org/rfc/rfc9846.txt |
@@ -68,6 +70,7 @@ RFC as published: it carries neither.
 | [grpc-web-protocol.md](grpc-web-protocol.md) | gRPC Web | grpc/grpc commit `5563edae1431e2955c38b1f1ba1ccf7f2c4cebd2` | `pkg/api/grpcweb` (gRPC-Web framing over the gRPC server's own handler, served by `pkg/api/rest`) | https://github.com/grpc/grpc/blob/5563edae1431e2955c38b1f1ba1ccf7f2c4cebd2/doc/PROTOCOL-WEB.md |
 | link only | MySQL Client/Server Protocol | as implemented by go-mysql-server | `pkg/sql/mysql` (via dolthub go-mysql-server and vitess) | https://dev.mysql.com/doc/dev/mysql-server/latest/PAGE_PROTOCOL.html |
 | link only | PostgreSQL Frontend/Backend Protocol | the linked page (PostgreSQL 19) describes protocol 3.2, introduced in PostgreSQL 18 (2025-09-25); the server speaks 3.0 | `pkg/sql/pgsql` (via jeroenrinzema/psql-wire v0.20.0; jackc/pgx `pgtype` for values) | https://www.postgresql.org/docs/current/protocol.html |
+| link only | FIDO Metadata Service | version 3.1, Proposed Standard (21 May 2025) | `pkg/authenticatorlist` (planned, row `authenticator-list`) | https://fidoalliance.org/specs/mds/fido-metadata-service-v3.1-ps-20250521.html |
 | link only | crontab: schedule periodic background work (the five time fields) | IEEE Std 1003.1-2024 (POSIX.1-2024) | `internal/cronexpr` (via robfig/cron v3.0.1; see the deviations below) | https://pubs.opengroup.org/onlinepubs/9799919799/utilities/crontab.html |
 | link only | etcd v3 API | etcd API v3.7 (`go.etcd.io/etcd/api/v3` v3.7.4) | `pkg/api/etcd` | https://etcd.io/docs/v3.7/learning/api/ |
 | link only | Model Context Protocol specification | as implemented by `mark3labs/mcp-go` v1.7.0 | `pkg/api/mcp`, `sdk/go/transport/mcp` | https://modelcontextprotocol.io/specification |
@@ -84,6 +87,9 @@ RFC as published: it carries neither.
   from project prose.
 - **POSIX.** The standard is under the copyright of IEEE and The Open Group, so
   it is linked, not copied.
+- **FIDO Metadata Service.** The specification is under the copyright of the
+  FIDO Alliance, whose notice grants no right to redistribute it, so it is
+  linked, not copied.
 - **MySQL, PostgreSQL, etcd, MCP and the Raft paper.** Their redistribution
   terms are vendor documentation or paper copyright that this index does not
   confirm, so they are linked, not copied.

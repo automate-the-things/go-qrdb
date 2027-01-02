@@ -1,6 +1,6 @@
 # Leases — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
@@ -19,7 +19,8 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 
 Attachment is a KV capability rather than a lease one; it is listed here because
 a reader looking for "how do I use a lease" needs it, and cross-referenced from
-[../key-value/api.md](../key-value/api.md).
+[../key-value/api.md](../key-value/api.md). A put inside a batch or a transaction
+attaches its key with the operation's `lease_id`.
 
 **Revisions in the attach response depend on the state machine.** On a state
 machine with MVCC revision history (`sm_type: mvcc`) the response carries the
@@ -48,8 +49,9 @@ Requests, the same fields on every transport (REST names shown):
 | Time-to-live | query parameter `lease_id`, required: `GET /lease/ttl?lease_id=7`; missing or unparseable is `400` (`LeaseTimeToLiveRequest.lease_id`) |
 | List | no fields |
 
-A lease (the gRPC message `Lease`, the SDK type `transport.LeaseInfo`), returned
-by grant, keep-alive and time-to-live, and in the list:
+A lease (the gRPC message `Lease`, the SDK type `transport.LeaseInfo`). REST
+returns it bare from grant, keep-alive and time-to-live, and the list as
+`{"leases": [...]}`:
 
 ```json
 {
@@ -57,7 +59,7 @@ by grant, keep-alive and time-to-live, and in the list:
   "ttl": 60,
   "granted_ttl": 60,
   "remaining_ttl": 41,
-  "keys": ["c2Vzc2lvbi9hYmM="]
+  "keys": ["session/abc"]
 }
 ```
 
@@ -65,8 +67,11 @@ by grant, keep-alive and time-to-live, and in the list:
 `granted_ttl` by keep-alive. `keys` holds the attached keys: strings on REST,
 bytes on gRPC and in the SDK (base64 in JSON).
 
+The MCP tools return the same lease as JSON with the field names `ID`, `TTL`,
+`GrantedTTL`, `RemainingTTL` and `Keys` (base64), and the list as a bare array.
+
 Two timing facts hold on every transport. A keep-alive is answered by the leader
-from its memory and is not replicated, so another replica's deadline does not
+from its memory and is not normally replicated, so another replica's deadline does not
 reflect it. `remaining_ttl` is therefore the leader's answer, as in etcd: a
 time-to-live sent to a follower is forwarded to the leader, and the response
 is the leader's. A follower that cannot name a leader answers the not-leader
@@ -78,24 +83,28 @@ of each lease whose TTL is longer than that. After a leader change, the new
 leader reports a `remaining_ttl` of at least that recorded value — or
 `granted_ttl` for a lease with none — plus `lease.failover_grace` (default
 `5s`), so a `remaining_ttl` larger than `granted_ttl` can be seen then. Neither
-changes the wire format or the status mapping below; a keep-alive on a replica
-that is not the leader is forwarded and answered the same way.
+changes the wire format or the status mapping below. A keep-alive on a replica
+that is not the leader is proposed through the Raft log and answered the same
+way. A keep-alive that reaches the leader after the lease's deadline waits for
+the leader to revoke the lease, then answers not-found.
 
-Envelopes: `LeaseGrantResponse`, `LeaseKeepAliveResponse`,
+gRPC envelopes: `LeaseGrantResponse`, `LeaseKeepAliveResponse`,
 `LeaseTimeToLiveResponse` each carry a single `lease`; `LeaseListResponse`
 carries `leases`.
 
-`LeaseRevoke` returns `google.protobuf.Empty` on gRPC and `{"status":"ok"}` on
-REST.
+`LeaseRevoke` returns `google.protobuf.Empty` on gRPC, `{"status":"ok"}` on
+REST and the text `ok` on MCP.
 
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
 | Success | 200 | `OK` |
-| Lease not found (expired, revoked, never existed) | 404 | `NOT_FOUND` |
+| Keep-alive or time-to-live of a lease not found (expired, revoked, never existed) | 404 | `NOT_FOUND` |
+| Revoke of a lease not found | 200 | `OK` |
 | `ttl <= 0` on grant | 400 | `INVALID_ARGUMENT` — `service.CommandRejectedError` |
 | Grant on a state machine built without a lessor — only the `regular` state machine, which `qrdbd` refuses to start on | 501 | `UNIMPLEMENTED` — `service.CapabilityUnsupportedError`, message `statemachine: lease not configured` |
+| Grant in a database with no MVCC engine to record the lease's owner | 501 | `UNIMPLEMENTED` — `service.CapabilityUnsupportedError` |
 | Lessor closed on this replica | 503 | `UNAVAILABLE` — `service.SubsystemClosedError` |
 | Grant whose lease ID is already held | 409 | `ALREADY_EXISTS` — `service.CommandConflictError` |
 | Any other lessor failure during apply | 500 | `INTERNAL` — `service.ApplyFaultError` |
@@ -104,10 +113,24 @@ REST.
 | Barrier sealed | 503 | `UNAVAILABLE` |
 | Not leader, no resolver | 503 | `UNAVAILABLE` |
 
-The etcd API (`etcdserverpb.Lease`) answers a keep-alive on a lease that is
-not found as etcd does instead of failing the stream: a
-`LeaseKeepAliveResponse` carrying the lease ID and `TTL: 0`, with the stream
-left open. etcd clients read that as "lease gone".
+## etcd listener
+
+The etcd API serves `etcdserverpb.Lease`, and needs `raft.sm_type: mvcc`. It
+answers as etcd does, except where noted:
+
+| Method | Answer |
+|---|---|
+| `LeaseGrant` | The server always chooses the ID; an `ID` in the request is ignored, unlike in etcd. |
+| `LeaseRevoke` | Revoking a lease that does not exist succeeds, unlike in etcd. |
+| `LeaseKeepAlive` | A lease that is not found is answered with its ID and `TTL: 0`, and the stream stays open. etcd clients read that as "lease gone". Any other failure ends the stream. |
+| `LeaseTimeToLive` | A lease that is not found is answered with `TTL: -1`. A follower answers `Unavailable`. Keys are returned only when the request sets `keys`. |
+| `LeaseLeases` | The ID of every active lease in scope. |
+
+A failure answers with etcd's own error where etcd has one. A missing or moving
+leader, a stopping node, a timeout and a sealed store are `Unavailable`; a full
+proposal queue or a lack of space is `ResourceExhausted`; a call whose own
+context has ended is `Canceled` or `DeadlineExceeded`. Any other failure is
+`Internal`.
 
 ## Pagination
 

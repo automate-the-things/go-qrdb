@@ -1,6 +1,6 @@
 # Shamir Custody — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 M-of-N custody means no one person can open the database alone. This guide is
@@ -29,46 +29,48 @@ their shares in exactly the same way.
 - Optionally, a separate envelope key per holder — for instance an ML-KEM
   hybrid key for post-quantum protection of the envelope — and any hardware
   factor your deployment provides (FIDO2, PIV, PKCS#11).
+- The cluster CA certificate on each client machine. The node serves TLS, so a
+  `qrdb` command that connects to it needs `--ca-file`. The claim and
+  `tenant barrier-init` examples below show it; the other examples leave it out.
 
 ## The shape of it
 
-1. The administrator **enrols** every holder.
-2. The administrator **initializes** custody at M-of-N. Nobody sees a share:
-   each is sealed to its holder.
+1. The administrator names every holder and **initializes** custody at M-of-N.
+2. The node enrols the holders and splits the key. Nobody sees a share: each is
+   sealed to its holder.
 3. Each holder **claims** their sealed envelope, once, and keeps it.
 4. Whenever the node needs its key — to unseal, to seal, to mint a root token,
    to rekey — M holders each **submit** their share, authenticated.
 
 ## Setting it up
 
-**Enrol the holders.** Two officers and three custodians, for a 3-of-5:
+`qrdb init` is the only way to set up the system barrier. It enrols the holders
+and splits the key in one step. A running `qrdbd` refuses
+`qrdb barrier init-shamir`.
+
+**Name the holders and initialize.** Two officers and three custodians, for a
+3-of-5:
 
 ```bash
-qrdb barrier officer register --username alice --role so --csr-file alice.csr
-qrdb barrier officer register --username bob   --role so --csr-file bob.csr
-qrdb barrier officer register --username carol --role custodian --csr-file carol.csr \
-     --encryption-kem DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM \
-     --encryption-key-file carol-kem.pub
-qrdb barrier officer register --username dave  --role custodian --csr-file dave.csr \
-     --factor "fido2=$(cat dave-fido2-enrol.json)" --designated fido2
-qrdb barrier officer register --username erin  --role custodian --csr-file erin.csr
-qrdb barrier officer list
+qrdb init --barrier-strategy shamir --threshold 3 --shares 5 \
+     --so-pin-file so.pin --user-pin-file user.pin \
+     --admin-csr admin.csr \
+     --officers alice=alice.csr --officers bob=bob.csr \
+     --custodians carol=carol.csr --custodians dave=dave.csr \
+     --custodians erin=erin.csr
 ```
 
-Each command prints the holder's certificate; give it to the holder. You
-cannot enrol yourself, and one person cannot hold two shares.
+The SO PIN and the user PIN are both required. Each PIN file must be a regular
+file owned by you, mode 0600 or stricter; on a terminal you may omit the flags
+and be prompted.
 
-`qrdb init --barrier-strategy shamir` can do this in one step for a new
-system: `--officers name=csr` and `--custodians name=csr`, repeated.
+`--shares` must equal the number of holders. The answer never contains a share.
+Give each holder their certificate. One person cannot hold two shares.
 
-**Initialize.**
-
-```bash
-qrdb barrier init-shamir --threshold 3 --total 5
-```
-
-`--total` must equal the number of holders you enrolled. The answer contains
-M, N and how many envelopes were sealed — never a share.
+For a holder with a separate envelope key, an extra factor or a designated
+factor, use `--officers-file` instead of `--officers` and `--custodians`. See
+[../ceremony/cli.md](../ceremony/cli.md) for the file and for the other `init`
+flags.
 
 **Choose a factor policy.** By default each holder must authenticate with the
 one factor fixed at enrolment (`designated`): a holder with a hardware key
@@ -81,7 +83,7 @@ a rekey.
 Connect with your certificate and claim, once:
 
 ```bash
-qrdb --cert-file alice.crt --key-file alice.key \
+qrdb --ca-file ca.crt --cert-file alice.crt --key-file alice.key \
      barrier officer claim --username alice --key alice.key --out alice.env
 ```
 
@@ -94,9 +96,8 @@ and finish with `claim-complete`.
 Claim within the claim window, 24 hours by default; an unclaimed envelope is wiped, and only a rekey
 replaces it.
 
-The web UI does not claim or submit: your keys never enter a browser page. It
-enrols and lists holders, opens rekey and revocation rounds, and shows who has
-claimed. Claim and submit with the CLI, as here, or from the desktop app.
+The web UI does not claim or submit: your keys never enter a browser page.
+Claim and submit with the CLI, as here, or from the desktop app.
 
 ## For holders: take part in a quorum
 
@@ -130,7 +131,8 @@ someone no longer a holder.
 Every change to who holds the key is a **rekey**, and a rekey needs M current
 holders to agree.
 
-- **Add a holder**: enrol them, then `qrdb barrier rekey --threshold M --so-pin-file …`, and M
+- **Add a holder**: enrol them with `qrdb barrier officer register --username
+  frank --role custodian --csr-file frank.csr` (you cannot enrol yourself), then `qrdb barrier rekey --threshold M --so-pin-file …`, and M
   holders submit with `--op rekey`.
 - **Remove a holder**: `qrdb barrier officer revoke --username erin --so-pin-file …`, and M of
   the *remaining* holders submit with `--op rekey`. It is refused if the
@@ -147,14 +149,29 @@ revoked holder's. Every remaining holder claims a new envelope.
 
 A separate group can hold an independent **recovery key**, for when the
 unseal holders are unavailable. Enrol them with `--domain recovery`, generate
-the key with `qrdb barrier recovery generate --threshold M`, have them claim
+the key with `qrdb barrier recovery generate --threshold M --so-pin-file …`, have them claim
 with `--domain recovery`, and they unseal with `quorum submit --domain
 recovery --op recover`. The two groups
 never share keys, and a rekey of one never affects the other.
 
+```bash
+# administrator: enrol each recovery holder, then generate the key
+qrdb barrier officer register --domain recovery --username frank \
+     --role custodian --csr-file frank.csr
+qrdb barrier officer register --domain recovery --username grace \
+     --role custodian --csr-file grace.csr
+qrdb barrier recovery generate --threshold 2 --so-pin-file so.pin
+# each recovery holder: claim once
+qrdb --ca-file ca.crt --cert-file frank.crt --key-file frank.key \
+     barrier officer claim --domain recovery --username frank --key frank.key --out frank.env
+# to unseal with the recovery key: M recovery holders each submit
+qrdb barrier quorum submit --domain recovery --op recover --username frank \
+     --envelope frank.env --key frank.key
+```
+
 On a barrier with seal strategy `none` there is no root key to protect. The
-recovery key wraps a random key, the generate result says
-`no_encryption: true`, and the `none` strategy accepts any reconstructed key.
+recovery key wraps a random key, the node logs a warning when it generates
+one, and the `none` strategy accepts any reconstructed key.
 A recover there is therefore authorised only by the holders' verified
 submissions and the ceremony's own checks (roster, factor, threshold), never
 by the key the shares rebuild. Such recovery keys last until encryption is
@@ -166,7 +183,20 @@ ones on the migrated barrier.
 
 A tenant with its own barrier has its own holders: the same commands under
 `qrdb tenant barrier-officer`, `barrier-quorum` and `barrier-rekey`, with
-`--tenant-id`.
+`--tenant-id`. `qrdb tenant barrier-init --strategy shamir` sets custody up,
+names the tenant with `--id` and takes the holders as `--officers` and
+`--custodians`. When several nodes serve the tenant, holders submit to each
+node.
+
+```bash
+qrdb --ca-file ca.crt --cert-file admin.crt --key-file admin.key \
+     tenant barrier-init --id acme --strategy shamir --threshold 2 --shares 3 \
+     --officers alice=alice.csr \
+     --custodians carol=carol.csr --custodians dave=dave.csr
+```
+
+A database with its own Shamir barrier has the same commands under
+`qrdb database`, with `--database`.
 
 ## Troubleshooting
 
@@ -175,7 +205,7 @@ A tenant with its own barrier has its own holders: the same commands under
 | `claim` refused: certificate | the connection is not presenting your enrolled certificate |
 | `claim` refused: already claimed / expired | claims are once only; ask for a rekey |
 | submission refused: already submitted | you are already counted in this round |
-| submission refused: factor not admitted | use your designated factor, or ask for a rekey to `any-enrolled` |
-| submission refused: not in roster / revoked | you are not a holder of the current share set |
-| round expired | a round lasts 15 minutes by default; submit again |
-| revocation refused | the remaining holders could not meet the threshold; lower it or enrol a holder first |
+| submission refused: share holder authentication failed | the factor's answer is wrong, the policy does not admit the factor, or you are not a holder of the current share set. Use your designated factor, or ask for a rekey to `any-enrolled` |
+| submission refused: being revoked | the open rekey round removes you |
+| the count of submitted shares started again | a round lasts 15 minutes by default, then its shares are discarded; every holder submits again. An expired rekey must be started again |
+| revocation refused | the remaining holders could not meet the current threshold. First complete a rekey that lowers it or adds a holder, then revoke |

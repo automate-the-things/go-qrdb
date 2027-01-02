@@ -14,7 +14,7 @@
 #
 # Production requires real mTLS material on every node; node certificates
 # carry a SPIFFE SAN (spiffe://{trust_domain}/node/{raftAddr}). See
-# docs/deployment-multi-node-raft.md.
+# docs/deployment/user.md, "Run dedicated Raft databases across nodes".
 
 server:
   admin_port: 8443

@@ -1,8 +1,8 @@
 # SQLite VFS Backend — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-07
-> Conflicts with this document are defects. Fix them here first. Tier 1 is
-> built; tiers 2 and 3 are not.
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first. Tier 1 (the
+> Go library) is built; tiers 2 and 3 are not.
 
 <!--
 Copyright (c) 2026 Jeremy Hahn
@@ -100,8 +100,9 @@ revision. Every `xRead` serves `page@revision`, giving the whole SQLite
 transaction a consistent snapshot without holding any server-side state.
 A connection that stays at SHARED after its own commit (an open read
 statement) reads on at that commit's revision, not the newest one.
-A local page cache (invalidated by a watch on the namespace, or by
-revision comparison at snapshot pin) keeps warm reads off the network.
+The Store keeps up to 64 MiB of the pages a transaction read, for that
+transaction only. Over a remote backend a miss reads 256 KiB of pages ahead
+in one request, upward or downward as the scan goes.
 SQLite's own pager keeps its cache while page 1's change counter is
 unchanged, so the counter page 1 shows also marks each restore: in
 optimistic mode it is new every transaction, and in serialized mode a
@@ -136,25 +137,26 @@ one revision.
 
 ### Concurrency — two selectable modes
 
-1. **Serialized writer** (default, dqlite-style): `xLock(RESERVED)` (not
-   EXCLUSIVE, as decided in Q3 A) acquires a qrdb distributed lock with
+1. **Serialized writer** (dqlite-style; the `qrdb sqlite` default, while the
+   library refuses a Store that picks neither mode): `xLock(RESERVED)` (not
+   EXCLUSIVE) acquires a qrdb distributed lock with
    lease without blocking and returns `SQLITE_BUSY` at once when it is held;
-   a lost lease fails the commit with `SQLITE_BUSY`. Simple, matches
+   a lost lease fails the commit with `SQLITE_BUSY`. A snapshot that is
+   already stale when the lock is taken gets `SQLITE_BUSY_SNAPSHOT`. Simple, matches
    SQLite's native single-writer model across *machines*, not just
    processes.
 2. **Optimistic** (mvsqlite-style): no lock; the commit batch carries the
    snapshot revision and the read-page set, and the state machine rejects
    the batch if any read page changed since the snapshot (the CAS/conflict
-   machinery the MVCC engine already has). SQLite sees `SQLITE_BUSY` and
-   the application's normal busy-retry path applies.
+   machinery the MVCC engine already has). A commit is also refused when
+   another one changed the page count. SQLite sees `SQLITE_BUSY_SNAPSHOT`, and
+   the application rolls back and runs the transaction again.
 
 ### Durability and consistency mapping
 
-qrdb's existing vocabulary applies directly: write modes (`sync`,
-`wal_durable`, `batched`) govern the commit proposal; read consistency
-levels govern snapshot pinning (linearizable pin via ReadIndex vs. stale
-local pin). Defaults must be `sync` + linearizable — SQLite applications
-assume durable commits.
+Over the services, a commit is an ordinary transaction or prefix-move proposal
+and names no write mode. A snapshot is pinned at the current revision, read
+with a linearizable read. No option selects another write mode or a stale pin.
 
 ## Delivery tiers (how "drop-in" each consumer gets)
 
@@ -168,8 +170,8 @@ Tier 1 is built on `modernc.org/sqlite`; tiers 2–3 would reuse its core.
 
 ## Performance expectations
 
-- **Reads**: page-cache-warm reads are local; cold reads are one round-trip
-  per page miss. Read-heavy workloads are the sweet spot (mvsqlite's
+- **Reads**: page-cache-warm reads are local; a cold read over a remote
+  backend is one round trip per read-ahead batch of 256 KiB. Read-heavy workloads are the sweet spot (mvsqlite's
   published results support this).
 - **Writes**: every commit is a Raft proposal carrying its dirty pages.
   Write-amplification is real (a one-row update dirties at least one 4KB
@@ -223,32 +225,27 @@ Tier 1 is built on `modernc.org/sqlite`; tiers 2–3 would reuse its core.
 - If any tier requires CGo (`mattn`, the loadable extension), that binding
   lives in its **own Go module**: CGo must not enter the root module's
   dependency graph. The pure-Go tier via `modernc.org/sqlite` avoids CGo
-  entirely and should be evaluated first.
+  entirely.
 - The SDK transports and the batch and write-mode plumbing the VFS needs are
   existing SDK surfaces.
 
-## Decided questions
+## Design decisions
 
-Each question is answered with options, a recommendation and its reason in
-the decision record
-[../decisions/sqlite-vfs-build.md](../decisions/sqlite-vfs-build.md),
-where the questions are decided by convention under ruling 109, then
-adopted by Tenant Agent ruling 1115 (2026-11-22); owner ruling 1234
-approved the SQLite engine dependency (`modernc.org/sqlite`).
+The SQLite engine is `modernc.org/sqlite`, a pure-Go build that needs no CGo.
 
-1. **WAL-mode support** — advertise batch-atomic and force rollback-journal
-   semantics (simpler), or replicate WAL frames dqlite-style (harder,
-   better concurrency)? See
-   [Q1](../decisions/sqlite-vfs-build.md#q1-wal-mode-support).
-2. **Checkpoint/vacuum behaviour** — `VACUUM` rewrites every page; needs a
-   chunked-proposal strategy to avoid one giant Raft entry. See
-   [Q2](../decisions/sqlite-vfs-build.md#q2-checkpointvacuum-chunking).
-3. **Multi-writer default** — serialized-writer vs optimistic as the
-   shipped default, and how `SQLITE_BUSY` surfaces through each tier. See
-   [Q3](../decisions/sqlite-vfs-build.md#q3-multi-writer-default-and-how-sqlite_busy-surfaces).
-4. **Backup/restore interplay** — the page namespace must participate in
+1. **WAL-mode support** — the VFS keeps SQLite on rollback-journal
+   semantics, with the journal in memory (simpler) rather than replicating WAL frames
+   dqlite-style (harder, better concurrency). It refuses WAL files
+   (`pkg/sqlitevfs/moderncvfs/vfs.go`, `classify`).
+2. **Checkpoint/vacuum behaviour** — `VACUUM` rewrites every page; a commit
+   above the stage threshold is staged and published in one revision, which
+   avoids one giant Raft entry.
+3. **Multi-writer default** — serialized-writer and optimistic are both
+   offered; `qrdb sqlite` defaults to serialized-writer, and `SQLITE_BUSY`
+   surfaces through each mode as described under Concurrency.
+4. **Backup/restore interplay** — the page namespace participates in
    qrdb's existing backup, PITR and tenant-barrier machinery; encryption
-   comes free via the barrier. Decided A: a restore to a revision bumps the
+   comes free via the barrier. A restore to a revision bumps the
    generation of each database it touched, in the same commit that restores
    the database's pages, built as the restore hook in `pkg/server` (see
    [user.md](user.md#restore)). See
@@ -258,8 +255,31 @@ approved the SQLite engine dependency (`modernc.org/sqlite`).
    by `sqlitevfs.Admit` (entitlement and count cap), which the server calls
    on its write path. An operator sets both on any transport with
    `qrdb tenant set-entitlement --allow-sqlite-vfs` and
-   `qrdb tenant update-quotas --max-sqlite-databases`. See
-   [Q5](../decisions/sqlite-vfs-build.md#q5-quota-and-entitlement-accounting).
+   `qrdb tenant update-quotas --max-sqlite-databases`.
+
+### Alternatives rejected
+
+- **Replicating WAL frames, or accepting `journal_mode=WAL` and running
+  a rollback journal underneath.** Rejected: the first adds a cluster-wide
+  shared-memory and checkpoint protocol that duplicates MVCC, whose snapshots
+  already keep readers from blocking the writer; the second reports a mode that
+  is not in force.
+- **Refusing oversized transactions, disabling `VACUUM`, or raising the Raft
+  entry size limit.** Rejected: the first two remove SQLite behaviour that
+  applications use; the third makes every large commit a long replication stall
+  and needs a go-quicraft change.
+- **Optimistic concurrency as the default, or serialized only.** Rejected:
+  applications handle `SQLITE_BUSY` when they take the write lock, and many do
+  not retry it at commit. Serialized only would give up write scaling for
+  transactions that touch different pages.
+- **SQLite-file export and import as the backup mechanism, or excluding the
+  pages from point-in-time restore.** Rejected: the first is a second backup
+  path that restore does not cover and the barrier stops protecting once the
+  file leaves the cluster; the second loses the main gain over a local file.
+  Export and import are not built.
+- **A separate SQLite storage quota, or SQLite's `max_page_count` as the
+  quota.** Rejected: a second quota lets a tenant exceed its intended total,
+  and `max_page_count` limits one database, not the tenant.
 
 ## Non-goals
 

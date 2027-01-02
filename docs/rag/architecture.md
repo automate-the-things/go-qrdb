@@ -1,6 +1,6 @@
 # RAG — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Problem
@@ -34,8 +34,8 @@ query text
   → query vector
   → vector search (k-NN)
   → vector IDs
-  → KV retrieval (chunk text + metadata)
-  → ranked results (top-k by similarity score)
+  → KV retrieval (chunk text; the metadata comes with the vector)
+  → ranked results (top-k by vector distance, lowest first)
 ```
 
 **Orchestration — explicitly NOT qrdb's responsibility** (it belongs at the
@@ -83,7 +83,7 @@ live.
 | Strategy | Splits on | Use when | Cost |
 |---|---|---|---|
 | `fixed` | character count with overlap | prose, unstructured text | may split sentences awkwardly; overlap repeats content |
-| `sentence` | sentence boundaries, `chunk_size` as a guideline | preserving semantic units matters | chunk sizes vary more; needs sentence detection |
+| `sentence` | sentence boundaries, packed up to `chunk_size` | preserving semantic units matters | chunk sizes vary more; a sentence over `chunk_size` is split into fixed-size windows |
 | `paragraph` | paragraph boundaries, merging below `chunk_min_size` | clear paragraph structure (essays, articles) | a paragraph over `chunk_size` is split into fixed-size windows |
 
 ## Trust boundaries

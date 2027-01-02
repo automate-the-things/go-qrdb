@@ -1,10 +1,9 @@
 # Configuration — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-26 at main 851fd06fc3
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Configuration is read at boot. No transport changes it until the SPEC row
-stored-configuration ships its settings service ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
+Configuration is read at boot. No transport changes it.
 Two things are observable today, and one of them is public.
 
 ## Capability matrix
@@ -13,7 +12,7 @@ Two things are observable today, and one of them is public.
 |---|---|---|---|---|---|---|
 | Is the system initialized? | `GET /v1/config/initialized` | not offered | not offered | not offered | — | **public** |
 | Effective capability profile (incl. `mode`) | `GET /capabilities` | `Capabilities` | `admin.Capabilities` | `qrdb_capabilities` | `Client.Admin().Capabilities` | `admin:capabilities` |
-| Change configuration | not built (SPEC row stored-configuration) | — | — | — | — | n/a |
+| Change configuration | not offered | — | — | — | — | n/a |
 
 `GET /v1/config/initialized` is REST-only by design, not a gap. It is one of
 very few unauthenticated routes, and it exists because a client in the
@@ -52,9 +51,7 @@ regular listener; the others clear on their own, and the client retries after
 the `Retry-After` interval.
 
 **No transport changes configuration today.** Changing it is an edit plus a
-restart. The SPEC row stored-configuration adds one settings service for
-cluster keys (get, set, clear, list, show, history, rollback), served on
-every transport ([architecture.md](architecture.md#what-the-spec-row-stored-configuration-changes)).
+restart.
 
 Some *runtime* objects that feel configuration-shaped do have APIs, and they
 live in their own features: per-database protocol and barrier settings
@@ -68,11 +65,11 @@ live in their own features: per-database protocol and barrier settings
 config, plus a `mode` field (`standalone` or `raft`). It takes no parameters.
 
 ```json
-{"mode": "raft", "kv": true, "mvcc": true, "transaction": true, "batch": true,
+{"mode": "raft", "wireVersion": 2, "kv": true, "mvcc": true, "transaction": true, "batch": true,
  "watch": true, "lease": true, "lock": true, "index": true, "cluster": true,
  "backup": true, "rebalance": true, "timeSeries": true, "vector": true,
  "sql": true, "mysql": false, "postgresql": false, "etcd": true, "fts": false,
- "unencryptedAtRest": ["..."]}
+ "rag": false, "unencryptedAtRest": ["..."], "activeFeatures": []}
 ```
 
 `unencryptedAtRest` is omitted when empty. A caller without
@@ -89,11 +86,11 @@ mode-gated, or config-disabled. See
 | Stage | Behaviour |
 |---|---|
 | Strict decode | a key naming no field in the schema fails the load as `*UnknownFieldError`, naming the key's full path and, where known, its line |
-| Defaults | `DefaultConfig()` populates every field |
+| Defaults | `DefaultConfig()` supplies the built-in defaults |
 | YAML | only fields present override |
 | Environment | `QRDB_`-prefixed variables override the file; read only when `--config` names one |
 | Flags | only explicitly-set flags override |
-| `Validate()` | returns the **first** error as `*ValidationError` with the field path and reason |
+| `Validate()` | returns the **first** error: a `*ValidationError` with the field path and reason, a `*DatabaseConfigError` for a `databases` entry, or a `*DatabaseDefaultsError` for `database_defaults` |
 | `ValidateCapabilities()` | separate, called by composition roots; fails naming the missing build tag |
 
 `*LoadError` is returned when the YAML cannot be read or parsed, and implements
