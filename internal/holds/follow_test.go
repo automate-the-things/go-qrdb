@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,13 +26,23 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
-var errNoWatch = errors.New("no watch yet")
+var (
+	errNoWatch = errors.New("no watch yet")
+	errNoList  = errors.New("no list yet")
+)
 
 // serviceOver returns a member's hold service, with the kind "tenant" and the
 // sources "billing" and "abuse", which anyone may act as.
 func serviceOver(t *testing.T, m *member) *holds.Service {
+	t.Helper()
+	return serviceReading(t, m, func(local holds.LocalReader) holds.LocalReader { return local })
+}
+
+// serviceReading is serviceOver with the member's own copy as wrap returns it.
+func serviceReading(t *testing.T, m *member, wrap func(holds.LocalReader) holds.LocalReader) *holds.Service {
 	t.Helper()
 	host := backend.NewLocalBackend(m.eng)
 	t.Cleanup(func() { _ = host.Close() })
@@ -44,7 +55,7 @@ func serviceOver(t *testing.T, m *member) *holds.Service {
 	); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	s, err := holds.NewService(reg, storeOver(t, m.eng), service.NewKVService(host, 1), nil, audit.FailClosed)
+	s, err := holds.NewService(reg, storeOver(t, m.eng), wrap(service.NewKVService(host, 1)), nil, audit.FailClosed)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -131,14 +142,14 @@ func TestFollow_ServiceAnswersAndRaises(t *testing.T) {
 }
 
 // A member whose watches do not open at first says so, answers from its store,
-// and raises the changes made once the watch for them stands.
+// and raises every change made since, and none for a hold that stood.
 func TestFollow_WatchThatDoesNotOpenAtFirst(t *testing.T) {
 	m := newMember(t)
 	s := serviceOver(t, m)
 	before, after := hold("acme", "billing"), hold("globex", "billing")
 	change(t, s, holds.ChangePlaced, before, "unpaid")
 
-	opened := make(chan struct{}, 1)
+	opened := make(chan struct{}, 8)
 	watches := &flakyWatches{PrefixWatcher: m.hub}
 	// The answers' watch, the events' watch and its first retry fail.
 	watches.set(func() { opened <- struct{}{} }, errNoWatch, errNoWatch, errNoWatch)
@@ -150,22 +161,70 @@ func TestFollow_WatchThatDoesNotOpenAtFirst(t *testing.T) {
 		t.Fatalf("Follow = %v, want %v", err, errNoWatch)
 	}
 	requireHeldBy(t, s, "acme", "billing")
-	requireClosed(t, opened)
-
-	// The watch stands before the standing holds are read, so the placing may
-	// be among them, and is then not raised. The lifting always is.
 	change(t, s, holds.ChangePlaced, after, "unpaid")
 	requireHeldBy(t, s, "globex", "billing")
+	requireEvents(t, l, placed(after))
+	requireClosed(t, opened)
 	change(t, s, holds.ChangeLifted, after, "")
-	next, cancelNext := context.WithTimeout(ctx, eventWait)
-	defer cancelNext()
-	ev, err := l.Next(next)
-	if err == nil && ev == placed(after) {
-		ev, err = l.Next(next)
+	requireEvents(t, l, lifted(after))
+
+	cancel()
+	requireClosed(t, done)
+	requireEnded(t, l)
+}
+
+// unlistable fails the first lists of every hold, as many as fails says.
+type unlistable struct {
+	holds.LocalReader
+	fails atomic.Int64
+}
+
+func (u *unlistable) ListStale(ctx context.Context, prefix string) ([]string, error) {
+	if prefix == holds.KeyPrefix && u.fails.Add(-1) >= 0 {
+		return nil, errNoList
 	}
-	if err != nil || ev != lifted(after) {
-		t.Fatalf("Next = %s %+v, %v, want the lifting of %+v", ev.Change, ev.ID, err, after)
+	return u.LocalReader.ListStale(ctx, prefix)
+}
+
+// A member that cannot list the standing holds at start raises the changes its
+// watch delivers, and lists them later: a watch that closes then still raises
+// only what changed.
+func TestFollow_StandingHoldsNotListedAtFirst(t *testing.T) {
+	m := newMember(t)
+	var local *unlistable
+	s := serviceReading(t, m, func(r holds.LocalReader) holds.LocalReader {
+		local = &unlistable{LocalReader: r}
+		local.fails.Store(2)
+		return local
+	})
+	stood, first, second := hold("acme", "billing"), hold("globex", "billing"), hold("hooli", "billing")
+	change(t, s, holds.ChangePlaced, stood, "unpaid")
+
+	watches := &noHistory{PrefixWatcher: m.hub, opened: make(chan watch.Watcher, 8)}
+	l := s.Listen()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done, err := holds.Follow(ctx, s, watches, noRecovery)
+	if err != nil {
+		t.Fatalf("Follow: %v", err)
 	}
+	change(t, s, holds.ChangePlaced, first, "unpaid")
+	requireEvents(t, l, placed(first))
+
+	deadline := time.Now().Add(eventWait)
+	for local.fails.Load() >= 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the standing holds were not listed again")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// The first watch is the answers', the second the events'.
+	<-watches.opened
+	if err := (<-watches.opened).Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	change(t, s, holds.ChangePlaced, second, "unpaid")
+	requireEvents(t, l, placed(second))
 
 	cancel()
 	requireClosed(t, done)
