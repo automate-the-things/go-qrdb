@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -148,9 +149,11 @@ func TestTransportLocalErrorsAgree(t *testing.T) {
 		{"grpc.SignatureDecodeError", &grpcapi.SignatureDecodeError{Err: http.ErrBodyNotAllowed}, errclass.InvalidArgument},
 		{"grpc.TimestampParseError", &grpcapi.TimestampParseError{Field: "from_rfc3339", Value: "x", Err: http.ErrBodyNotAllowed}, errclass.InvalidArgument},
 		{"quic.ServiceNotConfiguredError", &quic.ServiceNotConfiguredError{Service: "backup"}, errclass.Unimplemented},
-		{"quic.CeremonyCANotConfiguredError", &quic.CeremonyCANotConfiguredError{}, errclass.Unimplemented},
 		{"quic.InvalidArgumentError", &quic.InvalidArgumentError{Reason: "x"}, errclass.InvalidArgument},
 		{"quic.UnmarshalError", &quic.UnmarshalError{Err: http.ErrBodyNotAllowed}, errclass.InvalidArgument},
+		{"backend.ClusterOperationError", &backend.ClusterOperationError{Op: "AddNode"}, errclass.Unimplemented},
+		{"service.MembershipError wrapping a standalone refusal", &service.MembershipError{Err: &backend.ClusterOperationError{Op: "AddNode"}}, errclass.Unimplemented},
+		{"service.SnapshotRequestError wrapping a standalone refusal", &service.SnapshotRequestError{Err: &backend.ClusterOperationError{Op: "RequestSnapshot"}}, errclass.Unimplemented},
 		{"wire.UnknownArgumentError", &wire.UnknownArgumentError{Tool: "qrdb_database_create", Name: "engine"}, errclass.InvalidArgument},
 		// BL2/N5: a *rbac.ResolveError wrapping a DEFINITIVE cause must render
 		// the cause's own class on every transport, never the retryable

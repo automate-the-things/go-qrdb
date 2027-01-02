@@ -16,6 +16,7 @@ package database
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -897,6 +898,123 @@ func TestTenantDatabases_ReflectsADrop(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Errorf("TenantDatabases after the drop = %v, want none", got)
+	}
+}
+
+// TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases covers a tenant
+// home's close through the default factory: the tenant's open on-disk
+// databases close and leave the manager, its memory database, whose only
+// copy is its open store, stays open with every record written to it, and
+// another tenant's database stays open.
+func TestManager_CloseTenant_ClosesOnlyThatTenantsDatabases(t *testing.T) {
+	ctx := context.Background()
+	m := newCatalogManager(nil, t.TempDir())
+	t.Cleanup(func() { _ = m.Close() })
+
+	acme, err := m.Create(DatabaseConfig{Name: "ledger", TenantID: "acme", Backend: BackendPebble})
+	if err != nil {
+		t.Fatalf("Create acme: %v", err)
+	}
+	cache, err := m.Create(DatabaseConfig{Name: "cache", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create acme cache: %v", err)
+	}
+	if err := cache.Backend().Put(ctx, []byte("k"), []byte("v")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	globex, err := m.Create(DatabaseConfig{Name: "orders", TenantID: "globex", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create globex: %v", err)
+	}
+
+	if err := m.CloseTenant("acme"); err != nil {
+		t.Fatalf("CloseTenant: %v", err)
+	}
+	if acme.Status() == StatusOpen {
+		t.Errorf("acme database status = %v after CloseTenant, want closed", acme.Status())
+	}
+	if globex.Status() != StatusOpen {
+		t.Errorf("globex database status = %v after closing acme, want open", globex.Status())
+	}
+	if _, ok := m.databases.Load(dbKey{tenant: "acme", name: "ledger"}); ok {
+		t.Error("acme database still held by the manager after CloseTenant")
+	}
+	if _, ok := m.databases.Load(dbKey{tenant: "globex", name: "orders"}); !ok {
+		t.Error("globex database dropped from the manager by closing acme")
+	}
+	// The memory database is kept, with what was written to it.
+	if got, ok := m.databases.Load(dbKey{tenant: "acme", name: "cache"}); !ok || got != cache {
+		t.Fatalf("acme memory database evicted by CloseTenant (held %v)", ok)
+	}
+	if v, err := cache.Backend().Get(ctx, []byte("k")); err != nil || string(v) != "v" {
+		t.Fatalf("memory database record after CloseTenant = %q, %v; want \"v\"", v, err)
+	}
+	// A second close of a tenant with nothing on disk open is a no-op.
+	if err := m.CloseTenant("acme"); err != nil {
+		t.Fatalf("second CloseTenant: %v", err)
+	}
+}
+
+// TestManager_CloseTenant_KeepsMemoryStoreDatabases pins go-qrdb#1771
+// round 6 P0 3: a database the binding factory holds in a memory store of
+// its own has no copy anywhere else, so a tenant migration's CloseTenant
+// keeps it open instead of evicting (and losing) it; a database in an
+// on-disk store of its own is still closed.
+func TestManager_CloseTenant_KeepsMemoryStoreDatabases(t *testing.T) {
+	root := t.TempDir()
+	bindings := map[string]*Binding{
+		"cache":  {TenantID: "acme", Database: "cache", Backend: BackendMemory, Encryptor: EncryptorTenant},
+		"ledger": {TenantID: "acme", Database: "ledger", Backend: BackendPebble, DataRoot: filepath.Join(root, "ledger"), Encryptor: EncryptorTenant},
+	}
+	f := &migrationFactory{bindings: bindings, described: bindings}
+	m := newMigrationManager(t, f, nil, nil)
+	t.Cleanup(func() { _ = m.Close() })
+	cache, err := m.Create(DatabaseConfig{Name: "cache", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create cache: %v", err)
+	}
+	ledger, err := m.Create(DatabaseConfig{Name: "ledger", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create ledger: %v", err)
+	}
+	if err := m.CloseTenant("acme"); err != nil {
+		t.Fatalf("CloseTenant: %v", err)
+	}
+	if cache.Status() != StatusOpen {
+		t.Fatalf("memory-store database status = %v after CloseTenant, want open", cache.Status())
+	}
+	if got, ok := m.databases.Load(dbKey{tenant: "acme", name: "cache"}); !ok || got != cache {
+		t.Fatal("memory-store database evicted by CloseTenant: its contents are lost")
+	}
+	if ledger.Status() == StatusOpen {
+		t.Fatalf("on-disk database status = %v after CloseTenant, want closed", ledger.Status())
+	}
+}
+
+// A binding lookup that fails during CloseTenant cannot tell a memory store
+// from an on-disk one: the database stays open and the error is returned, so
+// a transient lookup failure never discards the only copy of its contents.
+func TestManager_CloseTenant_BindingLookupErrorKeepsDatabaseOpen(t *testing.T) {
+	bindings := map[string]*Binding{
+		"cache": {TenantID: "acme", Database: "cache", Backend: BackendMemory, Encryptor: EncryptorTenant},
+	}
+	f := &migrationFactory{bindings: bindings, described: bindings}
+	m := newMigrationManager(t, f, nil, nil)
+	t.Cleanup(func() { _ = m.Close() })
+	cache, err := m.Create(DatabaseConfig{Name: "cache", TenantID: "acme", Backend: BackendMemory})
+	if err != nil {
+		t.Fatalf("Create cache: %v", err)
+	}
+	lookup := errors.New("tenant lookup unavailable")
+	f.errs = map[string]error{"cache": lookup}
+	if err := m.CloseTenant("acme"); !errors.Is(err, lookup) {
+		t.Fatalf("CloseTenant = %v, want the binding lookup error", err)
+	}
+	if cache.Status() != StatusOpen {
+		t.Fatalf("database status = %v after a failed lookup, want open", cache.Status())
+	}
+	if got, ok := m.databases.Load(dbKey{tenant: "acme", name: "cache"}); !ok || got != cache {
+		t.Fatal("database evicted after a failed binding lookup: its contents are lost")
 	}
 }
 

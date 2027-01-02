@@ -157,7 +157,7 @@ comes from. A change to any of this is a SPEC row, not a doc edit.
   boundary reaches the watcher live (`pkg/watch/hub.go:Hub.WatchPrefix`,
   `pkg/watch/hub.go:Hub.captureReplayBoundary`).
 - **Replay order.** A replaying watcher first receives a `Created` response
-  whose `Revision` is the boundary, then one response per historical event from
+  whose `Revision` is the boundary, then one response per historical revision from
   the start revision through the boundary, then the live events that arrived
   meanwhile (`pkg/watch/hub.go:Hub.startReplay`). Live events are held in
   staging while replay runs (`pkg/watch/watcher.go:watcher.send`) and flushed by
@@ -168,8 +168,10 @@ comes from. A change to any of this is a SPEC row, not a doc edit.
   withholds live events below the start revision through its deliver floor
   (`pkg/watch/hub.go:Hub.startReplay`, `pkg/watch/watcher.go:watcher.advanceDeliverFloor`).
 - **Progress after replay.** With `ProgressNotify`, one `Progress` response
-  carrying the boundary follows the flushed replay, a cursor safe to resume
-  from (`pkg/watch/hub.go:Hub.startReplay`).
+  follows the flushed replay, a cursor safe to resume from. It carries the
+  boundary, or a later live revision the watch has received whole; it waits for
+  a batch that is being published, so it never splits a transaction
+  (`pkg/watch/hub.go:Hub.postReplayMark`).
 
 ### Compaction during replay
 

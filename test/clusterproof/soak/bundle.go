@@ -320,9 +320,11 @@ func validMember(rel string) bool {
 		path.Clean(rel) == rel && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
+// digest is the hex SHA-256 of data. Neither a bytes.Reader nor a hash
+// returns an error, so readerDigest cannot fail here.
 func digest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	sum, _ := readerDigest(bytes.NewReader(data))
+	return sum
 }
 
 // nodeFile is the bundle path of a node's file.
