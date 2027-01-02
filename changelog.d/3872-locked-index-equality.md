@@ -7,3 +7,7 @@ Fixed:
   snapshot is locked and returned; one that stopped matching or was deleted is
   not returned. Plain reads keep their snapshot, and see a row the transaction
   holds locked as it was locked.
+- **A locking scan is refused at `written+reads` (#3872).** Inside a
+  transaction with `qrdb_isolation = 'written+reads'`, a `SELECT ... FOR
+  UPDATE` or `FOR SHARE`, and a pessimistic `UPDATE` or `DELETE`, that has to
+  scan the table fails with the same error as a plain scan and locks nothing.
