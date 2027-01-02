@@ -39,6 +39,12 @@ func (a *IndexAdapter) Insert(id uint64, vector []float32) error {
 	return a.index.Insert(id, vector)
 }
 
+// Replace gives the vector stored under id a new value, as one step for a
+// search. An id the index does not hold is refused with ErrNotFound.
+func (a *IndexAdapter) Replace(id uint64, vector []float32) error {
+	return a.index.replace(id, vector)
+}
+
 // Delete removes a vector from the index by ID.
 func (a *IndexAdapter) Delete(id uint64) error {
 	return a.index.Delete(id)

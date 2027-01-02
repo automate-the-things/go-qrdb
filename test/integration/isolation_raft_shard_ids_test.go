@@ -73,9 +73,11 @@ func startShardIDsCluster(t *testing.T) *shardIDsCluster {
 	}
 
 	dataDirs := make([]string, 3)
+	logs := make([]*nodeLog, 3)
 	for i := range 3 {
 		dataDirs[i] = t.TempDir()
 		configPath := writeIsolationRaftConfig(t, t.TempDir(), peerAdminURLs)
+		logs[i] = &nodeLog{}
 		cmd := spawnNode(t, bin, []string{
 			"start",
 			"--config", configPath,
@@ -94,7 +96,7 @@ func startShardIDsCluster(t *testing.T) *shardIDsCluster {
 			"--tls-ca-file", ca.CertPath,
 			"--tls-cert-file", nodeCerts[i],
 			"--tls-key-file", nodeKeys[i],
-		}, &logWriter{t: t, prefix: fmt.Sprintf("[shard-ids-node%d] ", i+1)})
+		}, io.MultiWriter(&logWriter{t: t, prefix: fmt.Sprintf("[shard-ids-node%d] ", i+1)}, logs[i]))
 		t.Cleanup(func() {
 			killNode(t, cmd)
 		})
@@ -120,6 +122,7 @@ func startShardIDsCluster(t *testing.T) *shardIDsCluster {
 	sys := mtlsHTTPClient(t, ca, 15*time.Second)
 	createVolumePoolREST(t, sys, leaderPort, "default")
 	waitForVolumePoolReady(t, sys, leaderPort, "default", len(dataDirs), 60*time.Second)
+	waitForRaftTenantFeatures(t, logs)
 	adminKeyPEM, tBody, tStatus := createRaftTenant(t, sys, leaderPort, shardIDsTenantID, "Shard IDs Test Tenant")
 	if tStatus != http.StatusCreated && tStatus != http.StatusOK {
 		t.Fatalf("create tenant: status %d", tStatus)

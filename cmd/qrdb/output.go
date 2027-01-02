@@ -29,23 +29,37 @@ import (
 // os.Stdout but can be overridden in tests to capture output.
 var outputWriter io.Writer = os.Stdout
 
+// encodeJSON returns v as indented JSON, ending in a newline.
+func encodeJSON(v any) ([]byte, error) {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
 // printJSON marshals v to indented JSON and writes it to outputWriter.
 func printJSON(v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := encodeJSON(v)
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintln(outputWriter, string(data))
+	_, _ = outputWriter.Write(data)
 	return nil
+}
+
+// encodeYAML returns v as YAML.
+func encodeYAML(v any) ([]byte, error) {
+	return gocodecyaml.New[any]().Marshal(v)
 }
 
 // printYAML marshals v to YAML and writes it to outputWriter.
 func printYAML(v any) error {
-	data, err := gocodecyaml.New[any]().Marshal(v)
+	data, err := encodeYAML(v)
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprint(outputWriter, string(data))
+	_, _ = outputWriter.Write(data)
 	return nil
 }
 

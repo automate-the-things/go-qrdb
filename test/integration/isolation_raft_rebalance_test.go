@@ -88,6 +88,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -342,6 +343,7 @@ func runIsolationRaftRebalanceMove(t *testing.T, submitFromNonMember bool) {
 	// stormWatcher so the MOVE-triggered assertion below can inspect it.
 	// ---------------------------------------------------------------------
 	watchers := make([]*stormWatcher, 3)
+	logs := make([]*nodeLog, 3)
 	cmds := make([]*exec.Cmd, 3)
 	for i := range 3 {
 		args := []string{
@@ -364,7 +366,8 @@ func runIsolationRaftRebalanceMove(t *testing.T, submitFromNonMember bool) {
 			"--tls-key-file", nodeKeyPaths[i],
 		}
 		watchers[i] = newStormWatcher(t, fmt.Sprintf("[rebal-node%d] ", i+1))
-		cmd := spawnNode(t, bin, args, watchers[i])
+		logs[i] = &nodeLog{}
+		cmd := spawnNode(t, bin, args, io.MultiWriter(watchers[i], logs[i]))
 		cmds[i] = cmd
 		t.Cleanup(func() {
 			killNode(t, cmd)
@@ -396,6 +399,7 @@ func runIsolationRaftRebalanceMove(t *testing.T, submitFromNonMember bool) {
 
 	createVolumePoolREST(t, sysClient, leaderPort, "default")
 	waitForVolumePoolReady(t, sysClient, leaderPort, "default", len(dataDirs), 60*time.Second)
+	waitForRaftTenantFeatures(t, logs)
 
 	// ---------------------------------------------------------------------
 	// Tenant + role + user, mirroring TestIsolationRaft_Scale_Foundation.

@@ -101,6 +101,7 @@ func TestIsolationRaft_Scale_Foundation(t *testing.T) {
 	// Start 3-node cluster.
 	// ---------------------------------------------------------------------
 	cmds := make([]*exec.Cmd, 3)
+	logs := make([]*nodeLog, 3)
 	for i := range 3 {
 		args := []string{
 			"start",
@@ -121,7 +122,8 @@ func TestIsolationRaft_Scale_Foundation(t *testing.T) {
 			"--tls-cert-file", nodeCertPaths[i],
 			"--tls-key-file", nodeKeyPaths[i],
 		}
-		cmd := spawnNode(t, bin, args, &logWriter{t: t, prefix: fmt.Sprintf("[scale-node%d] ", i+1)})
+		logs[i] = &nodeLog{}
+		cmd := spawnNode(t, bin, args, io.MultiWriter(&logWriter{t: t, prefix: fmt.Sprintf("[scale-node%d] ", i+1)}, logs[i]))
 		cmds[i] = cmd
 		t.Cleanup(func() {
 			killNode(t, cmd)
@@ -153,6 +155,7 @@ func TestIsolationRaft_Scale_Foundation(t *testing.T) {
 
 	createVolumePoolREST(t, sysClient, leaderPort, "default")
 	waitForVolumePoolReady(t, sysClient, leaderPort, "default", len(dataDirs), 60*time.Second)
+	waitForRaftTenantFeatures(t, logs)
 
 	// ---------------------------------------------------------------------
 	// Tenant + role + user, mirroring TestIsolationRaft_EndToEnd.
@@ -670,6 +673,7 @@ func TestIsolationRaft_Scale_RestartSurvival(t *testing.T) {
 		configPaths[i] = writeIsolationRaftConfig(t, volumePoolDirs[i], peerAdminURLs)
 	}
 
+	logs := make([]*nodeLog, 3)
 	startCluster := func(tag string) []*exec.Cmd {
 		cmds := make([]*exec.Cmd, 3)
 		for i := range 3 {
@@ -692,7 +696,8 @@ func TestIsolationRaft_Scale_RestartSurvival(t *testing.T) {
 				"--tls-cert-file", nodeCertPaths[i],
 				"--tls-key-file", nodeKeyPaths[i],
 			}
-			cmd := spawnNode(t, bin, args, &logWriter{t: t, prefix: fmt.Sprintf("[scale-restart-node%d-%s] ", i+1, tag)})
+			logs[i] = &nodeLog{}
+			cmd := spawnNode(t, bin, args, io.MultiWriter(&logWriter{t: t, prefix: fmt.Sprintf("[scale-restart-node%d-%s] ", i+1, tag)}, logs[i]))
 			cmds[i] = cmd
 			t.Cleanup(func() {
 				killNode(t, cmd)
@@ -754,6 +759,7 @@ func TestIsolationRaft_Scale_RestartSurvival(t *testing.T) {
 
 	createVolumePoolREST(t, sysClient, leaderPort, "default")
 	waitForVolumePoolReady(t, sysClient, leaderPort, "default", len(dataDirs), 60*time.Second)
+	waitForRaftTenantFeatures(t, logs)
 
 	// ---------------------------------------------------------------------
 	// Tenant + role + user.

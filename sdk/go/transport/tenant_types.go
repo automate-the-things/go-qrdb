@@ -644,6 +644,39 @@ type TenantRegistration struct {
 	Effective string `json:"effective"`
 }
 
+// SetTenantEnrollmentRequest sets a tenant's enrollment settings. It changes
+// only the settings it names, and must name at least one.
+type SetTenantEnrollmentRequest struct {
+	TenantID string `json:"tenant_id"`
+	// EKRequired says whether device enrollment needs a TPM endorsement key;
+	// nil does not name the setting.
+	EKRequired *bool `json:"ek_required,omitempty"`
+	// EndorsementEnabled says whether a device may be enrolled by an
+	// administrator's endorsement; nil does not name the setting.
+	EndorsementEnabled *bool `json:"endorsement_enabled,omitempty"`
+}
+
+// TenantEnrollment is a tenant's enrollment settings as the server reports
+// them.
+type TenantEnrollment struct {
+	TenantID string `json:"tenant_id"`
+	// EKRequired is the stored value, or the default (true) when the tenant
+	// never set it.
+	EKRequired bool `json:"ek_required"`
+	// EKRequiredSet reports whether the tenant stored EKRequired.
+	EKRequiredSet bool `json:"ek_required_set"`
+	// EndorsementEnabled is the stored value, or the default (false) when the
+	// tenant never set it.
+	EndorsementEnabled bool `json:"endorsement_enabled"`
+	// EndorsementEnabledSet reports whether the tenant stored
+	// EndorsementEnabled.
+	EndorsementEnabledSet bool `json:"endorsement_enabled_set"`
+	// UpdatedAt and UpdatedBy describe the last change; zero when nothing is
+	// stored.
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+	UpdatedBy string    `json:"updated_by,omitempty"`
+}
+
 // TenantBarrierUnsealRequest unseals a tenant barrier with its credential
 // (the passphrase or key it was initialized with). A Shamir tenant barrier
 // refuses it: M share holders unseal it through TenantBarrierQuorumSubmit.

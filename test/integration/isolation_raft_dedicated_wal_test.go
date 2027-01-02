@@ -43,6 +43,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -89,6 +90,7 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 		configPaths[i] = writeIsolationRaftConfig(t, volumePoolDirs[i], peerAdminURLs)
 	}
 
+	logs := make([]*nodeLog, 3)
 	startCluster := func(tag string) []*exec.Cmd {
 		cmds := make([]*exec.Cmd, 3)
 		for i := range 3 {
@@ -111,7 +113,8 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 				"--tls-cert-file", nodeCertPaths[i],
 				"--tls-key-file", nodeKeyPaths[i],
 			}
-			cmd := spawnNode(t, bin, args, &logWriter{t: t, prefix: fmt.Sprintf("[node%d-%s] ", i+1, tag)})
+			logs[i] = &nodeLog{}
+			cmd := spawnNode(t, bin, args, io.MultiWriter(&logWriter{t: t, prefix: fmt.Sprintf("[node%d-%s] ", i+1, tag)}, logs[i]))
 			cmds[i] = cmd
 			t.Cleanup(func() {
 				killNode(t, cmd)
@@ -160,6 +163,7 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 
 	createVolumePoolREST(t, sysClient, leaderPort, "default")
 	waitForVolumePoolReady(t, sysClient, leaderPort, "default", len(dataDirs), 60*time.Second)
+	waitForRaftTenantFeatures(t, logs)
 
 	// ---------------------------------------------------------------------------
 	// Phase 2: tenant + role + user.

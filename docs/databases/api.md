@@ -16,7 +16,7 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded (`Client.Database()`) | `scp` permission |
 |---|---|---|---|---|---|---|
 | Create | `POST /v1/databases` | `DatabaseCreate` | `db.Create` | `qrdb_database_create` | `CreateDatabase` | `databases:create` (+ `create_raft` / `create_volume`) |
-| Get | `GET /v1/databases/{name}` | `DatabaseGet` | `db.Get` | `qrdb_database_get` | `GetDatabase` | `databases:read` |
+| Get | `GET /v1/databases/{name}`, `GET /v1/databases/{name}/info` | `DatabaseGet` | `db.Get` | `qrdb_database_get` | `GetDatabase` | `databases:read` |
 | List | `GET /v1/databases/list` | `DatabaseList` | `db.List` | `qrdb_database_list` | `ListDatabases` | `databases:list` |
 | Drop | `DELETE /v1/databases/{name}` | `DatabaseDrop` | `db.Drop` | `qrdb_database_drop` | `DropDatabase` | `databases:delete` |
 | Update protocol | `PATCH /v1/databases/{name}/protocol` | `DatabaseUpdateProtocol` | `db.UpdateProtocol` | `qrdb_database_update_protocol` | `UpdateDatabaseProtocol` | `databases:update` |
@@ -34,6 +34,10 @@ gRPC wire over a UDS, so its methods match the gRPC column.
 Fifteen capabilities, all present on all six transports. Update SQL settings
 is specified in [../row-locking/api.md](../row-locking/api.md); the compaction
 policy below and in [../key-value/engineering.md](../key-value/engineering.md).
+
+**A database named `list` is read at `GET /v1/databases/{name}/info`.** Both
+Get paths answer the same for every other name; `GET /v1/databases/list` is the
+listing. The Go SDK's `GetDatabase` over REST picks the path itself.
 
 **Update protocol and Update etcd change separate settings.** Update protocol
 sets `mysql` and `postgresql`, both on every call, and leaves the etcd setting
@@ -99,17 +103,35 @@ Shipped:
 ```json
 { "name": "billing", "backend": "raft",
   "dataDir": "<install-dir>/data/billing",
-  "mode": "distributed", "replicas": 3,
+  "replicas": 3,
   "protocol": { "mysql": false, "postgresql": true,
-                "etcd": { "enabled": false, "listenAddr": ":2379" } },
-  "barrier": { "enabled": true, "mode": "passphrase",
-               "secret": "correct horse battery" },
-  "connection": { "transport": "tcp", "address": "db2.example.com:63003" } }
+                "etcd": { "enabled": false, "listenAddr": ":2379" } } }
 ```
 
-Response — `DatabaseInfo`, which adds `tenantId`, `status`, `shardId`,
-`storageCodec` (absent for the node's default codec) and `dedicatedWal`. A
-Raft block reports no shard ID of its own: the database's is `shardId`.
+A database with a barrier is not replicated and has its own `dataDir`, which
+only the system tenant can set (see `DatabaseBarrierConfig` below):
+
+```json
+{ "name": "ledger", "backend": "pebble",
+  "dataDir": "<install-dir>/data/ledger",
+  "barrier": { "enabled": true, "mode": "passphrase",
+               "secret": "correct horse battery" } }
+```
+
+A request may also carry `tenantId`, as the Go SDK's `TenantDatabaseClient`
+sends it. The server accepts and discards it: the new database belongs to the
+caller's authenticated tenant, whatever tenant the request names. Only that
+spelling is accepted: `tenantID`, like any other member the request does not
+define, is refused with 400. The REST request has no `mode` and no
+`connection`; the Go SDK's REST client refuses a create that sets either,
+before sending, with a `transport.ConfigError` naming the field. A create that
+also carries a barrier passphrase over plain HTTP is refused with
+`BarrierSecretRequiresTLSError` instead.
+
+Response — `DatabaseInfo`, which adds `tenantId` (absent for a database of the
+system tenant), `status`, `shardId`, `storageCodec` (absent for the node's
+default codec) and `dedicatedWal`. A Raft block reports no shard ID of its
+own: the database's is `shardId`.
 `status` is `remote` on a node that does not hold a non-replicated database
 (OD-2): another node, the catalog record's `owner_node`, holds it, and this
 node forwards its requests there. The Go `database.DatabaseInfo` carries that
@@ -269,6 +291,13 @@ changes, and it is reported only as `DatabaseInfo.shardId`. gRPC reserves
 field 2 (`shard_id`) of `DatabaseRaftConfig`; on the JSON transports the key is
 not a field and is ignored. See
 [engineering.md](engineering.md#cluster-wide-shard-ids).
+
+On MCP, `qrdb_database_update_etcd` takes `enabled`, `listen_addr` and
+`etcd_advertise_urls` (array of strings, named as on `qrdb_database_create`).
+The update replaces the whole etcd configuration: an omitted `enabled` turns
+etcd off, an omitted `listen_addr` clears the listen address, and an omitted
+`etcd_advertise_urls` removes the advertised client URLs. With `enabled` true,
+`listen_addr` is required.
 
 On MCP the Raft configuration is flat tool arguments, reaching every field the
 other transports carry. `qrdb_database_create` names the top-level fields with
@@ -554,7 +583,7 @@ allow it `FailedPrecondition`.
 | A `secret` on a `shamir` create (`ShamirSecretNotAllowedError`) | 400 | `INVALID_ARGUMENT` |
 | A `shamir` create whose M-of-N is outside 2 <= `sharesRequired` <= `sharesTotal` <= 255 (`InvalidShamirSchemeError`), refused before anything is created | 400 | `INVALID_ARGUMENT` |
 | A holder operation on a database with no Shamir barrier (`NotShamirBarrierError`) | 409 | `FAILED_PRECONDITION` |
-| A `shamir` create on a node with no holder CA (`ShamirCustodyNotConfiguredError`) | 409 | `FAILED_PRECONDITION` |
+| A `shamir` create on a node with no share-holder custody configured (`ShamirCustodyNotConfiguredError`), refused before the database's directory or catalog record is written, and never reported as a create timeout | 409 | `FAILED_PRECONDITION` |
 | A holder enrolled past `sharesTotal` before initialization (`ceremony.HolderLimitReachedError`) | 409 | `FAILED_PRECONDITION` |
 | A holder unenrolled once the custody is initialized (`ceremony.ErrUnenrolInitialized`) | 409 | `FAILED_PRECONDITION` — revoke instead |
 | A holder registered or unenrolled, or custody initialized, while an initialization is in flight (`ceremony.ErrInitializationInProgress`) | 409 | `ABORTED` — retry |

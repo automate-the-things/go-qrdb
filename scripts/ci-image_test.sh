@@ -479,6 +479,27 @@ if [ "$rc" = 0 ] && [ ! -e "$D/state/tags/qrdb-ci-it_1111111111111111" ] &&
   grep -q 'kept qrdb-ci-it:4444444444444444, a running container uses it' "$D/err"; then
   ok "prune removes old CI images and keeps recent, running and foreign ones"
 else bad "prune removes old CI images and keeps recent, running and foreign ones (rc=$rc, left: $tags)"; cat "$D/err"; fi
+# 12a1. The daemon's client prints a tag time as Go does, with a fraction and a
+# zone name `date -d` refuses. An image built long ago and tagged an hour ago
+# is kept, whatever the zone; one tagged long ago, or never (the zero time),
+# goes.
+gotime() { TZ=$1 date -d "$2" "+%Y-%m-%d %H:%M:%S.26071985 %z $3"; }
+reset
+mkdir -p "$D/state/created" "$D/state/tagtime"
+tagimg qrdb-ci-it:1111111111111111 "$id_b"
+tagimg qrdb-ci-it:2222222222222222 "$id_c"
+tagimg qrdb-ci-it:3333333333333333 "$id_d"
+tagimg qrdb-ci-it:4444444444444444 "$id_e"
+for i in "$id_a" "$id_b" "$id_c" "$id_d" "$id_e"; do echo "$old" > "$D/state/created/${i#sha256:}"; done
+gotime UTC0 '-1 hour' UTC > "$D/state/tagtime/${id_b#sha256:}"
+gotime '<-03>3' '-1 hour' -03 > "$D/state/tagtime/${id_c#sha256:}"
+gotime UTC0 '-3 days' UTC > "$D/state/tagtime/${id_d#sha256:}"
+echo '0001-01-01 00:00:00 +0000 UTC' > "$D/state/tagtime/${id_e#sha256:}"
+run prune 24
+tags=$(ls "$D/state/tags" | tr '\n' ' ')
+if [ "$rc" = 0 ] && [ "$tags" = "qrdb-ci-it_1111111111111111 qrdb-ci-it_2222222222222222 " ]; then
+  ok "prune keeps an old image whose Go-format tag time is recent"
+else bad "prune keeps an old image whose Go-format tag time is recent (rc=$rc, left: $tags)"; cat "$D/err"; fi
 # 12a2. Codex P1 (lane-verify): another job moves a shared tag to a fresh
 # image between prune's check and its removal. prune removes the old image
 # by its checked ID; the fresh image and the tag that now names it survive.

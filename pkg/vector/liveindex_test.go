@@ -15,6 +15,7 @@ package vector
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/vector/hnsw"
@@ -173,6 +174,56 @@ func TestHNSWLiveIndex_UpsertDeleteSearchMarshalRoundTrip(t *testing.T) {
 		if got := restored.Count(); got != 1 {
 			t.Fatalf("Count after Unmarshal = %d, want 1", got)
 		}
+	}
+}
+
+// TestHNSWLiveIndex_UpsertOfAStoredVectorHidesNothing overwrites the only
+// vector of an index while searches run. Every search finds it, and the last
+// one by its last value.
+func TestHNSWLiveIndex_UpsertOfAStoredVectorHidesNothing(t *testing.T) {
+	const upserts = 500
+
+	rec := NamespaceRecord{Dimension: 2, DistanceMetric: DistanceEuclidean, IndexType: IndexHNSW}
+	idx, err := NewLiveIndex("ns", rec)
+	if err != nil {
+		t.Fatalf("NewLiveIndex: %v", err)
+	}
+	if err := idx.Upsert(1, []float32{0, 0}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	done := make(chan struct{})
+	missed := make(chan error, 1)
+	go func() {
+		defer close(missed)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if hits, err := idx.Search([]float32{0, 0}, 1); err != nil || len(hits) != 1 {
+				missed <- fmt.Errorf("a search found %d vectors, error = %w", len(hits), err)
+				return
+			}
+		}
+	}()
+	for n := range upserts {
+		if err := idx.Upsert(1, []float32{float32(n), 0}); err != nil {
+			t.Errorf("Upsert: %v", err)
+		}
+	}
+	close(done)
+	if err := <-missed; err != nil {
+		t.Error(err)
+	}
+
+	hits, err := idx.Search([]float32{upserts - 1, 0}, 1)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 1 || hits[0] != (IndexHit{ID: 1}) {
+		t.Errorf("Search for the last value = %+v, want vector 1 at distance 0", hits)
 	}
 }
 
