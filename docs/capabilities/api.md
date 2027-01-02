@@ -1,6 +1,6 @@
 # Capabilities — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Transport Matrix
@@ -41,7 +41,7 @@ TTL (`pending-user-ttl`).
 
 `wireVersion` (protobuf `uint32 wire_version = 21` in `CapabilitiesResponse`,
 JSON `wireVersion`, always present) is the revision of the wire protocol the
-node speaks: a monotonic unsigned integer, currently `1`, the value of
+node speaks: a monotonic unsigned integer, currently `2`, the value of
 `capabilities.WireVersion`. It is bumped by one only on a breaking change to a
 wire schema: a `.proto` message, field or service, or the capabilities, REST or
 MCP JSON. An additive change (a new field, message or method) keeps it. Every
