@@ -1,6 +1,6 @@
 # Shamir Custody — API
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Every capability below is served on all six transports with the same
@@ -110,7 +110,7 @@ complete answers like `InitComplete`, `admin_pending` included.
 
 The completion answers with the holder certificates the init issued, and with
 `admin_pending` on every transport: the JSON field `admin_pending` on REST,
-QUIC and MCP, omitted when false, and field 10, `admin_pending`, of
+QUIC and MCP (QUIC omits it when false), and field 10, `admin_pending`, of
 `TenantBarrierInitResponse` on gRPC and Unix. When it is set,
 `qrdb tenant barrier-init` prints an `AdminPending:` line, and under
 `--output json` it carries `admin_pending: true`.
@@ -151,7 +151,8 @@ request.
 
 ## Schemas
 
-Enrolment request (JSON names; the protobuf fields match):
+Enrolment request (JSON names; the protobuf fields match, except that a
+factor's `params` is `params_json`, the same JSON as bytes):
 
 ```json
 {
@@ -244,7 +245,10 @@ Start rekey: `{"domain": "unseal", "threshold": 3, "policy": "any-enrolled",
 the open round: `domain`, `op`, `required`, `submitted`, `expires_at`,
 `new_threshold`, `policy`, `remove`.
 
-Shamir initialization: `{"threshold": 3, "total_shares": 5, "policy":
+Shamir initialization is refused with FailedPrecondition
+(`service.SystemBarrierInitRefusedError`) on a node that has a ceremony
+service, which `qrdbd` always has: `qrdb init` initializes that barrier.
+Elsewhere the request is `{"threshold": 3, "total_shares": 5, "policy":
 "designated"}`; the response is share-free, `{"threshold": 3, "total_shares":
 5, "share_count": 5}`. `total_shares` must equal the number of enrolled
 unseal-domain holders. Optional `so_pin` / `user_pin` provision the PIN
@@ -263,13 +267,14 @@ one classification table every transport renders (`pkg/api/errclass`):
 | PermissionDenied | 403 | `PERMISSION_DENIED` | factor proof failed; factor not admitted by the policy; holder not in roster or being revoked; share index not the holder's; certificate mismatch; self-enrolment; reconstructed key fails to open the blob (`ErrUnsealKeyMismatch`) |
 | NotFound | 404 | `NOT_FOUND` | unknown holder; no pending share; unknown factor |
 | AlreadyExists | 409 | `ALREADY_EXISTS` | holder already submitted to this round; duplicate username or key; a round already in progress |
-| FailedPrecondition | 409 | `FAILED_PRECONDITION` | no round open; round expired; share already claimed; revocation would leave fewer holders than the threshold; roster missing; no verifier or CA; a rolled-back initialization awaiting a restart (`ErrRestartRequired`); a holder registered while the initialized barrier is sealed (`ErrRegistrationWhileSealed`); a holder registered past a database barrier's N before initialization (`HolderLimitReachedError`) |
+| FailedPrecondition | 409 | `FAILED_PRECONDITION` | no round open for a `rekey` submission, an expired one included; share already claimed; revocation would leave fewer holders than the threshold; roster missing; no verifier or CA; a Shamir initialization on a node with a ceremony service (`SystemBarrierInitRefusedError`); a rolled-back initialization awaiting a restart (`ErrRestartRequired`); a holder registered while the initialized barrier is sealed (`ErrRegistrationWhileSealed`); a holder registered past a database barrier's N before initialization (`HolderLimitReachedError`) |
 | Gone | 410 | `FAILED_PRECONDITION` | the envelope outlived its claim window and was destroyed (`ceremony.ErrShareExpired`); only a rekey deals a new one |
 | PreconditionFailed | 412 | `FAILED_PRECONDITION` | no PIN backend is configured (`pin.ErrBackendNotConfigured`); rekey start or revocation before an SO PIN is provisioned (`pin.ErrPINNotSet`) |
 | Unprocessable | 422 | `FAILED_PRECONDITION` | a Shamir barrier unsealed or sealed by one caller instead of its quorum; no ceremony service configured; too few officers |
 | ResourceExhausted | 429 | `RESOURCE_EXHAUSTED` | the SO PIN check locked out after repeated failures (`pin.SOPINLockedError`); quorum challenges requested, or shares submitted, faster than the caller's throttle allows (`QuorumRateLimitedError`). Both carry the wait as REST `Retry-After`, a gRPC / Unix `google.rpc.RetryInfo` status detail, MCP `retry_after_seconds` in the error envelope, and a `google.rpc.RetryInfo` detail in the QUIC error frame's payload |
 | Aborted | 409 | `ABORTED` | the roster was replaced while the submission or rekey was prepared (`StaleRosterError`); a holder registered or unenrolled, or a second initialization, while the barrier is being initialized or its recovery key generated (`ErrInitializationInProgress`); retry |
 | Unauthenticated | 401 | `UNAUTHENTICATED` | a claim over a connection without a verified client certificate (`service.ClientCertRequiredError`) |
+| Unavailable | 503 | `UNAVAILABLE` | the barrier is sealed and the operation needs it unsealed (`seal.ErrSealed`); a claim while the client trust state cannot be read (`auth.TrustStateUnavailableError`) |
 | Internal | 500 | `INTERNAL` | an initialization whose distribution failed could not be rolled back (`ShamirInitRollbackError`) |
 
 QUIC and MCP carry the gRPC code name, and the embedded transport returns

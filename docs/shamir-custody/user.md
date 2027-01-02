@@ -1,6 +1,6 @@
 # Shamir Custody — User Guide
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-10-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 M-of-N custody means no one person can open the database alone. This guide is
@@ -170,8 +170,8 @@ qrdb barrier quorum submit --domain recovery --op recover --username frank \
 ```
 
 On a barrier with seal strategy `none` there is no root key to protect. The
-recovery key wraps a random key, the generate result says
-`no_encryption: true`, and the `none` strategy accepts any reconstructed key.
+recovery key wraps a random key, the node logs a warning when it generates
+one, and the `none` strategy accepts any reconstructed key.
 A recover there is therefore authorised only by the holders' verified
 submissions and the ceremony's own checks (roster, factor, threshold), never
 by the key the shares rebuild. Such recovery keys last until encryption is
@@ -205,7 +205,7 @@ A database with its own Shamir barrier has the same commands under
 | `claim` refused: certificate | the connection is not presenting your enrolled certificate |
 | `claim` refused: already claimed / expired | claims are once only; ask for a rekey |
 | submission refused: already submitted | you are already counted in this round |
-| submission refused: factor not admitted | use your designated factor, or ask for a rekey to `any-enrolled` |
-| submission refused: not in roster / revoked | you are not a holder of the current share set |
-| round expired | a round lasts 15 minutes by default; submit again |
-| revocation refused | the remaining holders could not meet the threshold; lower it or enrol a holder first |
+| submission refused: share holder authentication failed | the factor's answer is wrong, the policy does not admit the factor, or you are not a holder of the current share set. Use your designated factor, or ask for a rekey to `any-enrolled` |
+| submission refused: being revoked | the open rekey round removes you |
+| the count of submitted shares started again | a round lasts 15 minutes by default, then its shares are discarded; every holder submits again. An expired rekey must be started again |
+| revocation refused | the remaining holders could not meet the current threshold. First complete a rekey that lowers it or adds a holder, then revoke |
