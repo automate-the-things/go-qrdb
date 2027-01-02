@@ -57,8 +57,9 @@ const (
 var (
 	errNoTLSConfig = errors.New("l4relay: no TLS configuration to dial with")
 	errNoHandler   = errors.New("l4relay: no handler for accepted tunnels")
-	errNoPeerCert  = errors.New("no client certificate")
+	errNoPeerCert  = errors.New("no certificate")
 	errNoClusterCA = errors.New("no cluster CA to verify it against")
+	errNoOwnCert   = errors.New("l4relay: this node presented no certificate, so the cluster's trust domain is not known")
 )
 
 // headerError reports a header that cannot be sent or was not accepted.
@@ -193,6 +194,10 @@ func decodeHeader(body []byte) (Header, error) {
 // returned, which carries the client's bytes from its first one on and can be
 // half-closed with CloseWrite.
 //
+// Nothing of h is sent before the peer is proven to be a node of this node's
+// cluster: its certificate chains to cfg.RootCAs and names a node in the trust
+// domain of the certificate this node presented.
+//
 // The serving node sends no acknowledgement: one that refuses the peer or the
 // header closes the connection, which the caller sees at its first read.
 func Dial(ctx context.Context, addr string, cfg *tls.Config, h Header) (net.Conn, error) {
@@ -206,27 +211,52 @@ func Dial(ctx context.Context, addr string, cfg *tls.Config, h Header) (net.Conn
 	dialCfg := cfg.Clone()
 	dialCfg.NextProtos = slices.Clone(Protocols)
 	dialCfg.MinVersion = tls.VersionTLS13
+	// A resumed connection does not report the certificate this node presented.
+	dialCfg.ClientSessionCache = nil
 
 	dialer := &tls.Dialer{Config: dialCfg}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("l4relay: dial serving node: %w", err)
 	}
-	if err := sendHeader(ctx, conn, head); err != nil {
-		_ = conn.Close()
+	opened := false
+	defer func() {
+		if !opened {
+			_ = conn.Close()
+		}
+	}()
+	tlsConn, ok := conn.(*tls.Conn)
+	if !ok {
+		return nil, &peerError{err: errNoPeerCert}
+	}
+	cs := tlsConn.ConnectionState()
+	if err := checkNegotiated(cs); err != nil {
 		return nil, err
 	}
+	if len(cs.LocalCertificate) == 0 {
+		return nil, errNoOwnCert
+	}
+	own, err := x509.ParseCertificate(cs.LocalCertificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("l4relay: this node's certificate: %w", err)
+	}
+	self, err := spiffe.NodeFromCert(own, "")
+	if err != nil {
+		return nil, fmt.Errorf("l4relay: this node's certificate: %w", err)
+	}
+	if _, err := verifyNode(cs, dialCfg.RootCAs, self.TrustDomain, x509.ExtKeyUsageServerAuth); err != nil {
+		return nil, &peerError{err: err}
+	}
+	if err := sendHeader(ctx, conn, head); err != nil {
+		return nil, err
+	}
+	opened = true
 	return conn, nil
 }
 
-// sendHeader writes head on a connection Dial opened, once it is known to
-// speak the tunnel's protocol, and gives up when ctx ends.
+// sendHeader writes head on a connection Dial opened and gives up when ctx
+// ends.
 func sendHeader(ctx context.Context, conn net.Conn, head []byte) error {
-	if tc, ok := conn.(*tls.Conn); ok {
-		if err := checkNegotiated(tc.ConnectionState()); err != nil {
-			return err
-		}
-	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetWriteDeadline(time.Now()) })
 	_, err := conn.Write(head)
 	if !stop() {
@@ -307,26 +337,38 @@ func (s *Server) ServeConn(ctx context.Context, conn *tls.Conn) error {
 // and not revoked. A user's certificate from the same CA names no node, and a
 // tenant's CA can sign a node identity but not under the cluster CA.
 func (s *Server) checkPeer(ctx context.Context, cs tls.ConnectionState) error {
-	if len(cs.PeerCertificates) == 0 {
-		return errNoPeerCert
-	}
-	if s.ClusterCAs == nil {
-		return errNoClusterCA
-	}
-	leaf := cs.PeerCertificates[0]
-	if _, err := leaf.Verify(x509.VerifyOptions{
-		Roots:     s.ClusterCAs,
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}); err != nil {
-		return err
-	}
-	if _, err := spiffe.NodeFromCert(leaf, s.TrustDomain); err != nil {
+	leaf, err := verifyNode(cs, s.ClusterCAs, s.TrustDomain, x509.ExtKeyUsageClientAuth)
+	if err != nil {
 		return err
 	}
 	if s.CheckRevocation != nil {
 		return s.CheckRevocation(ctx, leaf)
 	}
 	return nil
+}
+
+// verifyNode proves the peer of cs is a node of trustDomain: it presented a
+// certificate that chains to roots, is valid for usage and carries a node
+// identity of that domain. It returns that certificate.
+func verifyNode(cs tls.ConnectionState, roots *x509.CertPool, trustDomain string, usage x509.ExtKeyUsage) (*x509.Certificate, error) {
+	if len(cs.PeerCertificates) == 0 {
+		return nil, errNoPeerCert
+	}
+	// Verify would take the system's roots for a nil pool.
+	if roots == nil {
+		return nil, errNoClusterCA
+	}
+	leaf := cs.PeerCertificates[0]
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:     roots,
+		KeyUsages: []x509.ExtKeyUsage{usage},
+	}); err != nil {
+		return nil, err
+	}
+	if _, err := spiffe.NodeFromCert(leaf, trustDomain); err != nil {
+		return nil, err
+	}
+	return leaf, nil
 }
 
 // splice copies each connection into the other until both directions have
