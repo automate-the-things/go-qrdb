@@ -135,6 +135,29 @@ func TestServer_L4RelayProtocolReachesTheTunnel(t *testing.T) {
 	}
 }
 
+// TestServer_L4RelayTunnelOutlivesItsAdmission pins that the time the relay
+// gives a peer to open a tunnel does not bound the tunnel: once it has passed,
+// bytes still arrive in both directions.
+func TestServer_L4RelayTunnelOutlivesItsAdmission(t *testing.T) {
+	t.Parallel()
+	// What l4relay gives a peer to open a tunnel, and a margin.
+	const admission = 10*time.Second + 500*time.Millisecond
+
+	listener, peer, pool := l4RelayTLS(t)
+	srv := startL4RelayServer(t, listener, &l4relay.Server{
+		ClusterCAs: pool, TrustDomain: l4RelayTestTrustDomain,
+		Handle: func(_ context.Context, _ l4relay.Header, conn net.Conn) { _, _ = io.Copy(conn, conn) },
+	})
+	conn, err := l4relay.Dial(t.Context(), srv.Addr(), peer, l4RelayHeader())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	requireL4TunnelEchoes(t, conn, "before")
+	// The tunnel was admitted before its first echo, so its bound has passed
+	// when this has.
+	<-time.After(admission)
+	requireL4TunnelEchoes(t, conn, "after")
+}
+
 // TestServer_L4RelayPeerThatIsNoNodeRefused pins that the listener's relay
 // refuses a peer without a node's certificate, which its handshake accepts.
 func TestServer_L4RelayPeerThatIsNoNodeRefused(t *testing.T) {
