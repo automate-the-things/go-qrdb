@@ -573,6 +573,30 @@ func TestHandleTS_UnreadableQueryString(t *testing.T) {
 			called = true
 			return nil, nil
 		},
+		writeFn: func(context.Context, string, float64, time.Time, map[string]string) error {
+			called = true
+			return nil
+		},
+		writePointFn: func(context.Context, *timeseries.DataPoint) error {
+			called = true
+			return nil
+		},
+		writeBatchFn: func(context.Context, []timeseries.DataPoint) error {
+			called = true
+			return nil
+		},
+		setRetentionFn: func(string, *timeseries.RetentionPolicy) error {
+			called = true
+			return nil
+		},
+		applyRetentionFn: func(context.Context, string, time.Time) error {
+			called = true
+			return nil
+		},
+		getRetentionFn: func(string) (*timeseries.RetentionPolicy, error) {
+			called = true
+			return &timeseries.RetentionPolicy{}, nil
+		},
 	})
 	const bounds = "metric=cpu&start_ns=0&end_ns=10"
 	for name, tc := range map[string]struct{ method, path, rawQuery, body string }{
@@ -585,6 +609,12 @@ func TestHandleTS_UnreadableQueryString(t *testing.T) {
 		"query, tag without a value":        {http.MethodGet, "/ts/query", bounds + "&tags=env", ""},
 		"aggregate, bad escape":             {http.MethodGet, "/ts/aggregate", bounds + "&function=sum&interval_ns=1&consistency=%zz", ""},
 		"metrics, bad escape in the prefix": {http.MethodGet, "/ts/metrics", "prefix=%zz", ""},
+		"write, bad escape":                 {http.MethodPost, "/ts/write", "x=%zz", `{"metric":"cpu","value":1,"timestamp":1}`},
+		"write, semicolon":                  {http.MethodPost, "/ts/write", "x=a;b", `{"metric":"cpu","value":1,"timestamp":1}`},
+		"write batch, bad escape":           {http.MethodPost, "/ts/write-batch", "x=%zz", `{"points":[{"metric":"cpu","value":1,"timestamp":1}]}`},
+		"write point, bad escape":           {http.MethodPost, "/ts/write-point", "x=%zz", `{"metric":"cpu","value":1,"timestamp":1}`},
+		"set retention, bad escape":         {http.MethodPut, "/ts/series/cpu/retention", "x=%zz", `{"duration_ns":1}`},
+		"get retention, bad escape":         {http.MethodGet, "/ts/series/cpu/retention", "x=%zz", ""},
 		"rich query, bad escape":            {http.MethodPost, "/ts/query-rich", "consistency=%zz", `{"metric":"cpu","start_ns":1,"end_ns":2}`},
 	} {
 		t.Run(name, func(t *testing.T) {
