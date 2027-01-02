@@ -14,16 +14,20 @@
 package encfs
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/algparams"
 )
 
 const (
 	headerMagic     = "QENC"
-	headerVersion   = 1
+	headerVersion   = 2
 	fixedHeaderSize = 64
 
 	offMagic         = 0
@@ -69,8 +73,9 @@ var (
 	// the caller passes a nil barrier reference.
 	ErrNilBarrier = errors.New("encfs: barrier is nil")
 
-	// ErrCorruptDEK is returned when the unwrapped DEK is not exactly
-	// dekSize bytes, indicating tampering or wrong-barrier mismatch.
+	// ErrCorruptDEK is returned when what the barrier unwraps is too short
+	// for a DEK of dekSize bytes with its flags and algorithm header,
+	// indicating tampering or wrong-barrier mismatch.
 	ErrCorruptDEK = errors.New("encfs: unwrapped DEK has unexpected length")
 )
 
@@ -81,8 +86,61 @@ type header struct {
 	Version    uint8
 	Flags      uint8
 	BlockSize  uint32
+	Algorithms algorithmHeader
 	WrappedDEK []byte
 	DEK        [dekSize]byte
+}
+
+// algorithmHeader is the algorithm header of one file: the algorithms it
+// names and its stored bytes, which every block's additional data starts with.
+type algorithmHeader struct {
+	algparams.Header
+	stored []byte
+}
+
+// newAlgorithmHeader returns the algorithm header a new file carries for alg.
+func newAlgorithmHeader(alg algparams.Header) (algorithmHeader, error) {
+	stored, err := alg.MarshalBinary()
+	if err != nil {
+		return algorithmHeader{}, fmt.Errorf("encfs: %w", err)
+	}
+	if err := checkAlgorithmHeaderSize(len(stored)); err != nil {
+		return algorithmHeader{}, err
+	}
+	return algorithmHeader{Header: alg, stored: stored}, nil
+}
+
+// checkAlgorithmHeaderSize refuses an algorithm header of n bytes that does
+// not fit the reserved bytes. Identifiers are names, so its size varies.
+func checkAlgorithmHeaderSize(n int) error {
+	if n > lenReserved {
+		return fmt.Errorf("%w: %w", ErrInvalidHeader, &algparams.MalformedHeaderError{
+			Reason: strconv.Itoa(n) + " bytes do not fit the " + strconv.Itoa(lenReserved) + " bytes reserved for it",
+		})
+	}
+	return nil
+}
+
+// readAlgorithmHeader reads the algorithm header at the start of the reserved
+// bytes. It authenticates nothing: readHeader compares it with the copy sealed
+// with the DEK. The bytes after it must be zero.
+func readAlgorithmHeader(reserved []byte) (algorithmHeader, error) {
+	alg, rest, err := algparams.Parse(reserved)
+	var unsupported *algparams.UnsupportedAlgorithmError
+	if errors.As(err, &unsupported) {
+		return algorithmHeader{}, fmt.Errorf("encfs: %w", err)
+	}
+	if err != nil {
+		return algorithmHeader{}, fmt.Errorf("%w: %w", ErrInvalidHeader, err)
+	}
+	for _, b := range rest {
+		if b != 0 {
+			return algorithmHeader{}, fmt.Errorf("%w: %w", ErrInvalidHeader, &algparams.MalformedHeaderError{
+				Reason: "the reserved bytes after it are not zero",
+			})
+		}
+	}
+	return algorithmHeader{Header: alg, stored: bytes.Clone(reserved[:len(reserved)-len(rest)])}, nil
 }
 
 // newHeader generates a fresh per-file header by sampling a random DEK
@@ -103,15 +161,20 @@ func newHeaderWithFlags(barrier barrierKEK, flags uint8) (*header, error) {
 	if barrier == nil {
 		return nil, ErrNilBarrier
 	}
+	alg, err := newAlgorithmHeader(algparams.Header{AEAD: algparams.AES256GCM})
+	if err != nil {
+		return nil, err
+	}
 	h := &header{
-		Version:   headerVersion,
-		Flags:     flags,
-		BlockSize: BlockSize,
+		Version:    headerVersion,
+		Flags:      flags,
+		BlockSize:  BlockSize,
+		Algorithms: alg,
 	}
 	if _, err := rand.Read(h.DEK[:]); err != nil {
 		return nil, err
 	}
-	wrapped, err := barrier.Encrypt(wrappedDEKPlaintext(h.DEK[:], flags))
+	wrapped, err := barrier.Encrypt(wrappedDEKPlaintext(h.DEK[:], flags, alg.stored))
 	if err != nil {
 		return nil, err
 	}
@@ -122,17 +185,18 @@ func newHeaderWithFlags(barrier barrierKEK, flags uint8) (*header, error) {
 	return h, nil
 }
 
-// wrappedDEKPlaintext is what the barrier seals into the header: the DEK
-// alone for the fixed-size block layout, the DEK followed by the flags byte
-// for any other. The header's flags byte is plaintext; sealing it with the
-// DEK makes the layout discriminator authentic, so a fixed-size log whose
+// wrappedDEKPlaintext is what the barrier seals into the header: the DEK, the
+// flags byte, then the algorithm header. The header's own flags byte and
+// algorithm header are plaintext, and the barrier takes no additional data;
+// sealing a copy with the DEK makes both authentic. So a fixed-size log whose
 // flag is flipped on is never read as an empty framed log (and overwritten),
-// nor a framed log whose flag is flipped off as fixed-size blocks.
-func wrappedDEKPlaintext(dek []byte, flags uint8) []byte {
-	if flags == 0 {
-		return append([]byte(nil), dek...)
-	}
-	return append(append(make([]byte, 0, len(dek)+1), dek...), flags)
+// nor a framed log whose flag is flipped off as fixed-size blocks, and no
+// block is opened under an algorithm other than the one it was sealed with.
+func wrappedDEKPlaintext(dek []byte, flags uint8, algorithms []byte) []byte {
+	out := make([]byte, 0, len(dek)+1+len(algorithms))
+	out = append(out, dek...)
+	out = append(out, flags)
+	return append(out, algorithms...)
 }
 
 // HeaderLayoutMismatchError reports a header whose plaintext flags byte
@@ -169,8 +233,9 @@ func (h *header) marshal() []byte {
 	binary.LittleEndian.PutUint16(buf[offHeaderSize:], uint16(h.totalSize()))
 	binary.LittleEndian.PutUint32(buf[offBlockSize:], h.BlockSize)
 	binary.LittleEndian.PutUint32(buf[offWrappedDEKLen:], uint32(len(h.WrappedDEK)))
-	// reserved bytes [offReserved : offReserved+lenReserved] are
-	// already zero from make.
+	// The algorithm header starts the reserved bytes and fits them
+	// (newAlgorithmHeader); the rest are already zero from make.
+	copy(buf[offReserved:offReserved+lenReserved], h.Algorithms.stored)
 	copy(buf[fixedHeaderSize:], h.WrappedDEK)
 	return buf
 }
@@ -215,10 +280,15 @@ func readHeader(r io.Reader, barrier barrierKEK) (*header, error) {
 		// sizing arithmetic in this build assumes the constant.
 		return nil, ErrInvalidHeader
 	}
+	alg, err := readAlgorithmHeader(fixed[offReserved : offReserved+lenReserved])
+	if err != nil {
+		return nil, err
+	}
 	h := &header{
 		Version:    fixed[offVersion],
 		Flags:      fixed[offFlags],
 		BlockSize:  blockSize,
+		Algorithms: alg,
 		WrappedDEK: make([]byte, wrappedLen),
 	}
 	if _, err := io.ReadFull(r, h.WrappedDEK); err != nil {
@@ -231,19 +301,17 @@ func readHeader(r io.Reader, barrier barrierKEK) (*header, error) {
 	if err != nil {
 		return nil, err
 	}
-	var sealedFlags uint8
-	switch len(plaintext) {
-	case dekSize:
-	case dekSize + 1:
-		sealedFlags = plaintext[dekSize]
-		if sealedFlags == 0 {
-			return nil, ErrCorruptDEK
-		}
-	default:
+	if len(plaintext) <= dekSize+1 {
+		// Shorter than the DEK, the flags and any algorithm header.
 		return nil, ErrCorruptDEK
 	}
-	if sealedFlags != h.Flags {
+	if sealedFlags := plaintext[dekSize]; sealedFlags != h.Flags {
 		return nil, &HeaderLayoutMismatchError{HeaderFlags: h.Flags, SealedFlags: sealedFlags}
+	}
+	if !bytes.Equal(plaintext[dekSize+1:], h.Algorithms.stored) {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidHeader, &algparams.MalformedHeaderError{
+			Reason: "it disagrees with the copy sealed with the DEK",
+		})
 	}
 	copy(h.DEK[:], plaintext[:dekSize])
 	return h, nil

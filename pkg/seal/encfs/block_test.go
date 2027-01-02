@@ -26,7 +26,7 @@ func freshBlockCrypto(t *testing.T) *blockCrypto {
 	if _, err := rand.Read(dek[:]); err != nil {
 		t.Fatalf("rand: %v", err)
 	}
-	c, err := newBlockCrypto(dek[:])
+	c, err := newBlockCrypto(defaultAlgorithms(t), dek[:])
 	if err != nil {
 		t.Fatalf("newBlockCrypto: %v", err)
 	}
@@ -35,7 +35,7 @@ func freshBlockCrypto(t *testing.T) *blockCrypto {
 
 func TestBlockCrypto_NewRequires32ByteDEK(t *testing.T) {
 	for _, n := range []int{0, 1, 16, 31, 33, 64} {
-		if _, err := newBlockCrypto(make([]byte, n)); !errors.Is(err, ErrDEKWrongLength) {
+		if _, err := newBlockCrypto(defaultAlgorithms(t), make([]byte, n)); !errors.Is(err, ErrDEKWrongLength) {
 			t.Errorf("len=%d error = %v, want ErrDEKWrongLength", n, err)
 		}
 	}
