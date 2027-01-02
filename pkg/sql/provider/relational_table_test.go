@@ -18,6 +18,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/rowlock"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/catalog"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -1220,6 +1222,17 @@ func TestRowMatchesRange_AllTypes(t *testing.T) {
 		{"lessOrEqualOrNull/atBound", lessOrEqualOrNullExpr(int32(10), typ), int32(10), true},
 		{"lessOrEqualOrNull/above", lessOrEqualOrNullExpr(int32(10), typ), int32(11), false},
 		{"lessOrEqualOrNull/null", lessOrEqualOrNullExpr(int32(10), typ), nil, true},
+		{"empty/null", sqle.EmptyRangeColumnExpr(typ), nil, false},
+		{"all/null", sqle.AllRangeColumnExpr(typ), nil, true},
+		{"notNull/null", sqle.NotNullRangeColumnExpr(typ), nil, false},
+		{"notNull/nonNull", sqle.NotNullRangeColumnExpr(typ), int32(5), true},
+		{"greaterThan/null", sqle.GreaterThanRangeColumnExpr(int32(5), typ), nil, false},
+		{"greaterOrEqual/null", sqle.GreaterOrEqualRangeColumnExpr(int32(5), typ), nil, false},
+		{"lessThan/null", sqle.LessThanRangeColumnExpr(int32(10), typ), nil, false},
+		{"lessThan/below", sqle.LessThanRangeColumnExpr(int32(10), typ), int32(9), true},
+		{"lessOrEqual/null", sqle.LessOrEqualRangeColumnExpr(int32(10), typ), nil, false},
+		{"closedClosed/null", sqle.ClosedRangeColumnExpr(int32(5), int32(10), typ), nil, false},
+		{"openOpen/null", sqle.OpenRangeColumnExpr(int32(5), int32(10), typ), nil, false},
 	}
 
 	for _, tc := range tests {
@@ -1229,6 +1242,203 @@ func TestRowMatchesRange_AllTypes(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// nullRangeRows holds a NULL in the first, the second and both columns of
+// the compound index (a, v), and no two equal non-NULL values of v, so every
+// index shape below accepts it.
+const nullRangeRows = "(1,'x','a'), (2,'x',NULL), (3,'x','c'), (4,'x',''), " +
+	"(5,NULL,'d'), (6,'y',NULL), (7,NULL,NULL), (8,'y','m')"
+
+// TestIndexRange_NullMatchesOnlyRangesThatIncludeNull runs each condition
+// over a table without a secondary index, where the engine applies it, and
+// over every index shape, where LookupPartitions alone answers it.
+func TestIndexRange_NullMatchesOnlyRangesThatIncludeNull(t *testing.T) {
+	ids := func(want ...int64) []any {
+		out := make([]any, len(want))
+		for i, id := range want {
+			out[i] = id
+		}
+		return out
+	}
+	conditions := []struct {
+		where string
+		want  []any
+	}{
+		{"v IS NOT NULL", ids(1, 3, 4, 5, 8)},
+		{"v > ''", ids(1, 3, 5, 8)},
+		{"v >= ''", ids(1, 3, 4, 5, 8)},
+		{"v > 'a'", ids(3, 5, 8)},
+		{"v >= 'c'", ids(3, 5, 8)},
+		{"v < 'c'", ids(1, 4)},
+		{"v <= 'c'", ids(1, 3, 4)},
+		{"v BETWEEN 'a' AND 'c'", ids(1, 3)},
+		{"v <> 'c'", ids(1, 4, 5, 8)},
+		{"v IS NULL", ids(2, 6, 7)},
+		{"v < 'c' OR v IS NULL", ids(1, 2, 4, 6, 7)},
+		{"v <= 'c' OR v IS NULL", ids(1, 2, 3, 4, 6, 7)},
+		{"v > 'c' OR v IS NULL", ids(2, 5, 6, 7, 8)},
+		{"a = 'x' AND v IS NOT NULL", ids(1, 3, 4)},
+		{"a = 'x' AND v > ''", ids(1, 3)},
+		{"a = 'x' AND v >= 'a'", ids(1, 3)},
+		{"a = 'x' AND v <> 'a'", ids(3, 4)},
+		{"a > 'w'", ids(1, 2, 3, 4, 6, 8)},
+		{"a > 'w' AND v > 'b'", ids(3, 8)},
+		{"a IS NOT NULL AND v IS NULL", ids(2, 6)},
+	}
+	tables := []struct{ name, index string }{
+		{"without index", ""},
+		{"unique", ", UNIQUE KEY k (v)"},
+		{"non-unique", ", KEY k (v)"},
+		{"compound", ", KEY k (a, v)"},
+		{"compound unique", ", UNIQUE KEY k (a, v)"},
+	}
+
+	for _, tbl := range tables {
+		t.Run(tbl.name, func(t *testing.T) {
+			prov := compositeIndexProvider(t, newDDLHarness(), "shop",
+				"CREATE TABLE u (id BIGINT PRIMARY KEY, a VARCHAR(16) NULL, v VARCHAR(16) NULL"+tbl.index+")",
+				"INSERT INTO u VALUES "+nullRangeRows,
+			)
+			for _, c := range conditions {
+				_, rows := mustExecQuery(t, prov, "shop", "SELECT id FROM u WHERE "+c.where+" ORDER BY id")
+				assert.Equal(t, c.want, rowValues(rows), "WHERE %s", c.where)
+			}
+		})
+	}
+}
+
+// TestIndexRange_LockingReadSkipsNullRows shows that a locking read over an
+// index range neither returns nor locks a row whose indexed value is NULL.
+func TestIndexRange_LockingReadSkipsNullRows(t *testing.T) {
+	h := newLockHarness(t)
+	reader, other := h.conn(t), h.conn(t)
+	reader.must("CREATE TABLE u (id BIGINT PRIMARY KEY, v VARCHAR(16) NULL, UNIQUE KEY k (v))")
+	reader.must("INSERT INTO u VALUES (1, 'a'), (2, NULL)")
+
+	for _, where := range []string{
+		"v IS NOT NULL", "v > ''", "v >= ''", "v < 'b'", "v <= 'b'", "v BETWEEN '' AND 'b'", "v <> 'b'",
+	} {
+		t.Run(where, func(t *testing.T) {
+			reader.must("BEGIN")
+			rows := reader.must("SELECT id FROM u WHERE " + where + " FOR UPDATE")
+			assert.Equal(t, []any{int64(1)}, rowValues(rows))
+
+			other.must("BEGIN")
+			_, err := other.exec("SELECT id FROM u WHERE id = 2 FOR UPDATE NOWAIT")
+			assert.NoError(t, err, "the NULL row is not locked")
+			_, err = other.exec("SELECT id FROM u WHERE id = 1 FOR UPDATE NOWAIT")
+			requireSQLError(t, err, rowlock.SQLCodeLockNowait)
+
+			other.must("ROLLBACK")
+			reader.must("ROLLBACK")
+		})
+	}
+}
+
+// lockedIDs returns which of the rows 1..n of table u other cannot lock.
+func lockedIDs(t *testing.T, other *lockConn, n int) []any {
+	t.Helper()
+	var locked []any
+	for id := 1; id <= n; id++ {
+		if _, err := other.exec(fmt.Sprintf("SELECT id FROM u WHERE id = %d FOR UPDATE NOWAIT", id)); err != nil {
+			requireSQLError(t, err, rowlock.SQLCodeLockNowait)
+			locked = append(locked, int64(id))
+		}
+	}
+	return locked
+}
+
+// TestIndexRange_LockingReadFindsCurrentRows shows that a locking read over
+// an index range selects its rows from the latest committed data and the
+// transaction's own writes, not from the transaction's snapshot, and that a
+// plain read of the same range keeps the snapshot.
+func TestIndexRange_LockingReadFindsCurrentRows(t *testing.T) {
+	const rowCount = 9
+	indexes := []struct{ name, index string }{
+		{"unique", ", UNIQUE KEY k (v)"},
+		{"non-unique", ", KEY k (v)"},
+		{"compound", ", KEY k (v, a)"},
+	}
+	conditions := []string{"v IS NOT NULL", "v > ''", "v <> 'zz'", "v BETWEEN 'a' AND 'z'", "v < 'z'"}
+
+	for _, idx := range indexes {
+		for _, where := range conditions {
+			for _, clause := range []string{"FOR UPDATE", "FOR SHARE"} {
+				t.Run(idx.name+"/"+where+"/"+clause, func(t *testing.T) {
+					h := newLockHarness(t)
+					reader, other := h.conn(t), h.conn(t)
+					reader.must("CREATE TABLE u (id BIGINT PRIMARY KEY, a BIGINT NULL, v VARCHAR(16) NULL" + idx.index + ")")
+					reader.must("INSERT INTO u (id, v) VALUES (1,'a'), (2,NULL), (3,'c'), (4,NULL), (5,'e'), (6,'f'), (7,NULL)")
+
+					reader.must("BEGIN")
+					plain := "SELECT id FROM u WHERE " + where + " ORDER BY id"
+					snapshot := []any{int64(1), int64(3), int64(5), int64(6)}
+					require.Equal(t, snapshot, rowValues(reader.must(plain)))
+
+					// Another session commits: 2 enters the range, 3 leaves
+					// it, 6 is deleted and 8 is inserted.
+					other.must("UPDATE u SET v = 'b' WHERE id = 2")
+					other.must("UPDATE u SET v = NULL WHERE id = 3")
+					other.must("DELETE FROM u WHERE id = 6")
+					other.must("INSERT INTO u (id, v) VALUES (8, 'h')")
+					require.Equal(t, snapshot, rowValues(reader.must(plain)), "a plain read keeps its snapshot")
+
+					// The transaction's own writes: 4 enters the range, 5
+					// leaves it and 9 is inserted.
+					reader.must("UPDATE u SET v = 'd' WHERE id = 4")
+					reader.must("UPDATE u SET v = NULL WHERE id = 5")
+					reader.must("INSERT INTO u (id, v) VALUES (9, 'i')")
+
+					want := []any{int64(1), int64(2), int64(4), int64(8), int64(9)}
+					assert.Equal(t, want, rowValues(reader.must(plain+" "+clause)))
+
+					other.must("BEGIN")
+					assert.Equal(t, want, lockedIDs(t, other, rowCount), "exactly the returned rows are locked")
+					other.must("ROLLBACK")
+
+					// The rows found are writable: the commit is not
+					// refused for a change made after the snapshot.
+					reader.must("UPDATE u SET a = 1 WHERE id = 2")
+					reader.must("COMMIT")
+					assert.Equal(t, want, rowValues(other.must(plain)))
+				})
+			}
+		}
+	}
+}
+
+// TestIndexRange_PessimisticUpdateFindsCurrentRows shows that a pessimistic
+// UPDATE over an index range writes the rows in the range now, not those in
+// it at the transaction's snapshot.
+func TestIndexRange_PessimisticUpdateFindsCurrentRows(t *testing.T) {
+	h := newLockHarness(t)
+	writer, other := h.conn(t), h.conn(t)
+	writer.must("CREATE TABLE u (id BIGINT PRIMARY KEY, a BIGINT NULL, v VARCHAR(16) NULL, KEY k (v))")
+	writer.must("INSERT INTO u VALUES (1,0,'a'), (2,0,NULL), (3,0,'c')")
+
+	writer.must("SET qrdb_concurrency = 'pessimistic'")
+	writer.must("BEGIN")
+	writer.must("SELECT id FROM u")
+	other.must("UPDATE u SET v = 'b' WHERE id = 2")
+	other.must("UPDATE u SET v = NULL WHERE id = 3")
+	writer.must("UPDATE u SET a = 1 WHERE v IS NOT NULL")
+	writer.must("COMMIT")
+
+	assert.Equal(t, []any{int64(1), int64(2)}, rowValues(other.must("SELECT id FROM u WHERE a = 1 ORDER BY id")))
+}
+
+// TestIndexRange_LockingReadRefusedAtWrittenReads shows that a locking read
+// over an index range is refused, like a plain one, at the isolation level
+// that compares every key a transaction read.
+func TestIndexRange_LockingReadRefusedAtWrittenReads(t *testing.T) {
+	c := newLockHarness(t).conn(t)
+	c.must("CREATE TABLE u (id BIGINT PRIMARY KEY, v VARCHAR(16) NULL, KEY k (v))")
+	c.must("SET qrdb_isolation = 'written+reads'")
+	c.must("BEGIN")
+	_, err := c.exec("SELECT id FROM u WHERE v IS NOT NULL FOR UPDATE")
+	var refused *IsolationRangeReadError
+	require.True(t, service.AsCause(err, &refused), "error: %v", err)
 }
 
 func TestRowMatchesRanges_UnionAcrossRanges(t *testing.T) {

@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
@@ -70,6 +71,12 @@ func NewIndexService(host Host, shardID uint64, opts ...IndexServiceOption) Inde
 // create for a name not among the shard's indexes once the cap is reached;
 // the refusal reaches the caller as *IndexLimitError. A create naming an
 // existing index is decided as it would be uncapped.
+//
+// An index is created only in the form that records its definition in the
+// replicated index catalog: in a gated group a create of a new name is refused
+// with *feature.NotActiveError, which a caller may retry, until
+// featuregate.IndexCatalog and featuregate.IndexKeyOrder are enabled for the
+// shard (createWithoutKeyOrder). A host that gates nothing creates at once.
 func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, config IndexConfig) error {
 	// CaseInsensitive is the inverse of the config's CaseSensitive: the wire
 	// flag marks the positive claim so an absent bit means case-sensitive,
@@ -188,10 +195,6 @@ func rescopeCheckReadsBatch(config IndexConfig, keyOrderRecord bool) bool {
 	return keyOrderRecord && config.ValueType != index.IndexValueTypeNumeric
 }
 
-// valueTypeProbeBound is a scan bound no numeric index can parse, so a scan
-// with it tells a numeric index from a text one.
-const valueTypeProbeBound = "x"
-
 // createWithoutKeyOrder decides, ahead of the proposal, a create the group
 // cannot be asked to apply in the key-order form. Without that form a create
 // of an index of the other value type rebuilds it from committed storage, at
@@ -211,15 +214,23 @@ const valueTypeProbeBound = "x"
 //     proposal (done): without the key-order form the apply path keeps such
 //     an index as it is, so the proposal could only be a no-op, or become a
 //     type change were the name dropped and created again ahead of it;
-//   - a numeric create of a name no index holds is refused with
-//     *feature.NotActiveError, so every create such a proposer proposes is a
-//     text create of a missing name, and two outstanding creates of one name
-//     cannot change its value type whichever commits first.
+//   - a create of a name no index holds is refused with
+//     *feature.NotActiveError, whichever value type it asks for: applied
+//     without the key-order form it would leave an index whose definition the
+//     index catalog does not record, which a member that restarts or recovers
+//     from a snapshot no longer holds (go-qrdb#3422).
 //
-// A state machine that does not answer index.IndexDefinitionRequest is probed
-// with a scan no numeric index can parse (valueTypeProbeBound); that probe
-// cannot read the owner, so a create of the same value type is proposed and
-// the apply path decides its ownership.
+// A text create on a shard with no index subsystem is proposed, and the
+// proposal reports the missing subsystem: waiting for a feature would not
+// give it one.
+//
+// A state machine that does not know index.IndexDefinitionRequest is asked
+// whether an index holds the name instead (indexExists). That tells neither the
+// owner nor a value type to rely on, so a create of a held name is refused with
+// *CapabilityUnsupportedError: a proposal could become a type change, success
+// or a value-type refusal could hide that another owner holds the name, and
+// no retry changes the answer. Any other failure of the definition read is
+// returned: a create is never decided on a read that did not answer.
 func (s *IndexService) createWithoutKeyOrder(ctx context.Context, name string, config IndexConfig) (bool, error) {
 	wantNumeric := config.ValueType == index.IndexValueTypeNumeric
 	result, err := s.host.SyncRead(ctx, s.shardID, IndexDefinitionRequest{IndexName: name})
@@ -236,22 +247,24 @@ func (s *IndexService) createWithoutKeyOrder(ctx context.Context, name string, c
 		}
 		return true, nil
 	}
+	var unconfigured *statemachine.ServiceNotConfiguredError
+	if errors.As(err, &unconfigured) && !wantNumeric {
+		return false, nil
+	}
 	if !indexMissing(err) {
-		exists, numeric, perr := s.probeValueType(ctx, name)
-		if perr != nil {
-			return false, perr
+		if !unsupportedIndexQuery(err) {
+			return false, s.translateReadError(err)
+		}
+		exists, err := s.indexExists(ctx, name)
+		if err != nil {
+			return false, err
 		}
 		if exists {
-			if numeric != wantNumeric {
-				return false, s.keyOrderNotActive()
-			}
-			return false, nil
+			return false, &CapabilityUnsupportedError{Message: fmt.Sprintf(
+				"index: %q already exists and this shard's state machine cannot report its owner and value type, so it cannot be created again", name)}
 		}
 	}
-	if wantNumeric {
-		return false, s.keyOrderNotActive()
-	}
-	return false, nil
+	return false, s.keyOrderNotActive()
 }
 
 // indexMissing reports whether err answers an index read for a name no index
@@ -262,26 +275,32 @@ func indexMissing(err error) bool {
 	return errors.As(err, &missing) || errors.As(err, &unconfigured)
 }
 
-// probeValueType reads whether an index holds name, and whether it is
-// numeric, through a scan bounded by valueTypeProbeBound, for a state machine
-// that does not answer index.IndexDefinitionRequest.
-func (s *IndexService) probeValueType(ctx context.Context, name string) (exists, numeric bool, err error) {
-	bound := []byte(valueTypeProbeBound)
-	result, err := s.host.SyncRead(ctx, s.shardID, IndexScanRequest{IndexName: name, Start: bound, End: bound})
-	if err != nil {
-		if indexMissing(err) {
-			return false, false, nil
-		}
-		var unparsed *index.InvalidNumericBoundError
-		if errors.As(err, &unparsed) {
-			return true, true, nil
-		}
-		return false, false, s.translateReadError(err)
+// unsupportedIndexQuery reports whether err is a state machine's refusal of a
+// query type it does not know, as opposed to a failure of a read it does.
+func unsupportedIndexQuery(err error) bool {
+	var unsupported unsupportedQueryTypeErr
+	if errors.As(err, &unsupported) {
+		return unsupported.UnsupportedQueryType()
 	}
-	if _, ok := result.(map[string][][]byte); !ok {
-		return false, false, &unexpectedResultTypeError{}
+	var incomplete *statemachine.IncompleteDataError
+	return errors.As(err, &incomplete) && incomplete.Reason == "unsupported query type"
+}
+
+// indexExists reports whether an index holds name, through an empty scan of
+// it: any answer but a missing index means one does, a numeric index's
+// refusal of the bound included.
+func (s *IndexService) indexExists(ctx context.Context, name string) (bool, error) {
+	bound := []byte("0")
+	_, err := s.host.SyncRead(ctx, s.shardID, IndexScanRequest{IndexName: name, Start: bound, End: bound})
+	var badBound *index.InvalidNumericBoundError
+	switch {
+	case err == nil, errors.As(err, &badBound):
+		return true, nil
+	case indexMissing(err):
+		return false, nil
+	default:
+		return false, s.translateReadError(err)
 	}
-	return true, false, nil
 }
 
 // keyOrderNotActive is the refusal of a create only the key-order form could
