@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 
@@ -476,7 +477,11 @@ func reattachVolumeTenants(
 		// Auto-unseal tenants are unsealed by RestoreVolumeTenants. Tolerate a
 		// still-sealed barrier here as a best-effort fallback before attaching.
 		if tb.IsSealed() {
-			if awaitsRecovery(ctx, tb) {
+			awaits, rerr := awaitsRecovery(ctx, tb)
+			if rerr != nil {
+				return &VolumeReattachError{TenantID: t.ID, Err: rerr}
+			}
+			if awaits {
 				logger.Warn("volume tenant left sealed until its recovery quorum opens it",
 					slog.String("tenant", t.ID))
 				// Services, unlike Attach, keeps to a move hold or a fence
@@ -578,7 +583,11 @@ func reattachRaftTenants(
 		// Auto-unseal tenants are unsealed by RestoreVolumeTenants. Tolerate a
 		// still-sealed barrier here as a best-effort fallback before attaching.
 		if tb.IsSealed() {
-			if awaitsRecovery(ctx, tb) {
+			awaits, rerr := awaitsRecovery(ctx, tb)
+			if rerr != nil {
+				return &RaftReattachError{TenantID: t.ID, Err: rerr}
+			}
+			if awaits {
 				logger.Warn("raft tenant left sealed until its recovery quorum opens it",
 					slog.String("tenant", t.ID))
 				raftReg.recovering.await(ctx, tb, func(ctx context.Context) {
@@ -639,22 +648,30 @@ func attachRaftDatabases(
 // awaitsRecovery reports whether tb's root-key record is an installed recovery
 // keyring: a record of an auto-unseal strategy that holds no wrap of the root
 // key for it, which only the recovery holders' quorum opens. A record that
-// cannot be read or decoded is not one; its unseal reports what is wrong.
-func awaitsRecovery(ctx context.Context, tb *seal.TenantBarrier) bool {
+// cannot be read or decoded is not one; its unseal reports what is wrong. It
+// returns an error for an installed keyring whose recovery domain is missing
+// or cannot be read: no quorum opens that tenant.
+func awaitsRecovery(ctx context.Context, tb *seal.TenantBarrier) (bool, error) {
 	raw, err := tb.Barrier().ExportSealedBlob(ctx)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	var record seal.SealedRootKey
 	if err := json.Unmarshal(raw, &record); err != nil {
-		return false
+		return false, nil
 	}
 	switch record.Strategy {
 	case "", seal.StrategyNone, seal.StrategyShamir:
-		return false
+		return false, nil
 	}
-	return len(record.Ciphertext) == 0 && len(record.Nonce) == 0 &&
-		len(record.HardwarePayload) == 0 && len(record.Metadata) == 0
+	if len(record.Ciphertext) != 0 || len(record.Nonce) != 0 ||
+		len(record.HardwarePayload) != 0 || len(record.Metadata) != 0 {
+		return false, nil
+	}
+	if _, _, err := tb.Barrier().HolderRoster(ctx, seal.DomainRecovery); err != nil {
+		return false, fmt.Errorf("recovery keyring: %w", err)
+	}
+	return true, nil
 }
 
 // recoveryAttach runs the attaches that wait for a tenant's recovery quorum

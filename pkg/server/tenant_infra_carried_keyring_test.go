@@ -203,6 +203,37 @@ func (n *carriedKeyringNode) build(t *testing.T) (*TenantInfra, func()) {
 	return ti, closeAll
 }
 
+// installBeforeStart installs the keyring as an earlier start did, runs edit on
+// the tenant's own store, and gives the node a registry that carries none.
+func (n *carriedKeyringNode) installBeforeStart(t *testing.T, edit func(store seal.StorageBackend) error) {
+	t.Helper()
+	ctx := context.Background()
+	perTenantReg := pebblestore.NewPerTenantRegistry()
+	t.Cleanup(func() { _ = perTenantReg.CloseAll(ctx) })
+	first, err := seal.NewBarrierRegistry(reattachTestLogger(), n.fx.system,
+		seal.WithVolumeAllocator(n.fx.allocator),
+		seal.WithVolumeResolver(n.fx.resolver),
+		seal.WithPerTenantRegistry(perTenantReg))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	first.SetCarriedRecoveryKeyrings(map[string][]byte{"carried": n.keyring})
+	if err := first.RestoreVolumeTenants(ctx); err != nil {
+		t.Fatalf("RestoreVolumeTenants: %v", err)
+	}
+	storage, err := perTenantReg.Get("carried")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if err := edit(seal.NewNamespacedBackend("carried/", seal.NewStorageAdapter(storage))); err != nil {
+		t.Fatalf("edit the tenant's store: %v", err)
+	}
+	if err := perTenantReg.CloseAll(ctx); err != nil {
+		t.Fatalf("CloseAll: %v", err)
+	}
+	n.cfg.BarrierReg = n.fx.rebuildRegistry(t)
+}
+
 // attached reports whether the tenant's data plane runs on the node.
 func attached(ti *TenantInfra) bool {
 	if ti.Raft != nil && len(ti.Raft.ListStarted()) > 0 {
@@ -222,22 +253,7 @@ func TestBuildTenantInfra_CarriedKeyringTenantAttachesAfterRecovery(t *testing.T
 			t.Run(fmt.Sprintf("%s/installed=%v", isolation, installed), func(t *testing.T) {
 				n := newCarriedKeyringNode(t, isolation)
 				if installed {
-					perTenantReg := pebblestore.NewPerTenantRegistry()
-					first, err := seal.NewBarrierRegistry(reattachTestLogger(), n.fx.system,
-						seal.WithVolumeAllocator(n.fx.allocator),
-						seal.WithVolumeResolver(n.fx.resolver),
-						seal.WithPerTenantRegistry(perTenantReg))
-					if err != nil {
-						t.Fatalf("NewBarrierRegistry: %v", err)
-					}
-					first.SetCarriedRecoveryKeyrings(map[string][]byte{"carried": n.keyring})
-					if err := first.RestoreVolumeTenants(context.Background()); err != nil {
-						t.Fatalf("RestoreVolumeTenants: %v", err)
-					}
-					if err := perTenantReg.CloseAll(context.Background()); err != nil {
-						t.Fatalf("CloseAll: %v", err)
-					}
-					n.cfg.BarrierReg = n.fx.rebuildRegistry(t)
+					n.installBeforeStart(t, func(seal.StorageBackend) error { return nil })
 				}
 				// The attach outlives the context of the start.
 				ctx, cancel := context.WithCancel(context.Background())
@@ -254,6 +270,53 @@ func TestBuildTenantInfra_CarriedKeyringTenantAttachesAfterRecovery(t *testing.T
 				}
 				n.recoverTenant(t)
 				waitFor(t, func() bool { return attached(ti) })
+			})
+		}
+	}
+}
+
+// TestBuildTenantInfra_RecoveryDomainUnusableFailsReattach: an installed
+// keyring whose recovery record is missing or unreadable fails the tenant's
+// re-attach with the record's own error, as no quorum would ever open it.
+func TestBuildTenantInfra_RecoveryDomainUnusableFailsReattach(t *testing.T) {
+	const recoveryRecord = "tenant/carried/root-key.recovery.wrapped"
+	for _, isolation := range []tenant.IsolationType{tenant.IsolationVolume, tenant.IsolationRaft} {
+		for name, tc := range map[string]struct {
+			edit func(store seal.StorageBackend) error
+			want error
+		}{
+			"missing": {
+				edit: func(store seal.StorageBackend) error { return store.Delete(context.Background(), recoveryRecord) },
+				want: seal.ErrHolderRosterMissing,
+			},
+			"unreadable": {
+				edit: func(store seal.StorageBackend) error {
+					return store.Put(context.Background(), recoveryRecord, []byte("}{"))
+				},
+				want: seal.ErrWrappedRootKeyCorrupt,
+			},
+		} {
+			t.Run(fmt.Sprintf("%s/%s", isolation, name), func(t *testing.T) {
+				n := newCarriedKeyringNode(t, isolation)
+				n.installBeforeStart(t, func(store seal.StorageBackend) error {
+					if _, err := store.Get(context.Background(), recoveryRecord); err != nil {
+						return err
+					}
+					return tc.edit(store)
+				})
+				ti, err := BuildTenantInfra(n.cfg)
+				if err == nil {
+					_ = ti.Hosts.CloseAll()
+				}
+				var volumeErr *VolumeReattachError
+				var raftErr *RaftReattachError
+				typed := errors.As(err, &volumeErr) && volumeErr.TenantID == "carried"
+				if isolation == tenant.IsolationRaft {
+					typed = errors.As(err, &raftErr) && raftErr.TenantID == "carried"
+				}
+				if !typed || !errors.Is(err, tc.want) {
+					t.Fatalf("BuildTenantInfra = %v, want the tenant's re-attach error with %v", err, tc.want)
+				}
 			})
 		}
 	}
@@ -322,7 +385,7 @@ func TestAwaitsRecovery_OrdinaryRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if awaitsRecovery(ctx, tb) {
-		t.Error("a record holding the strategy's wrap waits for recovery")
+	if awaits, err := awaitsRecovery(ctx, tb); awaits || err != nil {
+		t.Errorf("awaitsRecovery = %v, %v for a record holding the strategy's wrap; want false", awaits, err)
 	}
 }
