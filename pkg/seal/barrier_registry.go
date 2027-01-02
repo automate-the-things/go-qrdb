@@ -1419,7 +1419,8 @@ func (r *BarrierRegistry) loadTenantBarrierPosture(ctx context.Context, tenantID
 // not skipped that way: every carried keyring this node should have
 // installed and did not, one whose pool is open here and not ready among
 // them, is returned as a *CarriedKeyringInstallError, joined with the
-// others, after all tenants were tried. A restore that cannot list the
+// others, after all tenants were tried. So is a keyring whose tenant has no
+// Assignment, which no node would install. A restore that cannot list the
 // tenants at all (the system barrier is sealed, the registry has no volume
 // catalog, the listing fails) returns one for every keyring still carried.
 func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
@@ -1559,7 +1560,7 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			slog.String("tenant", tenantID),
 			slog.String("pool", a.Pool))
 	}
-	return errors.Join(installErrs...)
+	return errors.Join(append(installErrs, r.settleUnassignedKeyrings(assignments))...)
 }
 
 // CarriedKeyringInstallError is a carried recovery keyring
@@ -1585,6 +1586,9 @@ var (
 	// errCarriedKeyringNoCatalog is a carried keyring on a registry that has
 	// no volume catalog or no resolver to find the tenant's store with.
 	errCarriedKeyringNoCatalog = errors.New("qrdb/seal: the registry has no volume catalog to restore tenants from")
+	// errCarriedKeyringUnassigned is a carried keyring whose tenant the
+	// volume catalog holds no Assignment for.
+	errCarriedKeyringUnassigned = errors.New("qrdb/seal: tenant has no volume assignment")
 	// errCarriedKeyringType is a carried value that is not a keyring.
 	errCarriedKeyringType = errors.New("qrdb/seal: carried value is not a keyring")
 	// errCarriedKeyringRegistered is a carried keyring whose tenant was
@@ -1651,6 +1655,30 @@ func (r *BarrierRegistry) failPendingKeyrings(cause error) error {
 	var installErrs []error
 	for _, tenantID := range r.pendingKeyrings() {
 		installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: cause})
+	}
+	return errors.Join(installErrs...)
+}
+
+// settleUnassignedKeyrings decides every pending keyring whose tenant is not
+// among assignments: one of a tenant registered here is settled as
+// settleCarriedKeyring does, and any other is a *CarriedKeyringInstallError.
+// A pending keyring with an Assignment was decided by the restore, or is
+// another node's to install.
+func (r *BarrierRegistry) settleUnassignedKeyrings(assignments []volume.Assignment) error {
+	assigned := make(map[string]struct{}, len(assignments))
+	for _, a := range assignments {
+		assigned[a.TenantID] = struct{}{}
+	}
+	var installErrs []error
+	for _, tenantID := range r.pendingKeyrings() {
+		if _, ok := assigned[tenantID]; ok {
+			continue
+		}
+		if tb, err := r.GetTenant(tenantID); err == nil {
+			installErrs = append(installErrs, r.settleCarriedKeyring(tb))
+			continue
+		}
+		installErrs = append(installErrs, &CarriedKeyringInstallError{TenantID: tenantID, Err: errCarriedKeyringUnassigned})
 	}
 	return errors.Join(installErrs...)
 }
@@ -2482,6 +2510,9 @@ func (r *BarrierRegistry) DropTenantRecords(ctx context.Context, tenantID string
 			return &TenantRecordDeleteError{TenantID: tenantID, Record: "volume-pool-assignment", Err: err}
 		}
 	}
+	// A deleted tenant needs no recovery keyring, so the restore does not
+	// miss its Assignment.
+	r.carriedKeyrings.Delete(tenantID)
 	return nil
 }
 

@@ -760,6 +760,62 @@ func TestRestoreVolumeTenants_UnlistedTenantsFailEveryCarriedKeyring(t *testing.
 	}
 }
 
+// A carried keyring whose tenant has no Assignment is reported, next to the
+// tenants that were restored, and stays carried. One of a tenant whose
+// records were dropped goes with them.
+func TestRestoreVolumeTenants_CarriedKeyringWithoutAssignment(t *testing.T) {
+	ctx := context.Background()
+	const missing = "vol-unassigned"
+	f := newRestoreFixture(t)
+	reg := f.restart(t)
+	reg.SetCarriedRecoveryKeyrings(map[string][]byte{f.tenantID: []byte("unneeded"), missing: []byte("keyring")})
+
+	failed := joinedInstallErrors(t, reg.RestoreVolumeTenants(ctx))
+	if len(failed) != 1 || failed[missing] == nil || !errors.Is(failed[missing], errCarriedKeyringUnassigned) {
+		t.Fatalf("install errors = %v, want errCarriedKeyringUnassigned for %s only", failed, missing)
+	}
+	if !reg.hasCarriedKeyring(missing) {
+		t.Fatal("the keyring was dropped without an install")
+	}
+	if tb, err := reg.GetTenant(f.tenantID); err != nil || tb.IsSealed() {
+		t.Fatalf("GetTenant(%s) = %v; want the assigned tenant restored and open", f.tenantID, err)
+	}
+
+	if err := reg.DropTenantRecords(ctx, missing); err != nil {
+		t.Fatalf("DropTenantRecords: %v", err)
+	}
+	if err := reg.RestoreVolumeTenants(ctx); err != nil {
+		t.Fatalf("RestoreVolumeTenants after the tenant's records were dropped: %v", err)
+	}
+}
+
+// The carried keyring of a tenant without an Assignment that is registered
+// here is settled by its barrier: an open one does not need it.
+func TestRestoreVolumeTenants_CarriedKeyringOfRegisteredUnassignedTenant(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "keyspace-tenant"
+	f := newRestoreFixture(t)
+	reg := f.restart(t)
+	tb, err := reg.RegisterTenantDefault(tenantID)
+	if err != nil {
+		t.Fatalf("RegisterTenantDefault: %v", err)
+	}
+	reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: []byte("keyring")})
+	failed := joinedInstallErrors(t, reg.RestoreVolumeTenants(ctx))
+	if failed[tenantID] == nil || !errors.Is(failed[tenantID], errCarriedKeyringRegistered) {
+		t.Fatalf("sealed tenant: install errors = %v, want errCarriedKeyringRegistered", failed)
+	}
+	if err := tb.Initialize(ctx, MustCredentials(ctx, []byte("pool-test-pass"))); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if err := reg.RestoreVolumeTenants(ctx); err != nil {
+		t.Fatalf("open tenant: RestoreVolumeTenants = %v", err)
+	}
+	if reg.hasCarriedKeyring(tenantID) {
+		t.Fatal("an open tenant still carries a keyring")
+	}
+}
+
 func TestIsStaleRecordError(t *testing.T) {
 	for _, err := range []error{ErrDecryptionFailed, ErrNotInitialized, ErrCorruptRootKey} {
 		if !isStaleRecordError(fmt.Errorf("unseal: %w", err)) {
