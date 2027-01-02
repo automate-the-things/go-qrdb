@@ -309,11 +309,27 @@ func TestSettingsUpdate_NewerSettingFromAnotherNodeWins(t *testing.T) {
 // write is what it reports. A read after it that fails neither fails the
 // update nor costs it its setting.
 func TestSettingsUpdate_SucceedsWhenTheRecordCannotBeReadBack(t *testing.T) {
+	local, _, cat, _ := newSettingsNodes(t)
+
+	cat.afterUpdate = func() { cat.getErr = catalogGetFailedError{} }
+	require.NoError(t, local.UpdateSQLForTenant(tenantContext(settingsTenant), "orders", &SQLConfig{Concurrency: ConcurrencyPessimistic}))
+
+	assert.Equal(t, ConcurrencyPessimistic, localOrders(t, local).SQLConfig().EffectiveConcurrency())
+}
+
+// TestUpdateEtcd_NotAcknowledgedWhenTheRecordCannotBeReadBack: an etcd update
+// is acknowledged only for a database the catalog still records. One whose
+// record cannot be read after it says so; this node holds the setting written,
+// and the observer is told it once.
+func TestUpdateEtcd_NotAcknowledgedWhenTheRecordCannotBeReadBack(t *testing.T) {
 	local, _, cat, seen := newSettingsNodes(t)
 	etcd := enabledEtcd("127.0.0.1:2379")
 
 	cat.afterUpdate = func() { cat.getErr = catalogGetFailedError{} }
-	require.NoError(t, local.UpdateEtcdForTenant(tenantContext(settingsTenant), "orders", etcd))
+	err := local.UpdateEtcdForTenant(tenantContext(settingsTenant), "orders", etcd)
+	var notApplied *SettingsNotAppliedError
+	require.ErrorAs(t, err, &notApplied)
+	require.ErrorIs(t, err, catalogGetFailedError{})
 
 	assert.True(t, sameEtcd(localOrders(t, local).ProtocolConfig().Etcd, etcd))
 	require.Len(t, seen.told, 1)
