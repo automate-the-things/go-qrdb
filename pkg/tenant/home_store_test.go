@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
@@ -217,6 +218,58 @@ func TestStoreResolver_SealedTenantNeverReachesTheSource(t *testing.T) {
 	}
 	if src.calls != 0 {
 		t.Fatalf("home source consulted %d times for a tenant with no unsealed barrier", src.calls)
+	}
+}
+
+// The refusal of a sealed tenant is marked for the caller whose certificate
+// names that tenant, and for no other caller.
+func TestStoreResolver_SealedTenantIsNamedToItsOwnCertificateOnly(t *testing.T) {
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	f.router.SetHomeStoreSource(newFakeHomeSource())
+	if err := f.reg.SealTenant("vault"); err != nil {
+		t.Fatalf("SealTenant: %v", err)
+	}
+
+	bg := context.Background()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		told bool
+	}{
+		{"certificate of the tenant", tenantseal.WithCertificateTenant(bg, "vault"), true},
+		{"certificate of another tenant", tenantseal.WithCertificateTenant(bg, "acme"), false},
+		{"no certificate", bg, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := f.resolver.Resolve(tc.ctx, "vault")
+			if !errors.Is(err, ErrTenantSealed) {
+				t.Fatalf("Resolve = %v, want ErrTenantSealed", err)
+			}
+			if got := tenantseal.Told(err); got != tc.told {
+				t.Fatalf("Told(%v) = %v, want %v", err, got, tc.told)
+			}
+		})
+	}
+}
+
+// A home store that is not reachable is not a sealed tenant: not even the
+// tenant's own certificate is told that it is.
+func TestStoreResolver_UnreachableHomeIsNotNamedSealed(t *testing.T) {
+	f := newHomeFixture(t)
+	f.createIsolated(t, "vault", TenantIsolationPolicyInherit)
+	ctx := tenantseal.WithCertificateTenant(context.Background(), "vault")
+
+	_, err := f.resolver.Resolve(ctx, "vault")
+	if !errors.Is(err, ErrTenantHomeNotAttached) || tenantseal.Told(err) {
+		t.Fatalf("Resolve without a home source = %v, told %v; want ErrTenantHomeNotAttached, not told", err, tenantseal.Told(err))
+	}
+	src := newFakeHomeSource()
+	src.storeErr = errors.New("not a replica")
+	f.router.SetHomeStoreSource(src)
+	_, err = f.resolver.Resolve(ctx, "vault")
+	if !errors.Is(err, src.storeErr) || tenantseal.Told(err) {
+		t.Fatalf("Resolve with a failing source = %v, told %v; want the source's error, not told", err, tenantseal.Told(err))
 	}
 }
 

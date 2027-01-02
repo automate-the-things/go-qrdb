@@ -18,8 +18,10 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/barrierkeywire"
 	"github.com/jeremyhahn/go-qrdb/internal/indexpagewire"
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/internal/wireconflict"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -43,6 +45,7 @@ type refusalEncoder func(err error) (reason string, md map[string]string, ok boo
 // ErrorDomain, so the order only matters for an error that wraps two.
 var refusals = []refusalEncoder{
 	replicaforward.Refusal,
+	tenantSealedRefusal,
 	factorConditionRefusal,
 	soRoleRefusal,
 	userConcurrentUpdateRefusal,
@@ -59,6 +62,18 @@ var refusals = []refusalEncoder{
 	featureGateRefusal,
 	placementPolicyRefusal,
 	indexPageRefusal,
+}
+
+// tenantSealedRefusal names the refusal of a sealed tenant to a caller whose
+// certificate names that tenant (tenantseal.ForCaller). Only an error that
+// classifies as Unavailable is one, and a decision that could not be recorded
+// is none: it says nothing about the tenant asked for.
+func tenantSealedRefusal(err error) (string, map[string]string, bool) {
+	if !tenantseal.Told(err) || Classify(err) != Unavailable ||
+		authmw.ClassifyAuthError(err) == authmw.AuthFailureAuditUnavailable {
+		return "", nil, false
+	}
+	return replicaforward.ReasonTenantSealed, nil, true
 }
 
 // indexPageRefusal encodes a refused index page -- a limit out of range, a

@@ -16,6 +16,7 @@
 package mcp
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -23,10 +24,13 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/internal/tenantseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // toolErrorText extracts the text of an MCP tool error result.
@@ -105,6 +109,32 @@ func TestAuthzToolError_StoreUnavailableAlsoRetries(t *testing.T) {
 	text := toolErrorText(t, authzToolError(&authmw.StoreUnavailableError{Err: errors.New("raft not ready")}))
 	if !strings.Contains(text, "retry") {
 		t.Fatalf("got %q, want a retry instruction", text)
+	}
+}
+
+// The refusal of a sealed tenant to its own certificate carries the reason in
+// the envelope, and to any other caller the same code without one.
+func TestToolError_TenantSealedReason(t *testing.T) {
+	ctx := tenantseal.WithCertificateTenant(context.Background(), "vault")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"told", tenantseal.ForCaller(ctx, "vault", tenant.ErrTenantSealed), replicaforward.ReasonTenantSealed},
+		{"not told", tenant.ErrTenantSealed, ""},
+	} {
+		for at, res := range map[string]*mcpgo.CallToolResult{
+			"authentication": authzToolError(&authmw.StoreUnavailableError{Err: tc.err}),
+			"store":          classifiedToolError("qrdb_kv_get", tc.err),
+		} {
+			t.Run(tc.name+"/"+at, func(t *testing.T) {
+				payload, ok := wire.DecodeErrorPayload(res.StructuredContent)
+				if !ok || payload.Code != wire.CodeUnavailable || payload.Reason != tc.want {
+					t.Fatalf("payload = %+v (%v), want UNAVAILABLE with reason %q", payload, ok, tc.want)
+				}
+			})
+		}
 	}
 }
 

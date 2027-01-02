@@ -712,11 +712,38 @@ statement for the signing tool) and `qrdb tenant barrier-init-complete`
 
 | Condition | REST | gRPC / Unix / QUIC / MCP |
 |---|---|---|
+| The tenant's barrier is sealed, or not initialized, on this node | 503 | `UNAVAILABLE` — `tenant.ErrTenantSealed`; with the reason `TENANT_SEALED` for the tenant's own certificates ([below](#the-reason-of-a-sealed-tenant)) |
 | Home group without quorum, or sealed on a quorum | 503 | `UNAVAILABLE` — `*TenantHomeUnavailableError` |
 | This node's home-group replica is still catching up after it joined (retry on another node) | 503 | `UNAVAILABLE` — `*TenantHomeUnavailableError` wrapping `*lifecycle.TenantHomeCatchingUpError` |
 | A system identity in another tenant on a non-cross permission | 403 | `PERMISSION_DENIED` |
 | Init proof of possession absent, stale or by the wrong key | 401 | `UNAUTHENTICATED` — `*FirstAdminProofError` |
 | Creating a `barrier`, `volume` or `raft` tenant, or updating a tenant to one of those types, before `per-node-barrier-keys` is activated cluster-wide (retry after rollout) | 503 | `UNAVAILABLE` — `*feature.NotActiveError` |
+
+#### The reason of a sealed tenant
+
+"Unavailable" is also the answer of a node that drains. A refusal because the
+tenant is sealed therefore carries the reason `TENANT_SEALED` beside its
+status, both when the caller's roles cannot be read and when the store refuses
+the operation. The status, the code and the message are the same with and
+without it.
+
+Only a caller that authenticated with a client certificate naming that tenant
+gets the reason. A caller of another tenant, a password or token login, a
+delegated service principal and a request another node forwarded get the status
+alone. So does every caller of a tenant that is not sealed but whose home store
+this node cannot reach.
+
+| Transport | Where the reason is |
+|---|---|
+| REST | `code` in the error body |
+| gRPC / Unix | `google.rpc.ErrorInfo` detail, domain `qrdb.v1` |
+| QUIC | the error frame's info |
+| MCP | `reason` in the error envelope |
+
+In the Go SDK `transport.IsTenantSealed(err)` reports it on every remote
+transport, and an error of a `KVStore` over one (`Client.KVStore()`,
+`NewKVStoreAdapter`) matches `sdk.ErrTenantStoreSealed`, as the embedded
+store's does. The tenant is served again once it is unsealed.
 
 ## Pagination
 
