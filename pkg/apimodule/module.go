@@ -140,9 +140,8 @@ func (h *HTTPRegistrar) Freeze() {
 //	RegisterGRPC -> QUIC too: every unary method projected onto the frames
 //	RegisterQUIC -> QUIC (additions on the native frame transport)
 //
-// Transport coverage caveat: embedded is the in-process transport, and remains
-// each capability owner's own SDK surface (e.g. go-xkms's sdk/go/embedded),
-// independent of this seam.
+//	RegisterGRPC -> in process too: every method, unary and streaming, on the
+//	                embedded transport's ModuleConn (sdk/go/node)
 //
 // Permissions are NOT declared here: an operation's required permission lives on
 // its gRPC method (the proto option, enforced by the shared interceptor) and is
@@ -167,8 +166,11 @@ type ServiceModule interface {
 	// google.api.http rule, or POST /<package.Service>/<Method> without one,
 	// with the request and response transcoded as protojson, under the same
 	// permission option (a method declared through GRPCPublicMethodLister is
-	// public; a method with neither gets no REST route). The call must
-	// therefore only register, with no other side effect.
+	// public; a method with neither gets no REST route), and once more by a
+	// node of sdk/go/node, for its in-process connection. When the node has
+	// method rate-limit rules it is invoked once more, before any listener
+	// opens, to check that each rule names a method a module serves. The call
+	// must therefore only register, with no other side effect.
 	RegisterGRPC(reg grpc.ServiceRegistrar)
 
 	// RegisterHTTP attaches the module's routes through the server's
@@ -216,8 +218,9 @@ type ServiceModule interface {
 	RegisterQUIC(reg grpc.ServiceRegistrar)
 
 	// Start acquires the module's background resources (connection pools, hardware
-	// handles, timers) before the server begins serving; it runs after all
-	// transports register and before they accept traffic.
+	// handles, timers). It runs after every transport has registered the module
+	// and is already serving, so a request can reach the module's handlers
+	// before Start returns. An error stops the whole server.
 	Start(ctx context.Context) error
 
 	// Stop releases the module's resources during graceful shutdown (LIFO with the
@@ -260,7 +263,8 @@ type ModuleAuthFallback interface {
 // The native QUIC transport reads the same declaration: a method listed here
 // and registered through RegisterGRPC or RegisterQUIC is served without a client
 // certificate, skipping authentication and authorization, as on gRPC and
-// unix. One list is the module's public set on every gRPC-shaped transport.
+// unix. So does the in-process connection of sdk/go/node. One list is the
+// module's public set on every gRPC-shaped transport.
 type GRPCPublicMethodLister interface {
 	PublicGRPCMethods() []string
 }
@@ -286,9 +290,6 @@ type MCPPublicToolLister interface {
 	PublicMCPTools() []string
 }
 
-// BaseModule provides no-op defaults for every hook except Name, so a module
-// embeds it and overrides only what applies. It does not implement Name, forcing
-// each module to supply its own identity.
 // TenantTargetAuthorizer is the minimal capability a module needs to
 // authorize its OWN handler against a request-supplied target tenant, under
 // the host's RBAC ScopeCross/ScopeSelf rules -- the identical check
@@ -330,6 +331,9 @@ type ModuleTenantTargetAware interface {
 	SetTenantTargetAuthorizer(a TenantTargetAuthorizer)
 }
 
+// BaseModule provides no-op defaults for every hook except Name, so a module
+// embeds it and overrides only what applies. It does not implement Name, forcing
+// each module to supply its own identity.
 type BaseModule struct{}
 
 // RegisterGRPC is a no-op default.

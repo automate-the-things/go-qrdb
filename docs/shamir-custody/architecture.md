@@ -69,8 +69,9 @@ enrolment:
   routes, so registering a holder cannot mint a login for anyone (see
   [../certificate-authority/architecture.md](../certificate-authority/architecture.md)).
 - records the holder's **envelope recipient key**: the certificate key itself
-  (P-256 or P-384), or a separately enrolled HPKE key — `dhkem-p256`,
-  `dhkem-p384`, `dhkem-x25519` or the post-quantum hybrid `mlkem768-x25519`.
+  (P-256 or P-384), or a separately enrolled HPKE key of any registered suite:
+  an elliptic-curve key, an ML-KEM key, or a hybrid of the two (the names are in
+  [cli.md](cli.md#hpke-suites)).
 - enrols the holder's **authentication factors**. `mtls` — possession of the
   certificate key — is always enrolled. Additional factors (FIDO2, PIV,
   PKCS#11, …) are enrolled through whatever `authfactors.Factor`
@@ -104,11 +105,14 @@ rekey (including revocation) call the same `redistribute` path:
 Initialization has no previous share set, so a distribution that fails during
 `InitializeShamir` is **rolled back**: the new root key is discarded, the
 barrier is sealed, and the persisted root key, wrapped key and metadata are
-deleted, so storage and status read as uninitialized. The process's epoch
-barrier cannot return to uninitialized, so a retry needs a node restart;
-until then, initialization is refused with `ErrRestartRequired`. A rollback
-that cannot delete what was persisted returns a `ShamirInitRollbackError`
-carrying both failures.
+deleted, so storage and status read as uninitialized. A retry then needs a
+node restart, as the returned error says; until then, initialization is refused
+with `ErrRestartRequired`. An initialization that fails earlier, while storing
+the root key or its metadata, is undone too: the root key is deleted only if it
+is exactly the one this initialization wrote, never one another initializer
+stored, and initialization can be retried without a restart. If what was
+persisted cannot be deleted, either failure returns a `ShamirInitRollbackError`
+carrying both errors.
 
 Envelopes live **only in go-enclave protected memory**, with a time-to-live
 (24 hours by default). They are never persisted.

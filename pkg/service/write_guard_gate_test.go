@@ -99,8 +99,8 @@ func TestKVService_GuardsEnforced_UngatedHost(t *testing.T) {
 }
 
 // A gated Host carries the guard only for a group whose gate has enabled
-// guarded writes; for any other group guardCommand drops it, and
-// GuardsEnforced has to say so.
+// guarded writes; for any other group guardCommand drops a drop fence and
+// refuses every other guard, and GuardsEnforced has to say so.
 func TestKVService_GuardsEnforced_FollowsTheGroupGate(t *testing.T) {
 	inner, _ := recordingHost(sm.Result{})
 	host := &gatedHost{mockHost: inner, enabled: map[uint64]bool{1: true}}
@@ -108,7 +108,7 @@ func TestKVService_GuardsEnforced_FollowsTheGroupGate(t *testing.T) {
 		t.Fatal("GuardsEnforced = false for a group with guarded writes enabled")
 	}
 	if NewKVService(host, 2).(*KVService).GuardsEnforced() {
-		t.Fatal("GuardsEnforced = true for a group whose gate drops the guard")
+		t.Fatal("GuardsEnforced = true for a group whose gate does not enable guarded writes")
 	}
 }
 

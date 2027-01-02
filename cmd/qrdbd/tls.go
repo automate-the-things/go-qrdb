@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/certreload"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -67,7 +68,7 @@ type TLSBundle struct {
 
 	// Reloader provides atomic TLS certificate hot-reload. When non-nil,
 	// the TLSConfig.GetCertificate callback is wired to use this reloader.
-	Reloader *CertReloader
+	Reloader *certreload.Reloader
 
 	// ExplicitTLS is true only for resolveTLS's path 1 (--tls-ca-file,
 	// --tls-cert-file and --tls-key-file all supplied): CACertPEM is then
@@ -444,17 +445,21 @@ func loadCACertPool(path string) (*x509.CertPool, error) {
 		return nil, nil
 	}
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, &TLSLoadError{Path: path, Err: err}
-	}
+	return loadCAFilesUnion([]string{path})
+}
 
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(data) {
-		return nil, &TLSLoadError{Path: path, Err: errNoCertsInPEM}
+// checkClientCertFlags refuses a client certificate given without its key, or
+// a key without its certificate, with a *clientCertFlagError. Both set, or
+// neither, is accepted.
+func checkClientCertFlags(certFile, keyFile string) error {
+	switch {
+	case certFile != "" && keyFile == "":
+		return &clientCertFlagError{given: "--tls-cert-file", missing: "--tls-key-file"}
+	case certFile == "" && keyFile != "":
+		return &clientCertFlagError{given: "--tls-key-file", missing: "--tls-cert-file"}
+	default:
+		return nil
 	}
-
-	return pool, nil
 }
 
 // fileExists returns true when the path refers to an existing regular file.
@@ -463,7 +468,7 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// wireCertReloader creates a CertReloader for the given certificate and
+// wireCertReloader creates a certreload.Reloader for the given certificate and
 // key paths, then wires it into the bundle's TLSConfig so that the
 // GetCertificate callback atomically serves the latest certificate from
 // disk, and GetClientCertificate presents that same certificate on every
@@ -473,7 +478,7 @@ func fileExists(path string) bool {
 // certificate at all and the peer's mTLS check would reject it. The
 // reloader is stored on the bundle for lifecycle management.
 func wireCertReloader(bundle *TLSBundle, certPath, keyPath string, logger *slog.Logger) error {
-	reloader, err := NewCertReloader(certPath, keyPath, logger)
+	reloader, err := certreload.New(certPath, keyPath, logger)
 	if err != nil {
 		return err
 	}

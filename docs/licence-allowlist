@@ -18,6 +18,11 @@
 #       imports. <approval> is `owner ruling <number>`: only the owner approves
 #       an exception. Every field is required.
 
+# Our own products. go-objstore is under AGPL-3.0 with a commercial licence beside
+# it, as go-qrdb is, and both have one owner, who licenses them together. This
+# exception covers this module only and adds no licence to the list below.
+exception github.com/jeremyhahn/go-objstore | AGPL-3.0 | shipped | pkg/storage/objstore and sdk/go/transport/embedded (object storage) | a product of the same owner under the same two licences, so go-qrdb's own licences cover it | owner ruling 2441
+
 licence MIT
 licence BSD-2-Clause
 licence BSD-3-Clause
@@ -25,3 +30,8 @@ licence Apache-2.0
 licence ISC
 # File-level copyleft: a change to one of its files is published under MPL-2.0.
 licence MPL-2.0
+
+# SQLite's code is dedicated to the public domain (SPDX `blessing`). A dedication
+# is no licence, so it cannot be on the list above. This exception covers this
+# dependency only.
+exception modernc.org/sqlite | blessing | shipped | pkg/sqlitevfs/moderncvfs and cmd/qrdb (the SQLite storage and `qrdb sqlite`) | SQLite's authors dedicated its code to the public domain; the dedication asks nothing of a user | owner ruling 2394

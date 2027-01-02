@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -158,6 +159,27 @@ func toolRAGListDocuments() mcp.Tool {
 // ---------------------------------------------------------------------------
 
 // handleRAGIngest returns a tool handler that delegates to ragSvc.IngestDocument.
+// stringMapArg reads an optional tool argument that carries a JSON object of
+// string values as text. An absent, null or empty argument is a nil map; a
+// value that is not a string, or not such an object, is refused.
+func stringMapArg(req mcp.CallToolRequest, name string) (map[string]string, error) {
+	if req.GetArguments()[name] == nil {
+		return nil, nil
+	}
+	raw, _, err := stringArg(req, name)
+	if err != nil {
+		return nil, err
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	var m map[string]string
+	if err = json.Unmarshal([]byte(raw), &m); err != nil {
+		return nil, fmt.Errorf("invalid %s JSON: %w", name, err)
+	}
+	return m, nil
+}
+
 func handleRAGIngest(svc service.RAGServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		docID := mcp.ParseString(req, "document_id", "")
@@ -170,9 +192,9 @@ func handleRAGIngest(svc service.RAGServicer) mcpserver.ToolHandlerFunc {
 		chunkOverlap := mcp.ParseInt(req, "chunk_overlap", 0)
 		chunkMinSize := mcp.ParseInt(req, "chunk_min_size", 0)
 
-		var metadata map[string]string
-		if raw := mcp.ParseString(req, "metadata", ""); raw != "" {
-			_ = json.Unmarshal([]byte(raw), &metadata)
+		metadata, err := stringMapArg(req, "metadata")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 
 		// An omitted chunk field stays zero; the node's default fills it.
@@ -216,9 +238,9 @@ func handleRAGQuery(svc service.RAGServicer) mcpserver.ToolHandlerFunc {
 		provider := mcp.ParseString(req, "provider", "")
 		topK := mcp.ParseInt(req, "top_k", 0)
 
-		var filter map[string]string
-		if raw := mcp.ParseString(req, "filter", ""); raw != "" {
-			_ = json.Unmarshal([]byte(raw), &filter)
+		filter, err := stringMapArg(req, "filter")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 
 		resp, err := svc.Query(ctx, &service.RAGQueryRequest{

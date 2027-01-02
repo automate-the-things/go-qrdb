@@ -60,14 +60,15 @@ type JoinRequestReviewer interface {
 
 // ClusterJoinRequestReviewUnsupportedError is returned by a transport
 // binding when its configured AdminServicer does not implement
-// JoinRequestReviewer. The real AdminService always does; this is reached
-// only by a test double or an alternate AdminServicer implementation that
-// has not grown the methods.
+// JoinRequestReviewer, for a join-request review call, or
+// ObserverMemberAdder, for an add-observer call. The real AdminService always
+// implements both; this is reached only by a test double or an alternate
+// AdminServicer implementation that has not grown the methods.
 type ClusterJoinRequestReviewUnsupportedError struct{}
 
 // Error returns a human-readable description.
 func (e *ClusterJoinRequestReviewUnsupportedError) Error() string {
-	return "service: this admin service does not support reviewing join requests"
+	return "service: this admin service does not support reviewing join requests or adding an observer"
 }
 
 // approverIdentity reports the deciding operator's identity for the audit
@@ -83,6 +84,9 @@ func approverIdentity(ctx context.Context) string {
 
 // ListPendingJoinRequests implements JoinRequestReviewer.
 func (s *AdminService) ListPendingJoinRequests(ctx context.Context) ([]*PendingJoinRequest, error) {
+	if err := refuseStandalone(s.host, "ListPendingJoinRequests"); err != nil {
+		return nil, err
+	}
 	store, _ := s.clusterJoinStoreAndDomain()
 	if store == nil {
 		// Member-side join is off (or no cluster CA yet): this node holds no
@@ -100,6 +104,9 @@ func (s *AdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string
 	if s.joinAttestation != nil {
 		return &JoinAttestationRequiredError{Op: "approve-join-request"}
 	}
+	if err := refuseStandalone(s.host, "ApproveJoinRequest"); err != nil {
+		return err
+	}
 	store, trustDomain := s.clusterJoinStoreAndDomain()
 	if store == nil || trustDomain == "" {
 		return &ClusterJoinTokenNotConfiguredError{}
@@ -110,6 +117,9 @@ func (s *AdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string
 
 // RejectJoinRequest implements JoinRequestReviewer.
 func (s *AdminService) RejectJoinRequest(ctx context.Context, id, reason string) error {
+	if err := refuseStandalone(s.host, "RejectJoinRequest"); err != nil {
+		return err
+	}
 	store, _ := s.clusterJoinStoreAndDomain()
 	if store == nil {
 		return &ClusterJoinTokenNotConfiguredError{}

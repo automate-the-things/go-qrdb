@@ -25,38 +25,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/encfs"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 )
-
-// newTestBarrier returns an unsealed *seal.StorageBarrier backed by an
-// in-memory backend. It is initialized and unsealed so Wrap can wrap a FS.
-func newTestBarrier(t *testing.T) *seal.StorageBarrier {
-	t.Helper()
-	ctx := context.Background()
-	memBackend := seal.NewMemoryBackend()
-	const passphrase = "atrest-test-passphrase"
-	strategy, err := seal.NewSoftwareStrategy(context.Background(), []byte(passphrase))
-	if err != nil {
-		t.Fatalf("NewSoftwareStrategy: %v", err)
-	}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	barrier, err := seal.NewStorageBarrier(log, memBackend, seal.BarrierConfig{
-		RootKeyPath:  "atrest-test-root-key",
-		DeploymentID: 1,
-	}, strategy)
-	if err != nil {
-		t.Fatalf("NewStorageBarrier: %v", err)
-	}
-	creds := seal.MustCredentials(context.Background(), []byte(passphrase))
-	if err := barrier.Initialize(ctx, creds); err != nil {
-		t.Fatalf("barrier.Initialize: %v", err)
-	}
-	if err := barrier.Unseal(ctx, creds); err != nil {
-		if !strings.Contains(err.Error(), "already unsealed") {
-			t.Fatalf("barrier.Unseal: %v", err)
-		}
-	}
-	return barrier
-}
 
 // TestNew_NilBarrier confirms New with a nil barrier creates a valid
 // Encryptor that reports Enabled() == false.
@@ -73,7 +43,7 @@ func TestNew_NilBarrier(t *testing.T) {
 // TestNew_WithBarrier confirms New with a real barrier creates an Encryptor
 // that reports Enabled() == true.
 func TestNew_WithBarrier(t *testing.T) {
-	barrier := newTestBarrier(t)
+	barrier := sealtest.UnsealedBarrier(t)
 	e := atrest.New(barrier)
 	if e == nil {
 		t.Fatal("New(barrier) returned nil Encryptor")
@@ -133,7 +103,7 @@ func TestEncryptor_Encrypts(t *testing.T) {
 	if atrest.Encrypts(none) {
 		t.Fatal("StrategyNone barrier: Encrypts() = true, want false")
 	}
-	if !atrest.Encrypts(atrest.New(newTestBarrier(t))) {
+	if !atrest.Encrypts(atrest.New(sealtest.UnsealedBarrier(t))) {
 		t.Fatal("passphrase barrier: Encrypts() = false, want true")
 	}
 }
@@ -164,7 +134,7 @@ func TestFS_NilReceiverReturnsDefault(t *testing.T) {
 // TestFS_WithBarrierReturnsEncfsType confirms that FS() on a real-barrier
 // Encryptor returns an *encfs.FS.
 func TestFS_WithBarrierReturnsEncfsType(t *testing.T) {
-	barrier := newTestBarrier(t)
+	barrier := sealtest.UnsealedBarrier(t)
 	e := atrest.New(barrier)
 	fs := e.FS()
 	if fs == nil {
@@ -196,7 +166,7 @@ func TestWrap_DisabledReturnsBase(t *testing.T) {
 // base and read back as the plaintext through it.
 func TestWrap_WithBarrierEncryptsContents(t *testing.T) {
 	base := filesys.Default
-	wrapped := atrest.New(newTestBarrier(t)).Wrap(base)
+	wrapped := atrest.New(sealtest.UnsealedBarrier(t)).Wrap(base)
 	if _, ok := wrapped.(*encfs.FS); !ok {
 		t.Fatalf("Wrap = %T, want *encfs.FS", wrapped)
 	}
@@ -251,7 +221,7 @@ func TestBarrier(t *testing.T) {
 	if got := atrest.New(nil).Barrier(); got != nil {
 		t.Errorf("nil-barrier Encryptor Barrier() = %p, want nil", got)
 	}
-	barrier := newTestBarrier(t)
+	barrier := sealtest.UnsealedBarrier(t)
 	if got := atrest.New(barrier).Barrier(); got != barrier {
 		t.Errorf("Barrier() = %p, want the barrier New was given (%p)", got, barrier)
 	}

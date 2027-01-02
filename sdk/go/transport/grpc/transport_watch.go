@@ -119,7 +119,9 @@ func readGRPCWatchResponses(ctx context.Context, stream pb.QRDBService_WatchClie
 			// rather than leaking the transport's RST_STREAM text into the
 			// caller's watch output. A genuine server-initiated terminal error
 			// (compacted → OutOfRange, unsupported → Unimplemented, overflow, …)
-			// carries a different code and still surfaces as a Canceled response.
+			// carries a different code and still surfaces as a Canceled response;
+			// one whose status is Canceled (a consumer that fell behind) is
+			// preceded by a terminal WatchResponse, which ends this loop below.
 			if code := status.Code(err); code == codes.Canceled || code == codes.DeadlineExceeded {
 				return
 			}
@@ -180,12 +182,10 @@ func protoToWatchEvent(ev *pb.Event) *transport.WatchEvent {
 
 // prefixRangeEnd computes the end key for a prefix watch by incrementing
 // the last byte of the prefix. This creates a half-open range [prefix,
-// prefixEnd) that matches all keys with the given prefix. Returns nil
-// for empty prefixes.
+// prefixEnd) that matches all keys with the given prefix. An empty prefix
+// and one of only 0xff bytes have no upper bound, which is a single zero
+// byte: a request with no range end is an exact-key watch.
 func prefixRangeEnd(prefix []byte) []byte {
-	if len(prefix) == 0 {
-		return nil
-	}
 	end := make([]byte, len(prefix))
 	copy(end, prefix)
 	for i := len(end) - 1; i >= 0; i-- {
@@ -194,6 +194,5 @@ func prefixRangeEnd(prefix []byte) []byte {
 			return end[:i+1]
 		}
 	}
-	// All bytes are 0xff; return a zero byte to indicate no upper bound.
 	return []byte{0}
 }

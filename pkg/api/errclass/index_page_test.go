@@ -1,16 +1,15 @@
-// Copyright 2026 Jeremy Hahn
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+// This file is part of go-qrdb.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+// go-qrdb is dual-licensed:
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
 
 package errclass
 
@@ -100,5 +99,32 @@ func TestRefusal_PageErrorUnderAnotherClassCarriesNone(t *testing.T) {
 		if reason, _, ok := Refusal(err); ok {
 			t.Errorf("Refusal(%v) = %q, want none", err, reason)
 		}
+	}
+}
+
+// comparedError counts the errors.Is comparisons made against it, which is
+// how a classification pass over it shows.
+type comparedError struct{ compared int }
+
+func (e *comparedError) Error() string { return "compared" }
+
+func (e *comparedError) Is(error) bool {
+	e.compared++
+	return false
+}
+
+// An error that holds no page error is not classified to find that out: every
+// refusal a server encodes passes through indexPageRefusal.
+func TestIndexPageRefusal_ClassifiesOnlyAPageError(t *testing.T) {
+	other := &comparedError{}
+	if reason, _, ok := indexPageRefusal(other); ok {
+		t.Fatalf("indexPageRefusal() = %q, want none", reason)
+	}
+	if other.compared != 0 {
+		t.Errorf("an error that is no page error was classified: %d comparisons", other.compared)
+	}
+	Classify(other)
+	if other.compared == 0 {
+		t.Error("Classify compared nothing, so this test cannot see a classification")
 	}
 }

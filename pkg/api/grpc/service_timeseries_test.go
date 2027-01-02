@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
@@ -179,5 +180,28 @@ func TestGRPC_TS_NilService(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			requireUnimplemented(t, call(client))
 		})
+	}
+}
+
+// refusingTSHost refuses a reversed time range with the store's own error, so
+// a test drives the real time-series service behind the transport.
+type refusingTSHost struct{ service.Host }
+
+func (refusingTSHost) SyncRead(_ context.Context, _ uint64, query interface{}) (interface{}, error) {
+	if q, ok := query.(service.TSQueryRequest); ok && q.End.Before(q.Start) {
+		return nil, &timeseries.InvalidTimeRangeError{Start: q.Start, End: q.End}
+	}
+	return []service.DataPoint{}, nil
+}
+
+// TestGRPC_TSQuery_ReversedRangeIsInvalidArgument pins
+// docs/time-series/api.md "Status and error mapping" for a reversed range.
+func TestGRPC_TSQuery_ReversedRangeIsInvalidArgument(t *testing.T) {
+	client, cleanup := startTestServerFull(t, WithTimeSeries(service.NewTimeSeriesService(refusingTSHost{}, 1)))
+	defer cleanup()
+
+	_, err := client.TSQuery(context.Background(), &pb.TSQueryRequest{Metric: "cpu", StartNs: 200, EndNs: 100})
+	if got := status.Code(err); got != codes.InvalidArgument {
+		t.Fatalf("code = %s (%v), want InvalidArgument", got, err)
 	}
 }
