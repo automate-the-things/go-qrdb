@@ -64,6 +64,6 @@ func TestSessionDatabase_FallsBackToServerDefault(t *testing.T) {
 // HandleParse call in this package's tests) still yields the server default,
 // so the fix cannot regress into an empty current database.
 func TestBuildSQLContext_UsesServerDefaultWithoutClientParameters(t *testing.T) {
-	h := NewParseHandler(nil, nil, "qrdb")
+	h := newTestParseHandler(t)
 	assert.Equal(t, "qrdb", h.buildSQLContext(context.Background()).GetCurrentDatabase())
 }

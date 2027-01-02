@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/dolthub/go-mysql-server/memory"
-	"github.com/dolthub/go-mysql-server/sql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,7 +42,7 @@ func TestNew_CanExecuteQuery(t *testing.T) {
 	require.NotNil(t, eng)
 	defer func() { _ = eng.Close() }()
 
-	ctx := sql.NewEmptyContext()
+	ctx := eng.NewContext(t.Context())
 	ctx.SetCurrentDatabase("testdb")
 
 	schema, iter, _, err := eng.Query(ctx, "SELECT 1 AS result")
@@ -67,7 +66,7 @@ func TestNew_InvalidQueryReturnsError(t *testing.T) {
 	require.NotNil(t, eng)
 	defer func() { _ = eng.Close() }()
 
-	ctx := sql.NewEmptyContext()
+	ctx := eng.NewContext(t.Context())
 	ctx.SetCurrentDatabase("testdb")
 
 	_, _, _, err := eng.Query(ctx, "SELECTX INVALID SYNTAX")

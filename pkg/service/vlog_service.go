@@ -37,6 +37,7 @@ type LogService interface {
 	ProveConsistency(ctx context.Context, req *ConsistencyRequest) (*ConsistencyResponse, error)
 	Head(ctx context.Context, req *HeadRequest) (*HeadResponse, error)
 	SignHead(ctx context.Context, req *SignHeadRequest) (*SignHeadResponse, error)
+	AddCosignatures(ctx context.Context, req *AddCosignaturesRequest) (*AddCosignaturesResponse, error)
 	RotateKey(ctx context.Context, req *RotateKeyRequest) (*RotateKeyResponse, error)
 	ExpireBodies(ctx context.Context, req *ExpireBodiesRequest) (*ExpireBodiesResponse, error)
 }
@@ -101,13 +102,17 @@ type LogRef struct {
 // CreateLogRequest creates a log. A non-empty SigningKeyType has the
 // HeadSignerProvider create the log's first head-signing key of that type;
 // without one the log has no key, and SignHead refuses it until RotateKey
-// gives it one.
+// gives it one. Cosigners are the keys whose cosignatures AddCosignatures
+// takes, and CosignThreshold the number of their parties that make a
+// checkpoint co-signed; both are zero for a log that is not co-signed.
 type CreateLogRequest struct {
 	LogRef
 	Origin            string
 	VerifierKeys      []string
 	AllowExpireBodies bool
 	SigningKeyType    vlog.SignatureType
+	Cosigners         []vlog.CosignerKey
+	CosignThreshold   int
 }
 
 // CreateLogResponse names the created log and, when it has one, the key the
@@ -215,6 +220,21 @@ type SignHeadRequest struct {
 type SignHeadResponse struct {
 	Head       vlog.SignedHead
 	Checkpoint []byte
+}
+
+// AddCosignaturesRequest hands in Checkpoint, a checkpoint note of the log
+// with the signature lines of its cosigners. The log's own line may be there
+// too.
+type AddCosignaturesRequest struct {
+	LogRef
+	Checkpoint []byte
+}
+
+// AddCosignaturesResponse holds the checkpoint as the log now stores it, with
+// every cosignature line it has, and what those lines amount to.
+type AddCosignaturesResponse struct {
+	Checkpoint []byte
+	Report     vlog.CosignReport
 }
 
 // ExpireBodiesRequest removes the bodies of entries below Cutoff, on a log
