@@ -1,6 +1,6 @@
 # Row Locking — Architecture
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 > **Build-tag gated** with the rest of the SQL layer: `qrdb_sql` compiles it,
