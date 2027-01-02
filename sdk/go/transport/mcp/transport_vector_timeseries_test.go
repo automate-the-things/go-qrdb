@@ -22,9 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mark3labs/mcp-go/mcp"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/mark3labs/mcp-go/mcp"
 )
 
 // requireToolNotRegistered fails the test unless err is the refusal a server
