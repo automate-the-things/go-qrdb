@@ -18,7 +18,9 @@ package pgsql
 import (
 	"context"
 	"net"
+	"strconv"
 	"sync"
+	"sync/atomic"
 
 	wire "github.com/jeroenrinzema/psql-wire"
 	psqlerr "github.com/jeroenrinzema/psql-wire/errors"
@@ -27,12 +29,29 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
-// trackingListener remembers every accepted connection by its remote address,
+// trackingListener remembers every accepted connection under a key of its own,
 // so the seal guard can close the connection of a session psql-wire hands it
 // only as a context. A connection forgets itself when it closes.
 type trackingListener struct {
 	net.Listener
-	conns sync.Map // remote address -> *trackedConn
+	conns sync.Map // connKey -> *trackedConn
+	seq   atomic.Uint64
+}
+
+// connAddr is the remote address of one accepted connection. A client's
+// address does not tell its connections apart: a relayed one reports the
+// client's own, and so may another that came here directly.
+type connAddr struct {
+	net.Addr
+	key string
+}
+
+// connKey is what a connection's state is kept under, given its remote address.
+func connKey(addr net.Addr) string {
+	if a, ok := addr.(*connAddr); ok {
+		return a.key
+	}
+	return addr.String()
 }
 
 // Accept implements net.Listener.
@@ -41,8 +60,10 @@ func (l *trackingListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	tc := &trackedConn{Conn: c, l: l, key: c.RemoteAddr().String()}
-	l.conns.Store(tc.key, tc)
+	remote := c.RemoteAddr()
+	addr := &connAddr{Addr: remote, key: remote.String() + "#" + strconv.FormatUint(l.seq.Add(1), 10)}
+	tc := &trackedConn{Conn: c, l: l, addr: addr}
+	l.conns.Store(addr.key, tc)
 	return tc, nil
 }
 
@@ -51,7 +72,7 @@ func (l *trackingListener) closeConn(addr net.Addr) {
 	if addr == nil {
 		return
 	}
-	if v, ok := l.conns.Load(addr.String()); ok {
+	if v, ok := l.conns.Load(connKey(addr)); ok {
 		_ = v.(*trackedConn).Close() //nolint:errcheck // type assertion on a value this map only ever holds
 	}
 }
@@ -60,13 +81,16 @@ func (l *trackingListener) closeConn(addr net.Addr) {
 type trackedConn struct {
 	net.Conn
 	l    *trackingListener
-	key  string
+	addr *connAddr
 	once sync.Once
 }
 
+// RemoteAddr implements net.Conn.
+func (c *trackedConn) RemoteAddr() net.Addr { return c.addr }
+
 // Close implements net.Conn.
 func (c *trackedConn) Close() error {
-	c.once.Do(func() { c.l.conns.Delete(c.key) })
+	c.once.Do(func() { c.l.conns.Delete(c.addr.key) })
 	return c.Conn.Close()
 }
 

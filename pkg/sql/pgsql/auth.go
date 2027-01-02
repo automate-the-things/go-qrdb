@@ -36,7 +36,7 @@ type identityContextKey struct{}
 // keyed by remote address, populated via a TLS VerifyConnection callback.
 type Authenticator struct {
 	authMW   *authmw.AuthMiddleware
-	tlsState sync.Map // map[string]*tls.ConnectionState keyed by remote addr
+	tlsState sync.Map // map[string]*tls.ConnectionState keyed by connKey
 }
 
 // NewAuthenticator creates a new PG authenticator backed by the given
@@ -51,10 +51,11 @@ func NewAuthenticator(authMW *authmw.AuthMiddleware) *Authenticator {
 // address. This is called from the TLS VerifyConnection callback during
 // TLS handshake, before the AuthStrategy or SessionHandler runs.
 func (a *Authenticator) StoreTLSState(remoteAddr net.Addr, state *tls.ConnectionState) {
-	a.tlsState.Store(remoteAddr.String(), state)
+	a.tlsState.Store(connKey(remoteAddr), state)
 }
 
-// ClearTLSState removes the TLS state for the given remote address.
+// ClearTLSState removes the TLS state for the given remote address, as
+// connKey spells it.
 // Called during connection cleanup to prevent memory leaks.
 func (a *Authenticator) ClearTLSState(remoteAddr string) {
 	a.tlsState.Delete(remoteAddr)
@@ -72,7 +73,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, remoteAddr net.Addr) (
 	}
 
 	// Look up the TLS state stored during the TLS handshake.
-	val, ok := a.tlsState.Load(remoteAddr.String())
+	val, ok := a.tlsState.Load(connKey(remoteAddr))
 	if !ok {
 		return ctx, &AuthenticationError{Err: auth.ErrNoPeerCertificate}
 	}

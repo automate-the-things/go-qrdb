@@ -36,6 +36,9 @@ func startMySQL(s *Server) error {
 	if s.opts.tlsConfig != nil {
 		mysqlOpts = append(mysqlOpts, mysqlapi.WithTLS(s.opts.tlsConfig))
 	}
+	if s.opts.l4Relay != nil {
+		mysqlOpts = append(mysqlOpts, mysqlapi.WithL4Relay(s.opts.l4Relay))
+	}
 	if s.opts.authMW != nil {
 		mysqlOpts = append(mysqlOpts, mysqlapi.WithAuthMiddleware(s.opts.authMW))
 	}
