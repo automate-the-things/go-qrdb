@@ -379,6 +379,21 @@ func (e *EncodeRequestError) Is(target error) bool {
 	return target == ErrNotStored
 }
 
+// RetentionCutoffError reports a retention cutoff after the last timestamp a
+// time-series point can have. A retention command carries its cutoff as such a
+// timestamp and keeps the point at the cutoff, so it cannot ask for every
+// point to go.
+type RetentionCutoffError struct {
+	// Cutoff is the refused time.
+	Cutoff time.Time
+}
+
+// Error returns a human-readable description.
+func (e *RetentionCutoffError) Error() string {
+	return "service: retention cutoff " + e.Cutoff.UTC().Format(time.RFC3339Nano) +
+		" is after the last timestamp a point can have"
+}
+
 // TransactionResultError is returned when a transaction's apply result cannot
 // be decoded, or does not answer every op of the branch it ran. The
 // transaction was applied; only its answer is unreadable, so this is a SERVER
