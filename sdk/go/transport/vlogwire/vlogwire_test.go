@@ -123,16 +123,38 @@ func TestConsistency_EqualSizesHaveNoHashes(t *testing.T) {
 }
 
 func TestHeadOf_CarriesTheHeadAndCheckpoint(t *testing.T) {
-	got := HeadOf(vlog.Head{Size: 9, Root: []byte{1}, BodiesFrom: 2, Checkpoint: []byte{2}, CheckpointSize: 8})
+	got := HeadOf(vlog.Head{Size: 9, Root: []byte{1}, BodiesFrom: 2, Checkpoint: []byte{2}, CheckpointSize: 8}, nil)
 	if s := encode(t, got); s != `{"size":9,"root":"AQ==","bodies_from":2,"checkpoint":"Ag==","checkpoint_size":8}` {
 		t.Fatalf("HeadOf = %s", s)
 	}
 }
 
 func TestHeadOf_NoCheckpointOmitsIt(t *testing.T) {
-	got := HeadOf(vlog.Head{Size: 1, Root: []byte{1}})
+	got := HeadOf(vlog.Head{Size: 1, Root: []byte{1}}, nil)
 	if s := encode(t, got); s != `{"size":1,"root":"AQ==","bodies_from":0,"checkpoint_size":0}` {
 		t.Fatalf("HeadOf = %s", s)
+	}
+}
+
+func TestHeadOf_CarriesTheReport(t *testing.T) {
+	head := vlog.Head{Size: 9, Root: []byte{1}, Checkpoint: []byte{2}, CheckpointSize: 8}
+	for name, tc := range map[string]struct {
+		report vlog.CosignReport
+		want   string
+	}{
+		"met": {
+			vlog.CosignReport{Size: 8, Root: []byte{3}, Threshold: 1, Cosigned: true, Cosignatures: []vlog.Cosignature{{Cosigner: "w1", Timestamp: 7}}},
+			`{"size":8,"root":"Aw==","cosignatures":[{"cosigner":"w1","timestamp":7}],"threshold":1,"cosigned":true}`,
+		},
+		"none signed": {
+			vlog.CosignReport{Threshold: 2},
+			`{"size":0,"cosignatures":[],"threshold":2,"cosigned":false}`,
+		},
+	} {
+		want := `{"size":9,"root":"AQ==","bodies_from":0,"checkpoint":"Ag==","checkpoint_size":8,"report":` + tc.want + `}`
+		if s := encode(t, HeadOf(head, &tc.report)); s != want {
+			t.Errorf("%s: HeadOf = %s, want %s", name, s, want)
+		}
 	}
 }
 

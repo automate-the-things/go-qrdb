@@ -35,6 +35,11 @@
 //     when the identity's tenant equals the target tenant or the
 //     identity is in the system tenant.
 //
+// A permission reserved for a service principal (permission.ReserveFor) is
+// refused to every other identity before any of the three, whatever role,
+// binding or token scope names it. The principal itself goes through all
+// three.
+//
 // The third rule encodes the canonical platform-admin pattern
 // "Admin@system" — an Admin role grant carried
 // by an identity in the structurally privileged system tenant.
@@ -56,6 +61,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/internal/impliedgrant"
+	"github.com/jeremyhahn/go-qrdb/internal/reservedperm"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -603,6 +609,9 @@ func (a *RBACAuthorizer) resolvePermissionsOnce(resolveCtx context.Context, role
 //
 // Authorization decisions follow the layered rules described in the
 // package doc:
+//   - Reserved permissions: one marked with permission.ReserveFor is refused
+//     to every identity but the service principal it is reserved for, before
+//     any grant is considered. A stored role that names one gives nothing.
 //   - SO deny-list (FIPS 140-3 AS10.03) takes precedence over every other
 //     check, including identities holding multiple roles.
 //   - Permission resolution: the requested resource:action permission must
@@ -632,6 +641,22 @@ func (a *RBACAuthorizer) Authorize(ctx context.Context, identity *auth.Identity,
 			Reason:   "share-holder certificates cannot be used to log in",
 		}
 	}
+
+	// A permission reserved for a service principal is that principal's
+	// alone: no role, binding, implied grant, token scope or delegation
+	// gives it to another identity, so the refusal comes before any of them
+	// is resolved.
+	required := permission.Permission(resource + ":" + action)
+	reserved, isHolder := reservedperm.Check(identity, required)
+	if reserved && !isHolder {
+		return &PermissionDeniedError{
+			Resource: resource,
+			Action:   action,
+			Subject:  identity.Subject,
+			Reason:   "the permission is reserved for a service principal",
+		}
+	}
+
 	// Captured BEFORE any tenant rebind below: boundRoleIDs and the
 	// permission resolution below both need the call's ORIGINAL target
 	// tenant, and every entry boundRoleIDs returns belongs to it.
@@ -758,8 +783,6 @@ func (a *RBACAuthorizer) Authorize(ctx context.Context, identity *auth.Identity,
 		permSet = merged
 	}
 
-	required := permission.Permission(resource + ":" + action)
-
 	// Strict separation of duties: the SO holds the strict-only
 	// SO-exclusive grants (permission.StrictSOGrants, the built-in role
 	// reconcile across every tenant), which are the Admin's in the standard
@@ -785,7 +808,13 @@ func (a *RBACAuthorizer) Authorize(ctx context.Context, identity *auth.Identity,
 		permSet = merged
 	}
 
-	if !permission.Granted(permSet, required) {
+	// A wildcard does not include a reserved permission (permission.Expand),
+	// so its holder has it only when given it by name.
+	granted := permission.Granted(permSet, required)
+	if reserved {
+		_, granted = permSet[required]
+	}
+	if !granted {
 		return &PermissionDeniedError{
 			Resource: resource,
 			Action:   action,

@@ -62,6 +62,8 @@ func (s *Server) handleVlogCreate(ctx context.Context, payload []byte) ([]byte, 
 			VerifierKeys:      p.VerifierKeys,
 			AllowExpireBodies: p.AllowExpireBodies,
 			SigningKeyType:    p.SigningKeyType,
+			Cosigners:         p.Cosigners,
+			CosignThreshold:   p.CosignThreshold,
 		})
 		if err != nil {
 			return nil, err
@@ -121,12 +123,12 @@ func (s *Server) handleVlogProveConsistency(ctx context.Context, payload []byte)
 }
 
 func (s *Server) handleVlogHead(ctx context.Context, payload []byte) ([]byte, error) {
-	return vlogFrame(s, payload, func(svc service.LogService, p vlogwire.LogRequest) (*vlogwire.Head, error) {
-		resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: vlogRef(ctx, p.Log)})
+	return vlogFrame(s, payload, func(svc service.LogService, p vlogwire.HeadRequest) (*vlogwire.Head, error) {
+		resp, err := svc.Head(ctx, &service.HeadRequest{LogRef: vlogRef(ctx, p.Log), Cosigned: p.Cosigned})
 		if err != nil {
 			return nil, err
 		}
-		return vlogwire.HeadOf(resp.Head), nil
+		return vlogwire.HeadOf(resp.Head, resp.Report), nil
 	})
 }
 
@@ -137,6 +139,16 @@ func (s *Server) handleVlogSignHead(ctx context.Context, payload []byte) ([]byte
 			return nil, err
 		}
 		return &vlogwire.SignHeadResult{Head: resp.Head, Checkpoint: resp.Checkpoint}, nil
+	})
+}
+
+func (s *Server) handleVlogAddCosignatures(ctx context.Context, payload []byte) ([]byte, error) {
+	return vlogFrame(s, payload, func(svc service.LogService, p vlogwire.AddCosignaturesRequest) (*vlogwire.AddCosignaturesResult, error) {
+		resp, err := svc.AddCosignatures(ctx, &service.AddCosignaturesRequest{LogRef: vlogRef(ctx, p.Log), Checkpoint: p.Checkpoint})
+		if err != nil {
+			return nil, err
+		}
+		return &vlogwire.AddCosignaturesResult{Checkpoint: resp.Checkpoint, Report: vlogwire.Report(resp.Report)}, nil
 	})
 }
 
