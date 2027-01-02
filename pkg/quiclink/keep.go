@@ -246,9 +246,17 @@ func (e *Endpoint) redial(ctx context.Context, addr string, k *kept) {
 // and it speaks none of the protocols this end offers.
 const noProtocol = cryptoErrorBase + 120
 
+// This end sends these TLS alerts when it cannot use what the far end presents:
+// a certificate whose key does not fit the signature, and one it cannot parse.
+const (
+	illegalParameter = cryptoErrorBase + 47
+	decodeError      = cryptoErrorBase + 50
+)
+
 // again reports whether another attempt may succeed where err ended one. A
-// refusal is final, and so is what the next attempt would only meet again: an
-// address that is none, a socket that is gone, no protocol in common.
+// refusal is final, which a failed check of a certificate is too, and so is
+// what the next attempt would only meet again: an address that is none, a
+// socket that is gone, no protocol in common, a handshake this end cannot use.
 func again(err error) bool {
 	var (
 		refused     *PeerRefusedError
@@ -262,7 +270,8 @@ func again(err error) bool {
 	case !errors.As(err, &unreachable), errors.As(err, &badAddr), errors.Is(err, quicgo.ErrTransportClosed):
 		return false
 	case errors.As(err, &alert):
-		return alert.ErrorCode != noProtocol
+		unusable := !alert.Remote && (alert.ErrorCode == illegalParameter || alert.ErrorCode == decodeError)
+		return alert.ErrorCode != noProtocol && !unusable
 	default:
 		return true
 	}

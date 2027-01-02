@@ -257,6 +257,7 @@ func certificateAlert(code quicgo.TransportErrorCode) bool {
 		cryptoErrorBase + 46,  // certificate_unknown
 		cryptoErrorBase + 48,  // unknown_ca
 		cryptoErrorBase + 49,  // access_denied
+		cryptoErrorBase + 51,  // decrypt_error: not signed with the certificate's key
 		cryptoErrorBase + 116: // certificate_required
 		return true
 	default:

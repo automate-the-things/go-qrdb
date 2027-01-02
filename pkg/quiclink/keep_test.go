@@ -15,6 +15,9 @@ package quiclink
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -517,6 +520,49 @@ func TestDial_WhatIsFinalIsNotDialledAgain(t *testing.T) {
 			t.Errorf("got %v, want the peer's alert at once", err)
 		}
 	})
+	// What the peer presents does not pass this end's check.
+	stranger, key := newTestCA(t).leaf(t, "stranger"), ca.leaf(t, "other").PrivateKey
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		present tls.Certificate
+		refused bool
+		alert   quicgo.TransportErrorCode
+	}{
+		"a certificate of another CA":        {*stranger, true, cryptoErrorBase + 42},
+		"a certificate without its key":      {tls.Certificate{Certificate: ca.leaf(t, "x").Certificate, PrivateKey: key}, true, cryptoErrorBase + 51},
+		"a certificate for another key type": {tls.Certificate{Certificate: ca.leaf(t, "x").Certificate, PrivateKey: p384}, false, illegalParameter},
+		"a certificate that is none":         {tls.Certificate{Certificate: [][]byte{[]byte("none")}, PrivateKey: key}, false, decodeError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var seen atomic.Int32
+			dialler := newParty(t, ca, "dialler", nil)
+			acceptor := newParty(t, ca, "acceptor", nil, func(c *Config) {
+				c.TLS.Server.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+					seen.Add(1)
+					return &tc.present, nil
+				}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := dialler.Dial(ctx, acceptor.Addr().String())
+			if tc.refused {
+				wantRefused(t, err, acceptor.Addr(), false)
+			} else {
+				wantUnreachable(t, err, acceptor.Addr().String())
+			}
+			var alert *quicgo.TransportError
+			if !errors.As(err, &alert) || alert.ErrorCode != tc.alert || errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("got %v, want alert %v at once", err, tc.alert)
+			}
+			if n := seen.Load(); n != 1 {
+				t.Errorf("the peer saw %d handshakes, want 1", n)
+			}
+			dialler.notAsked(t)
+		})
+	}
 	t.Run("the socket is gone", func(t *testing.T) {
 		dialler := newParty(t, ca, "dialler", nil)
 		_ = dialler.cfg.PacketConn.Close()
