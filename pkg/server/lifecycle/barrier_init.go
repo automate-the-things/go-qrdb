@@ -337,7 +337,7 @@ func (b *BarrierInit) placementPolicies(host service.MemberIdentityHost, require
 		}
 		return a, nil
 	}
-	// No composer's seam reaches this service, so a policy with a selector or
+	// This service is not given the composer's seams yet, so a policy with a selector or
 	// one that requires attestation admits no node here and is refused: the
 	// tenant is never told a policy holds that no node can satisfy.
 	return placementpolicy.NewService(placementpolicy.NewBook(b.KV, required), anchors,
