@@ -728,9 +728,9 @@ func admissionOnlyGate(t *testing.T, kv ActivationKV) (g *Gate, bind4, bind5 Con
 	store.advertiseRelease(t, 5, "n5:7000", "0.60.0-alpha")
 	g = newGate(t, threeNodes())
 	require.NoError(t, g.StartAdmission(context.Background(), kv, store))
-	bind4, err := g.AdmitReplicaAt(systemShard, "n4:7000")
+	bind4, err := g.AdmitReplicaAt(context.Background(), systemShard, "n4:7000")
 	require.NoError(t, err)
-	bind5, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	bind5, err = g.AdmitReplicaAt(context.Background(), systemShard, "n5:7000")
 	require.NoError(t, err)
 	return g, bind4, bind5
 }

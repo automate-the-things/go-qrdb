@@ -84,9 +84,9 @@ func (h *HomeScope) Incarnation(t *testing.T, tenantID, db, incarnation string) 
 	if err != nil {
 		t.Fatalf("newDatabaseFence: %v", err)
 	}
-	home := h.reg.homeOf(tenantID, db, &tenant.TenantInfo{ID: tenantID, IsolationType: tenant.IsolationBarrier}, fence)
+	home := h.reg.lockHomeOf(tenantID, db, &tenant.TenantInfo{ID: tenantID, IsolationType: tenant.IsolationBarrier}, fence)
 	if home == nil {
-		t.Fatal("homeOf = nil, want the tenant's home")
+		t.Fatal("lockHomeOf = nil, want the tenant's home")
 	}
 	return homeLocks{home: home}, homeSequences{home: home}
 }

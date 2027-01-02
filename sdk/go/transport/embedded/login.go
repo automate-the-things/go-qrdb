@@ -39,7 +39,8 @@ func (e *MissingLoginResolverError) Error() string {
 	return "embedded: login resolver is not configured"
 }
 
-// MissingSessionIssuerError is returned when LoginClient.FinishLogin or
+// MissingSessionIssuerError is returned when LoginClient.FinishLogin,
+// LoginClient.Refresh, LoginClient.ResolveIdentity, LoginClient.Logout or
 // SessionClient is invoked without an injected SessionIssuer.
 type MissingSessionIssuerError struct{}
 
@@ -64,18 +65,27 @@ func (e *HydratorTenantOwnerMismatchError) Error() string {
 		" for tenant " + strconv.Quote(e.TenantID) + "; the role store decides " + strconv.FormatBool(!e.Hydrated)
 }
 
-// SessionIssuer mints, resolves, and revokes opaque bearer tokens. The
-// embedded transport delegates session-state ownership to the caller —
-// qrdb itself has no native session store; the issuer typically lives
-// in the surrounding daemon (quicbaas in production, an in-mem stub in
-// tests).
+// SessionIssuer mints, refreshes, resolves, and revokes sessions. The
+// issuer owns the sessions and their refresh credentials: qrdb itself has
+// no session store and no refresh store; the issuer typically lives in the
+// surrounding daemon (quicbaas in production, an in-mem stub in tests).
 //
 // Implementations MUST be safe for concurrent use and MUST treat
-// missing / expired bearers as InvalidBearerError.
+// missing / expired bearers and refresh tokens as InvalidBearerError.
 type SessionIssuer interface {
-	// Issue produces a fresh bearer for the given identity. Returns the
-	// bearer and its expiry time.
-	Issue(ctx context.Context, identity *auth.Identity) (bearer string, expiresAt time.Time, err error)
+	// Issue mints a session for the given identity. A nil error comes with
+	// a non-nil session whose Bearer is not empty; RefreshToken is
+	// optional.
+	Issue(ctx context.Context, identity *auth.Identity) (*transport.Session, error)
+
+	// Refresh returns the new session for a refresh token this issuer
+	// minted, under the same contract as Issue, or
+	// transport.InvalidBearerError when the token is unknown / expired /
+	// revoked. An issuer that mints no refresh credentials returns that
+	// error for every token. Whether the old bearer and the old refresh
+	// token stay valid is the issuer's policy: qrdb neither reads nor
+	// records it.
+	Refresh(ctx context.Context, refreshToken string) (*transport.Session, error)
 
 	// Resolve returns the identity bound to the given bearer or
 	// transport.InvalidBearerError when the bearer is unknown / expired
@@ -512,24 +522,58 @@ func (c *loginClient) FinishLogin(ctx context.Context, req transport.FinishLogin
 		}
 	}
 
-	bearer, expiresAt, err := c.transport.sessionIssuer.Issue(ctx, identity)
+	session, err := c.transport.sessionIssuer.Issue(ctx, identity)
 	if err != nil {
 		return nil, err
+	}
+	if session == nil || session.Bearer == "" {
+		return nil, &auth.InvalidFactorError{Reason: "session issuer returned no session"}
 	}
 	// The factor is marked used only now, after its proof was verified and
 	// a session issued: a refused login records no use (#1803). Resolved
 	// on the same tenant as the factor, so the tenant-routed store finds it.
 	c.transport.loginResolver.MarkUsed(resolveCtx, fid)
 
-	resp := &transport.FinishLoginResponse{
-		Bearer:    bearer,
-		Identity:  identityToTransport(identity),
-		ExpiresAt: expiresAt,
-	}
+	resp := sessionResponse(session)
+	resp.Identity = identityToTransport(identity)
 	if factor != nil {
 		resp.FactorID = factor.ID
 	}
 	return resp, nil
+}
+
+// Refresh exchanges a refresh token for a new session. The token is opaque
+// here: the SessionIssuer that minted it decides whether it still refreshes.
+func (c *loginClient) Refresh(ctx context.Context, refreshToken string) (*transport.FinishLoginResponse, error) {
+	ctx, err := c.transport.admit(ctx, "LoginClient.Refresh")
+	if err != nil {
+		return nil, err
+	}
+	if c.transport.sessionIssuer == nil {
+		return nil, &MissingSessionIssuerError{}
+	}
+	if refreshToken == "" {
+		return nil, &transport.InvalidBearerError{Reason: "empty refresh token"}
+	}
+	session, err := c.transport.sessionIssuer.Refresh(ctx, refreshToken)
+	if err != nil {
+		return nil, err
+	}
+	if session == nil || session.Bearer == "" {
+		return nil, &transport.InvalidBearerError{Reason: "session issuer returned no session"}
+	}
+	return sessionResponse(session), nil
+}
+
+// sessionResponse copies the issuer's session into a login response with no
+// identity and no factor.
+func sessionResponse(session *transport.Session) *transport.FinishLoginResponse {
+	return &transport.FinishLoginResponse{
+		Bearer:           session.Bearer,
+		ExpiresAt:        session.ExpiresAt,
+		RefreshToken:     session.RefreshToken,
+		RefreshExpiresAt: session.RefreshExpiresAt,
+	}
 }
 
 // Logout invalidates the given bearer.

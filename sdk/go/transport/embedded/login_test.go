@@ -38,29 +38,58 @@ import (
 // ---------------------------------------------------------------------------
 
 type memSessionIssuer struct {
-	mu       sync.Mutex
-	bearers  map[string]*auth.Identity
-	issueFn  func(ctx context.Context, id *auth.Identity) (string, time.Time, error)
-	revokeFn func(ctx context.Context, bearer string) error
-	ttl      time.Duration
+	mu      sync.Mutex
+	bearers map[string]*auth.Identity
+	refresh map[string]*auth.Identity
+	issueFn func(ctx context.Context, id *auth.Identity) (*transport.Session, error)
+	// refreshFn replaces Refresh when set.
+	refreshFn func(ctx context.Context, refreshToken string) (*transport.Session, error)
+	revokeFn  func(ctx context.Context, bearer string) error
+	ttl       time.Duration
 }
 
 func newMemSessionIssuer() *memSessionIssuer {
 	return &memSessionIssuer{
 		bearers: make(map[string]*auth.Identity),
+		refresh: make(map[string]*auth.Identity),
 		ttl:     time.Hour,
 	}
 }
 
-func (m *memSessionIssuer) Issue(ctx context.Context, id *auth.Identity) (string, time.Time, error) {
+// mint records a new session for id. The caller holds m.mu.
+func (m *memSessionIssuer) mint(id *auth.Identity) *transport.Session {
+	now := time.Now().UTC()
+	s := &transport.Session{
+		Bearer:           uuid.NewString(),
+		ExpiresAt:        now.Add(m.ttl),
+		RefreshToken:     uuid.NewString(),
+		RefreshExpiresAt: now.Add(2 * m.ttl),
+	}
+	m.bearers[s.Bearer] = id
+	m.refresh[s.RefreshToken] = id
+	return s
+}
+
+func (m *memSessionIssuer) Issue(ctx context.Context, id *auth.Identity) (*transport.Session, error) {
 	if m.issueFn != nil {
 		return m.issueFn(ctx, id)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	bearer := uuid.NewString()
-	m.bearers[bearer] = id
-	return bearer, time.Now().Add(m.ttl).UTC(), nil
+	return m.mint(id), nil
+}
+
+func (m *memSessionIssuer) Refresh(ctx context.Context, refreshToken string) (*transport.Session, error) {
+	if m.refreshFn != nil {
+		return m.refreshFn(ctx, refreshToken)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, ok := m.refresh[refreshToken]
+	if !ok {
+		return nil, &transport.InvalidBearerError{Reason: "unknown refresh token"}
+	}
+	return m.mint(id), nil
 }
 
 func (m *memSessionIssuer) Resolve(_ context.Context, bearer string) (*auth.Identity, error) {
@@ -219,6 +248,100 @@ func TestLoginClient_FinishLogin_Happy(t *testing.T) {
 	}
 	if finish.Identity.TenantID != "acme" {
 		t.Errorf("expected tenantID acme, got %q", finish.Identity.TenantID)
+	}
+}
+
+// sessionWithoutBearer is a malformed session: every field but the bearer.
+func sessionWithoutBearer() *transport.Session {
+	now := time.Now()
+	return &transport.Session{
+		ExpiresAt:        now.Add(time.Hour),
+		RefreshToken:     "refresh-of-no-session",
+		RefreshExpiresAt: now.Add(2 * time.Hour),
+	}
+}
+
+// TestLoginClient_FinishLogin_NoRefreshCredential: an issuer that mints no
+// refresh credential completes the login, and the response carries none.
+func TestLoginClient_FinishLogin_NoRefreshCredential(t *testing.T) {
+	svc := newMemUserAuthFactorService()
+	cred := []byte("cred-no-refresh")
+	enrolledFactor(t, svc, 1, auth.AuthFactorFIDO2, cred)
+	issuer := newMemSessionIssuer()
+	issuer.issueFn = func(context.Context, *auth.Identity) (*transport.Session, error) {
+		return &transport.Session{Bearer: "bearer-only", ExpiresAt: time.Now().Add(time.Hour)}, nil
+	}
+	lc := newLoginTestTransport(t, svc, &memUserLookup{principals: map[uint64]*auth.Principal{
+		1: {ID: 1, Username: "alice", TenantID: "acme", Active: true},
+	}}, issuer).LoginClient()
+
+	begin, err := lc.BeginLogin(context.Background(), transport.BeginLoginRequest{Type: transport.FactorTypeFIDO2})
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+	finish, err := lc.FinishLogin(context.Background(), transport.FinishLoginRequest{
+		SessionID: begin.SessionID,
+		Type:      transport.FactorTypeFIDO2,
+		LookupKey: cred,
+		Signature: testLoginProof,
+	})
+	if err != nil {
+		t.Fatalf("FinishLogin: %v", err)
+	}
+	if finish.Bearer != "bearer-only" {
+		t.Errorf("Bearer = %q, want the issuer's", finish.Bearer)
+	}
+	if finish.RefreshToken != "" || !finish.RefreshExpiresAt.IsZero() {
+		t.Errorf("refresh credential = %q until %v, want none", finish.RefreshToken, finish.RefreshExpiresAt)
+	}
+}
+
+// refreshThrough runs one Refresh against an issuer whose Refresh answers
+// (session, issuerErr), and checks that the issuer was asked once, for the
+// token the caller presented, and that no response came back.
+func refreshThrough(t *testing.T, session *transport.Session, issuerErr error) error {
+	t.Helper()
+	const token = "refresh-under-test"
+	issuer := newMemSessionIssuer()
+	var asked []string
+	issuer.refreshFn = func(_ context.Context, refreshToken string) (*transport.Session, error) {
+		asked = append(asked, refreshToken)
+		return session, issuerErr
+	}
+	resp, err := newSessionTransport(t, issuer).LoginClient().Refresh(context.Background(), token)
+	if resp != nil {
+		t.Errorf("Refresh returned a response alongside a refusal: %+v", resp)
+	}
+	if len(asked) != 1 || asked[0] != token {
+		t.Errorf("issuer was asked to refresh %q, want %q once", asked, token)
+	}
+	return err
+}
+
+// requireNoSessionRefusal asserts err refuses an issuer that answered a nil
+// error with no usable session.
+func requireNoSessionRefusal(t *testing.T, err error) {
+	t.Helper()
+	var invalid *transport.InvalidBearerError
+	if !errors.As(err, &invalid) || invalid.Reason != "session issuer returned no session" {
+		t.Fatalf("Refresh err = %T %v, want *transport.InvalidBearerError for the missing session", err, err)
+	}
+}
+
+func TestLoginClient_Refresh_NilSessionRefused(t *testing.T) {
+	requireNoSessionRefusal(t, refreshThrough(t, nil, nil))
+}
+
+// TestLoginClient_Refresh_EmptyBearerRefused: a session with no bearer is
+// refused whatever its other fields hold.
+func TestLoginClient_Refresh_EmptyBearerRefused(t *testing.T) {
+	requireNoSessionRefusal(t, refreshThrough(t, sessionWithoutBearer(), nil))
+}
+
+func TestLoginClient_Refresh_IssuerErrorReturned(t *testing.T) {
+	errRefresh := errors.New("refresh store unavailable")
+	if err := refreshThrough(t, nil, errRefresh); !errors.Is(err, errRefresh) {
+		t.Fatalf("Refresh err = %v, want the issuer's error", err)
 	}
 }
 

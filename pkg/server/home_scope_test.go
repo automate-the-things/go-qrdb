@@ -841,8 +841,8 @@ func TestHomeDataProbe_SeesLock(t *testing.T) {
 }
 
 // A tenant whose home group was never placed holds nothing in one: the probe
-// answers from its data, DROP DATABASE has no home to fence, and a lock call is
-// refused rather than served from the shared store. A tenant that does not
+// answers from its data, and DROP DATABASE and a lock call are refused rather
+// than served from the shared store. A tenant that does not
 // exist is an error, not a tenant with no data.
 func TestHomeScope_NoHomeGroupPlaced(t *testing.T) {
 	ctx := context.Background()
@@ -853,9 +853,8 @@ func TestHomeScope_NoHomeGroupPlaced(t *testing.T) {
 	has, err := scope.HasData(ctx, homeTenant)
 	require.NoError(t, err)
 	assert.False(t, has)
-	_, ok, err := scope.ReclaimStore(ctx, homeTenant, "orders")
-	require.NoError(t, err)
-	assert.False(t, ok)
+	_, _, err = scope.ReclaimStore(ctx, homeTenant, "orders")
+	require.ErrorIs(t, err, server.ErrRaftDatabaseUnknown)
 	locks, err := scope.Lock(homeTenant, "")
 	require.NoError(t, err)
 	_, err = locks.TryLock(ctx, "job", "worker-1", time.Minute, false)
