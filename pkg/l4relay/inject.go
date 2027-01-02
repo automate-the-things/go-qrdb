@@ -99,12 +99,6 @@ type relayedListener struct {
 
 // Accept returns the next relayed connection.
 func (l *relayedListener) Accept() (net.Conn, error) {
-	// A closed listener accepts nothing, also when a delivery is waiting.
-	select {
-	case <-l.done:
-		return nil, net.ErrClosed
-	default:
-	}
 	select {
 	case conn := <-l.conns:
 		return conn, nil
