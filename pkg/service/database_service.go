@@ -628,14 +628,21 @@ func addObserverReplica(
 	// persisted: the reconciler promotes a placed observer to a voter on
 	// its own (raftPromoter), outside any AdminService, and placement
 	// carries no attestation, so admitting the observer here would admit a
-	// voter around the gate.
-	if joinGate != nil {
-		return current, nil, false, joinGate.Admit(ctx, current.ShardID, r.ReplicaID, r.RaftAddr, "", nil)
+	// voter around the gate. A NodeAdmission answers for a tenant group
+	// instead (tenantJoinGate).
+	if gate := tenantJoinGate(ps, joinGate); gate != nil {
+		return current, nil, false, gate.Admit(ctx, current.ShardID, r.ReplicaID, r.RaftAddr, "", nil)
+	}
+	// A node the tenant's placement policy refuses is refused before
+	// anything is persisted, and again by the guarded placement write when
+	// the policy changes in between.
+	if aerr := ps.AdmitReplica(ctx, current.TenantID, r.RaftAddr); aerr != nil {
+		return current, nil, false, aerr
 	}
 	// Refuse a replica on a node that cannot apply what the group uses
 	// before anything is persisted: a refused add leaves the placement as
 	// it was, so no reconciler starts a shard there.
-	if _, aerr := admitReplica(raftHost, current.ShardID, r.RaftAddr); aerr != nil {
+	if _, aerr := admitReplica(ctx, raftHost, current.ShardID, r.RaftAddr); aerr != nil {
 		return current, nil, false, aerr
 	}
 	updated = clonePlacementWithReplica(current, r)
@@ -665,6 +672,45 @@ func addObserverReplica(
 	}
 
 	return updated, keyDeliveryErr, false, nil
+}
+
+// tenantJoinGate returns the join-attestation gate that decides a replica
+// add to a tenant's group: nil when none is set, or when ps's admission holds
+// a NodeAdmission, which appraises the same node per tenant and answers
+// instead (placement.Store.AdmissionAnswersJoins).
+func tenantJoinGate(ps *placement.Store, gate *cluster.JoinAttestationGate) *cluster.JoinAttestationGate {
+	if ps.AdmissionAnswersJoins() {
+		return nil
+	}
+	return gate
+}
+
+// admittedNodes returns how many of the cluster's nodes may hold a replica of
+// tenantID, and the refusal of one that may not (nil when all may).
+func (s *DatabaseService) admittedNodes(ctx context.Context, tenantID string) (int, error) {
+	var refusal error
+	size := s.placementScheduler.ClusterSize(func(raftAddr string) error {
+		err := s.placementStore.AdmitReplica(ctx, tenantID, raftAddr)
+		if err != nil && refusal == nil {
+			refusal = err
+		}
+		return err
+	})
+	return size, refusal
+}
+
+// placementRefusal returns err, a scheduler's failure to place tenantID's
+// replicas, joined with the refusal of a node the tenant's placement policy
+// keeps out when too few nodes were left: the scheduler counts a refused node
+// as missing and does not say why.
+func (s *DatabaseService) placementRefusal(ctx context.Context, tenantID string, err error) error {
+	if !errors.Is(err, placement.ErrInsufficientNodes) {
+		return err
+	}
+	if _, refusal := s.admittedNodes(ctx, tenantID); refusal != nil {
+		return errors.Join(err, refusal)
+	}
+	return err
 }
 
 // removeReplicaFromGroup is the "remove one replica" step shared by
@@ -1478,7 +1524,13 @@ func (s *DatabaseService) Drop(ctx context.Context, name string) error {
 			tenantID = dropping.TenantID
 		}
 	}
+	return s.dropOwned(ctx, tenantID, name, s.manager.Drop)
+}
 
+// dropOwned drops tenantID's database name with drop, the manager's drop that
+// resolves it: the log check first, then the placement fence, the drop, and the
+// placement's teardown. A database with no tenant id has no placement.
+func (s *DatabaseService) dropOwned(ctx context.Context, tenantID, name string, drop func(context.Context, string) error) error {
 	if err := s.checkLogs(ctx, tenantID, name); err != nil {
 		return err
 	}
@@ -1492,7 +1544,7 @@ func (s *DatabaseService) Drop(ctx context.Context, name string) error {
 		}
 	}
 
-	if err := s.manager.Drop(ctx, name); err != nil {
+	if err := drop(ctx, name); err != nil {
 		if hadPlacement && owned && isReclamationFailure(err) {
 			s.clearRaftPlacementFence(ctx, tenantID, name)
 		}
@@ -2183,7 +2235,7 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	// group of more than one replica would have its followers founded or
 	// invited around the gate. Refuse it here, before any quota reservation,
 	// placement or key distribution, so no reconciler starts a founder.
-	if s.joinAttestation != nil && cfg.Backend == database.BackendRaft && cfg.Replicas > 1 {
+	if tenantJoinGate(s.placementStore, s.joinAttestation) != nil && cfg.Backend == database.BackendRaft && cfg.Replicas > 1 {
 		return nil, &cluster.JoinAttestationError{
 			Reason: cluster.JoinAttestationMissing,
 			Err:    fmt.Errorf("database %q: a %d-replica raft group is placed without join attestations; create it with one replica", cfg.Name, cfg.Replicas),
@@ -2395,12 +2447,12 @@ func (s *DatabaseService) inviteReplicas(ctx context.Context, tenantID, name str
 		// With a join-attestation gate set, a follower joins as a voter
 		// only with an attestation, and an invite carries none: refuse
 		// each one rather than add it around the gate.
-		if s.joinAttestation != nil {
+		if gate := tenantJoinGate(s.placementStore, s.joinAttestation); gate != nil {
 			s.logger.Warn("raft: follower invite refused: join attestation required",
 				slog.String("tenant", tenantID),
 				slog.String("database", name),
 				slog.String("follower_node", replica.NodeID),
-				slog.Any("error", s.joinAttestation.Admit(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr, "", nil)))
+				slog.Any("error", gate.Admit(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr, "", nil)))
 			continue
 		}
 		if addErr := s.raftHost.AddFollowerNode(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr); addErr != nil {
@@ -2485,7 +2537,7 @@ func (s *DatabaseService) persistPlacement(ctx context.Context, tenantID string,
 		RF:       rf,
 	})
 	if err != nil {
-		return nil, err
+		return nil, s.placementRefusal(ctx, tenantID, err)
 	}
 	// Propagate the per-tenant-KEY WAL opt-in to every replica via the
 	// replicated placement table so followers materialized by the reconciler
@@ -2616,14 +2668,19 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 	}
 	tenantID := tenant.FromContext(ctx)
 	if tenantid.IsSystem(tenantID) {
-		// Bookkeeping, not ownership: ownedDatabase holds the system tenant to
-		// the one ownership rule like every tenant, but a system database was
+		// Bookkeeping, not ownership: GetForTenantIgnoringFence holds the
+		// system tenant to the one ownership rule like every tenant, and
+		// returns a database whose drop fence is set, so a repeated drop
+		// finishes an earlier one. A system database was
 		// never metered against a quota nor given a placement entry
 		// (CreateForTenant serves tenants), so there is nothing to release.
-		if _, err := s.ownedDatabase(ctx, name); err != nil {
+		// The manager drops it by owner and name too: another tenant's
+		// database of the same name is never the one dropped.
+		db, err := s.manager.GetForTenantIgnoringFence(ctx, name)
+		if err != nil {
 			return err
 		}
-		return s.Drop(ctx, name)
+		return s.dropOwned(ctx, db.TenantID(), name, s.manager.DropForTenant)
 	}
 
 	// wasRaft/replicaCount/wasDedicatedWAL back the quota release below.
@@ -3169,8 +3226,8 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 	// refuse with its refusal now, before the leader wait, the quota
 	// reservation and the placement plan, so a refused scale-up reserves
 	// nothing.
-	if s.joinAttestation != nil {
-		return nil, s.joinAttestation.Admit(ctx, p.ShardID, placement.MaxReplicaID(p)+1, "", "", nil)
+	if gate := tenantJoinGate(s.placementStore, s.joinAttestation); gate != nil {
+		return nil, gate.Admit(ctx, p.ShardID, placement.MaxReplicaID(p)+1, "", "", nil)
 	}
 
 	// AddObserver below is hard-rejected by go-quicraft until the shard
@@ -3200,7 +3257,7 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 		if reserved {
 			_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas, int64(delta))
 		}
-		return nil, err
+		return nil, s.placementRefusal(ctx, tenantID, err)
 	}
 
 	baseMaxID := placement.MaxReplicaID(p)

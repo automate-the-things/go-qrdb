@@ -1707,7 +1707,7 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 				"error":     err,
 			}).Warn("failed to ensure HNSW index after upsert")
 		} else {
-			if insertErr := index.Insert(req.ID, req.Vector); insertErr != nil {
+			if insertErr := replaceInIndex(index, req.ID, req.Vector); insertErr != nil {
 				v.logger.WithFields(map[string]interface{}{
 					"namespace": req.Namespace,
 					"id":        req.ID,
@@ -1763,7 +1763,7 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 	v.indexMu.RUnlock()
 
 	if exists {
-		if err := index.Insert(req.ID, req.Vector); err != nil {
+		if err := replaceInIndex(index, req.ID, req.Vector); err != nil {
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": req.Namespace,
 				"id":        req.ID,
@@ -1789,6 +1789,29 @@ func (v *vectorService) upsertVectorLocked(ctx context.Context, scoped string, r
 		Success:   true,
 		Created:   created,
 	}, nil
+}
+
+// indexReplacer is a live index that replaces the value of a vector it holds
+// as one step for a search.
+type indexReplacer interface {
+	Replace(id uint64, embedding []float32) error
+}
+
+// replaceInIndex inserts a vector into a live index, or replaces the value the
+// index holds for its ID: an HNSW index refuses an ID it already has, which
+// would leave searches on the old value. The caller holds v.writeMu.
+func replaceInIndex(index interfaces.HNSWIndex, id uint64, embedding []float32) error {
+	err := index.Insert(id, embedding)
+	if !errors.Is(err, hnsw.ErrDuplicateID) {
+		return err
+	}
+	if replacer, ok := index.(indexReplacer); ok {
+		return replacer.Replace(id, embedding)
+	}
+	if err := index.Delete(id); err != nil {
+		return err
+	}
+	return index.Insert(id, embedding)
 }
 
 // vectorIsNew reports whether no vector with id is stored in the scoped
@@ -2053,7 +2076,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 			}).Warn("failed to ensure HNSW index after batch upsert")
 		} else {
 			for i := range req.Vectors {
-				if insertErr := index.Insert(batchIDs[i], batchVectors[i]); insertErr != nil {
+				if insertErr := replaceInIndex(index, batchIDs[i], batchVectors[i]); insertErr != nil {
 					v.logger.WithFields(map[string]interface{}{
 						"namespace": req.Namespace,
 						"id":        batchIDs[i],
@@ -2112,7 +2135,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 
 	if exists {
 		for _, vec := range req.Vectors {
-			if err := index.Insert(vec.ID, vec.Vector); err != nil {
+			if err := replaceInIndex(index, vec.ID, vec.Vector); err != nil {
 				v.logger.WithFields(map[string]interface{}{
 					"namespace": req.Namespace,
 					"id":        vec.ID,

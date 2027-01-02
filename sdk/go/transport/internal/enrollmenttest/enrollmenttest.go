@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/enrollpolicy"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -55,6 +56,7 @@ func Run(t *testing.T, start func(t *testing.T, tenants *authtest.Tenants, svc *
 	}{
 		{"refused changes store nothing", served, checkRefusedChanges},
 		{"round trip", served, checkRoundTrip},
+		{"one setting at a time", served, checkOneSettingAtATime},
 		{"not configured", bare, checkNotConfigured},
 		{"closed", served, checkClosed},
 	} {
@@ -64,6 +66,48 @@ func Run(t *testing.T, start func(t *testing.T, tenants *authtest.Tenants, svc *
 			}
 		})
 	}
+}
+
+// RunRemote is Run for a transport that reaches its server over a wire, plus a
+// server whose cluster has not activated endorsement_enabled. The server start
+// builds lists active as its active cluster features; nil is the report of a
+// server that predates the list.
+func RunRemote(t *testing.T, start func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service, active []string) Client) {
+	t.Helper()
+	Run(t, func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service) Client {
+		t.Helper()
+		return start(t, tenants, svc, []string{string(featuregate.EnrollmentEndorsement)})
+	})
+	for _, c := range []struct {
+		name   string
+		active []string
+	}{
+		{"older server", nil},
+		{"not activated", []string{string(featuregate.PendingUserTTL)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tenants := authtest.NewTenants(t, tenantid.System, "acme")
+			client := start(t, tenants, servicetest.NewTenantEnrollment(t, tenants, nil), c.active)
+			if err := checkWithoutFeature(t.Context(), client); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// checkWithoutFeature reports a request of both settings that is sent to a
+// server without the feature, or a request of ek_required alone that is not.
+func checkWithoutFeature(ctx context.Context, c Client) error {
+	yes, no := true, false
+	got, err := set(ctx, c, &transport.SetTenantEnrollmentRequest{TenantID: "acme", EKRequired: &no, EndorsementEnabled: &yes})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		return fmt.Errorf("a set of both settings = %+v, %v, want a *transport.CapabilityUnsupportedError", got, outcome(err))
+	}
+	if err := checkUnset(ctx, c, "acme"); err != nil {
+		return fmt.Errorf("after a refused set of both settings: %w", err)
+	}
+	return checkRoundTrip(ctx, c)
 }
 
 // checkRefusedChanges reports a refused change that is accepted or stored.
@@ -106,15 +150,48 @@ func checkRoundTrip(ctx context.Context, c Client) error {
 	if err != nil {
 		return fmt.Errorf("SetTenantEnrollment: %w", err)
 	}
-	if stored.TenantID != "acme" || stored.EKRequired || !stored.EKRequiredSet || stored.UpdatedAt.IsZero() {
+	if stored.TenantID != "acme" || stored.EKRequired || !stored.EKRequiredSet || stored.EndorsementEnabled || stored.EndorsementEnabledSet || stored.UpdatedAt.IsZero() {
 		return fmt.Errorf("set answered %+v, want acme's stored opt-out", stored)
 	}
 	got, err := get(ctx, c, "acme")
 	if err != nil {
 		return fmt.Errorf("GetTenantEnrollment: %w", err)
 	}
-	if !got.UpdatedAt.Equal(stored.UpdatedAt) || got.EKRequired || !got.EKRequiredSet || got.UpdatedBy != stored.UpdatedBy {
+	if !got.UpdatedAt.Equal(stored.UpdatedAt) || got.EKRequired || !got.EKRequiredSet || got.EndorsementEnabled || got.EndorsementEnabledSet || got.UpdatedBy != stored.UpdatedBy {
 		return fmt.Errorf("read back %+v, want %+v", got, stored)
+	}
+	return nil
+}
+
+// checkOneSettingAtATime reports a change of one of acme's settings that
+// moves the other, or a request of both that does not store both.
+func checkOneSettingAtATime(ctx context.Context, c Client) error {
+	yes, no := true, false
+	type settings struct{ ekRequired, endorsementEnabled bool }
+	for _, step := range []struct {
+		name string
+		req  transport.SetTenantEnrollmentRequest
+		want settings
+	}{
+		{"both", transport.SetTenantEnrollmentRequest{EKRequired: &no, EndorsementEnabled: &yes}, settings{false, true}},
+		{"ek_required", transport.SetTenantEnrollmentRequest{EKRequired: &yes}, settings{true, true}},
+		{"endorsement_enabled", transport.SetTenantEnrollmentRequest{EndorsementEnabled: &no}, settings{true, false}},
+	} {
+		step.req.TenantID = "acme"
+		stored, err := set(ctx, c, &step.req)
+		if err != nil {
+			return fmt.Errorf("set of %s: %w", step.name, err)
+		}
+		if (settings{stored.EKRequired, stored.EndorsementEnabled}) != step.want || !stored.EKRequiredSet || !stored.EndorsementEnabledSet {
+			return fmt.Errorf("set of %s answered %+v, want %+v, both stored", step.name, stored, step.want)
+		}
+		got, err := get(ctx, c, "acme")
+		if err != nil {
+			return fmt.Errorf("read after a set of %s: %w", step.name, err)
+		}
+		if (settings{got.EKRequired, got.EndorsementEnabled}) != step.want || !got.EKRequiredSet || !got.EndorsementEnabledSet {
+			return fmt.Errorf("after a set of %s read %+v, want %+v, both stored", step.name, got, step.want)
+		}
 	}
 	return nil
 }

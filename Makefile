@@ -332,7 +332,9 @@ build-server-webui:
 # Release artifacts: qrdbd and the qrdb CLI per platform, plain and FIPS, static with CGO_ENABLED=0 and gms_pure_go.
 RELEASE_DIR         := dist
 RELEASE_PLATFORMS   ?= linux/amd64 linux/arm64
-RELEASE_FIPS_MODULE := latest
+# The -fips artifacts' module: Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+# scripts/check-release-artifacts.sh holds the same pin as its own literal, so changing this line alone fails the release.
+RELEASE_FIPS_MODULE := v1.26.0
 RELEASE_TAGS        := $(strip $(BUILD_TAGS) gms_pure_go)
 
 # release-build builds qrdbd and qrdb for $(1)=GOOS $(2)=GOARCH with suffix $(3) and GOFIPS140=$(4).
@@ -760,14 +762,14 @@ test-fips-leg:
 
 # The FIPS tier on the packages a range touches (#2489), so a lane can run before it pushes what the
 # merge queue's FIPS 140-3 shards would run on its change. FIPS_TOUCHED_ENV is the FIPS job's environment,
-# ci.yml's FIPS_ENV (fips_touched_test.go holds the two equal). FIPS_TOUCHED_GIT is the git that reads the
-# range, a seam for that test. BASE has a default of its own (check-changelog-fragments), and a calling
-# make exports its own, so both BASE and TIP must come from the command line. A revision is text another
+# ci.yml's FIPS_ENV, on the release's pinned module alone (fips_touched_test.go holds the two equal; the
+# merge queue also runs latest). FIPS_TOUCHED_GIT is the git that reads the range, a seam for that test.
+# BASE has a default of its own (check-changelog-fragments), and a calling make exports its own, so both BASE and TIP must come from the command line. A revision is text another
 # contributor may have chosen, so neither reaches the shell's source: both targets export them unexpanded
 # (as check-changelog-fragments does) as FIPS_TOUCHED_BASE and FIPS_TOUCHED_TIP, and fips-touched-resolve
 # turns them, as quoted shell variables, into the commit IDs base and tip that every later step uses. The
 # packages and their tests are the work tree's, so TIP must be HEAD (as in scripts/touched-packages.sh).
-FIPS_TOUCHED_ENV := GOFIPS140=latest GODEBUG=fips140=only
+FIPS_TOUCHED_ENV := GOFIPS140=$(RELEASE_FIPS_MODULE) GODEBUG=fips140=only
 FIPS_TOUCHED_GIT ?= git
 fips-touched-check = if [ '$(origin BASE)' != 'command line' ] || [ '$(origin TIP)' != 'command line' ] || \
 	[ -z "$$FIPS_TOUCHED_BASE" ] || [ -z "$$FIPS_TOUCHED_TIP" ]; then \
@@ -2461,8 +2463,9 @@ TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
 # TEST_TAGS_FULL_LEGS already run with -race and no -run or -skip filter
 # (coverage-leg's TAG_FLAG is BUILD_TAGS, LINT_TAGS joined by commas), so
 # test-tags runs it only over TEST_TAGS_FULL_PKGS: the TEST_TAGS_PKGS packages
-# those legs do not run. ./cmd/qrdbd is one, coverage-merge-subprocess.sh
-# --list takes it out of the auth leg. test/buildgates' TestTestTagsFullRung
+# those legs do not run. ./cmd/qrdbd and ./cmd/qrdb have a test that starts the
+# test binary again, so coverage-merge-subprocess.sh --list takes them out of
+# the auth leg. test/buildgates' TestTestTagsFullRung
 # fails if a package left out of TEST_TAGS_FULL_PKGS is not in those legs.
 #
 # The narrowing is off unless TEST_TAGS_NARROW=1, which ci.yml may set only on
@@ -2474,7 +2477,7 @@ TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
 # a reduced rung equal to it (etcd off under WITH_QRDB_ETCD=0) runs every
 # TEST_TAGS_PKGS package.
 TEST_TAGS_FULL_SET  := $(LINT_TAGS)
-TEST_TAGS_FULL_PKGS := ./cmd/qrdbd/...
+TEST_TAGS_FULL_PKGS := ./cmd/qrdbd/... ./cmd/qrdb
 TEST_TAGS_FULL_LEGS := auth service
 TEST_TAGS_FULL_LEG  := 1
 TEST_TAGS_FULL_AT   := 1
@@ -2861,7 +2864,7 @@ DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof \
 	test/performance/cmd/kvcompare test/performance/etcd-benchmark \
 	test/performance/qrdb test/performance/tikv test/vanguardprobe \
-	test/integration/testdata/released
+	test/integration/testdata/released test/integration/testdata/released-lean
 TOOLCHAIN_TAG   = $(shell cat $(DEVCONTAINER_DIR)/Dockerfile $(TOOL_PINS) $(foreach m,$(DEVCONTAINER_MODULES),$(m)/go.mod $(m)/go.sum) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = qrdb-toolchain:$(TOOLCHAIN_TAG)
 

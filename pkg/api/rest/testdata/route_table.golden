@@ -98,6 +98,7 @@ GET /v1/databases/list
 GET /v1/databases/{name}
 GET /v1/databases/{name}/barrier/officers
 GET /v1/databases/{name}/barrier/status
+GET /v1/databases/{name}/info
 GET /v1/dek/keys
 GET /v1/dek/status
 GET /v1/embedding/models

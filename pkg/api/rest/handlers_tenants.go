@@ -852,9 +852,28 @@ func (s *Server) handleGetTenantRegistration(w http.ResponseWriter, r *http.Requ
 }
 
 // setTenantEnrollmentRequest is the JSON payload for
-// PUT /v1/tenants/{id}/enrollment. A setting left out stays as it is.
+// PUT /v1/tenants/{id}/enrollment. A setting left out stays as it is; a null
+// one is refused.
 type setTenantEnrollmentRequest struct {
-	EKRequired *bool `json:"ek_required"`
+	EKRequired         settingBool `json:"ek_required"`
+	EndorsementEnabled settingBool `json:"endorsement_enabled"`
+}
+
+// errNullSetting refuses a setting given as null.
+var errNullSetting = errors.New("a setting is true or false, not null; leave it out to keep it as it is")
+
+// settingBool is a boolean field of a request that tells absent from null:
+// value stays nil when the field is absent, and null does not decode.
+type settingBool struct {
+	value *bool
+}
+
+// UnmarshalJSON decodes true or false.
+func (b *settingBool) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errNullSetting
+	}
+	return json.Unmarshal(data, &b.value)
 }
 
 // handleSetTenantEnrollment handles PUT /v1/tenants/{id}/enrollment -- changes
@@ -874,11 +893,7 @@ func (s *Server) handleSetTenantEnrollment(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsSetEnrollment) {
 		return
 	}
-	if req.EKRequired == nil {
-		writeErrorJSON(w, mapHTTPError(enrollpolicy.ErrNoSetting), enrollpolicy.ErrNoSetting)
-		return
-	}
-	cur, err := s.enrollment.SetEKRequired(ctx, id, *req.EKRequired)
+	cur, err := s.enrollment.Set(ctx, id, enrollpolicy.Change{EKRequired: req.EKRequired.value, EndorsementEnabled: req.EndorsementEnabled.value})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return

@@ -151,10 +151,13 @@ func (s *namespacedLeaseService) ownershipCompare(id int64) (service.Compare, bo
 // guardsInEntry implements leaseOwnership. Only the MVCC engine applies a
 // nested transaction (the extended transaction format), and it is the state
 // machine that keeps revision history; the KV state machines without it
-// refuse the guard's nesting.
+// refuse the guard's nesting. A service that does not say which it is over
+// (no service.RevisionHistoryReporter) is taken for one without: its leases
+// are decided before the proposal (requireOwned), which every state machine
+// can apply.
 func (s *namespacedLeaseService) guardsInEntry() bool {
 	r, ok := s.mvcc.(service.RevisionHistoryReporter)
-	return !ok || r.KeepsRevisionHistory()
+	return ok && r.KeepsRevisionHistory()
 }
 
 // Grant creates a new lease with the specified TTL and records this namespace

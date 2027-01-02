@@ -16,6 +16,7 @@ package enrollmenttest
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollmentsend"
 )
 
 var errBroken = errors.New("broken client")
@@ -44,6 +46,55 @@ func connect(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service)
 
 func TestRun(t *testing.T) {
 	Run(t, connect)
+}
+
+// remoteClient runs the remote transports' check before a set.
+type remoteClient struct {
+	Client
+	active []string
+}
+
+func (r remoteClient) SetTenantEnrollment(ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+	err := enrollmentsend.Require(ctx, req, func(context.Context) (*transport.CapabilitiesResponse, error) {
+		return &transport.CapabilitiesResponse{ActiveFeatures: r.active}, nil
+	}, http.StatusForbidden)
+	if err != nil {
+		return nil, err
+	}
+	return r.Client.SetTenantEnrollment(ctx, req)
+}
+
+func TestRunRemote(t *testing.T) {
+	RunRemote(t, func(t *testing.T, tenants *authtest.Tenants, svc *enrollpolicy.Service, active []string) Client {
+		t.Helper()
+		return remoteClient{Client: connect(t, tenants, svc), active: active}
+	})
+}
+
+func TestCheckWithoutFeature_ReportsBrokenClients(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rule brokenClient
+		want string
+	}{
+		{"sends both settings", brokenClient{set: answerSet("acme")}, "a set of both settings"},
+		{"stores a refused change", brokenClient{get: answerGet("acme", storedOptOut("acme"), nil)}, "after a refused set of both settings"},
+		{"refuses a set of ek_required", brokenClient{set: func(c Client, ctx context.Context, req *transport.SetTenantEnrollmentRequest) (*transport.TenantEnrollment, error) {
+			if req.EndorsementEnabled == nil {
+				return nil, errBroken
+			}
+			return c.SetTenantEnrollment(ctx, req)
+		}}, "SetTenantEnrollment: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tenants := authtest.NewTenants(t, tenantid.System, "acme")
+			broken := tc.rule
+			broken.Client = remoteClient{Client: connect(t, tenants, servicetest.NewTenantEnrollment(t, tenants, nil))}
+			if err := checkWithoutFeature(t.Context(), &broken); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Errorf("reported %v, want %q", err, tc.want)
+			}
+		})
+	}
 }
 
 // brokenClient passes each call to Client unless the rule it breaks is set.
@@ -152,6 +203,15 @@ func TestChecksReportBrokenClients(t *testing.T) {
 			rule: brokenClient{get: answerGet("acme", nil, errBroken)}, want: "GetTenantEnrollment: "},
 		{name: "loses the stored value", check: checkRoundTrip,
 			rule: brokenClient{get: answerGet("acme", &transport.TenantEnrollment{TenantID: "acme", EKRequired: true}, nil)}, want: "read back"},
+
+		{name: "refuses a set of one setting", check: checkOneSettingAtATime,
+			rule: brokenClient{set: refuseSet}, want: "set of both: "},
+		{name: "drops endorsement_enabled", check: checkOneSettingAtATime,
+			rule: brokenClient{set: answerSet("acme")}, want: "set of both answered"},
+		{name: "cannot read both settings", check: checkOneSettingAtATime,
+			rule: brokenClient{get: answerGet("acme", nil, errBroken)}, want: "read after a set of both"},
+		{name: "reads one setting only", check: checkOneSettingAtATime,
+			rule: brokenClient{get: answerGet("acme", storedOptOut("acme"), nil)}, want: "after a set of both read"},
 
 		{name: "sets without the service", check: checkNotConfigured, bare: true,
 			rule: brokenClient{set: answerSet("acme")}, want: "set without the service"},
