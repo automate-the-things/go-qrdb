@@ -1,6 +1,6 @@
 # RAG — CLI
 
-> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-qrdb · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Command group: `qrdb rag` — ingest documents, run semantic queries, and manage
@@ -77,7 +77,7 @@ List ingested documents in a namespace.
 |---|---|---|---|
 | `--namespace` | string | — | vector namespace to list |
 | `--limit` | int | 0 (no limit) | maximum documents |
-| `--offset` | int | 0 | zero-based pagination offset |
+| `--offset` | int | 0 | documents to skip; the order is not fixed between calls |
 
 ```bash
 qrdb rag list --namespace docs --limit 50 --offset 0 --output json
@@ -111,6 +111,8 @@ The response reports `chunks_removed`.
 
 `TestRAG_CLI_PerProtocol` (`test/integration/rag_cli_test.go`) runs every verb
 here over REST, gRPC, QUIC, MCP and the Unix socket against a node with no
-embedding provider: flag validation and the not-configured refusal. The
+embedding provider: flag validation and the not-configured refusal.
+`TestRAG_CLI_RefusesBadInput_PerProtocol` runs `ingest` against a configured
+node: a document over `rag.max_document_size` and a refused chunk setting. The
 configured path runs in the Docker `test/integration/api` suite
 (`TestRAGIngestQueryE2E`, `TestRAGListDeleteDocumentE2E`).
