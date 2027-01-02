@@ -436,16 +436,17 @@ const roleWriteAttempts = 10
 type putOutcome int
 
 const (
-	// putFailed: the write failed and the record is as it was.
+	// putFailed: the write was refused; nothing was written.
 	putFailed putOutcome = iota
 	// putCommitted: the record is the one written.
 	putCommitted
 	// putLost: another writer changed the record first; nothing was written.
 	putLost
 	// putOvertaken: the write's answer was lost and the record is now neither
-	// what it was nor what was written.
+	// what it was nor what was written. The write may have landed first.
 	putOvertaken
-	// putUnknown: the write's answer was lost and the record cannot be read.
+	// putUnknown: the write's answer was lost and the record is as it was, or
+	// cannot be read. The write may still commit.
 	putUnknown
 )
 
@@ -453,7 +454,8 @@ const (
 // bytes are still base, the ones r was computed from. It writes for
 // UpdateRole and for the reconcile, which UpdateRole cannot serve because its
 // system-role guard is precisely what that operation is sanctioned to bypass.
-// The name index is the caller's. err is set for putFailed and putUnknown.
+// The name index is the caller's. err is set for every outcome but
+// putCommitted.
 //
 // A store that cannot compare and swap is refused with ErrStoreNotAtomic, as
 // CreateRole refuses it: a plain write would undo another writer's change.
@@ -462,35 +464,47 @@ func (s *kvRoleStore) putRole(ctx context.Context, base []byte, r *Role, op stri
 	if !ok {
 		return putFailed, &StoreError{Op: op, Detail: "put primary", Err: ErrStoreNotAtomic}
 	}
+	return s.replaceRole(ctx, atomicStore.CompareAndSwap, base, r, op)
+}
+
+// swapFunc replaces the value of key with next while it is expected, and
+// reports whether it did.
+type swapFunc func(ctx context.Context, key string, expected, next []byte) (bool, error)
+
+// replaceRole is putRole with the store's conditional write given as swap.
+func (s *kvRoleStore) replaceRole(ctx context.Context, swap swapFunc, base []byte, r *Role, op string) (putOutcome, error) {
 	data, err := marshalRole(r)
 	if err != nil {
 		return putFailed, &StoreError{Op: op, Detail: "marshal", Err: err}
 	}
 	pk := primaryKey(r.ID)
-	swapped, err := atomicStore.CompareAndSwap(ctx, pk, base, data)
+	swapped, err := swap(ctx, pk, base, data)
 	if err == nil {
 		if swapped {
 			return putCommitted, nil
 		}
-		return putLost, nil
+		return putLost, lostRoleWrite(r.TenantID, op)
+	}
+	if errors.Is(err, kvstore.ErrNotApplied) {
+		return putFailed, &StoreError{Op: op, Detail: "put primary", Err: err}
 	}
 
-	// An error leaves the outcome open: the swap may have committed and only
-	// its answer been lost. The record says which. The read outlives ctx,
-	// whose end is the likeliest cause of the error.
+	// Any other error leaves the outcome open: the swap may have committed and
+	// only its answer been lost. A record that is the one written confirms it.
+	// One that is still base proves nothing, because the swap can commit after
+	// this read. The read outlives ctx, whose end is the likeliest cause of
+	// the error.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 	defer cancel()
 	stored, rerr := s.store.Get(rctx, pk)
-	switch {
-	case rerr != nil:
-		return putUnknown, &StoreError{Op: op, Detail: "put primary, outcome unknown", Err: errors.Join(err, rerr)}
-	case bytes.Equal(stored, data):
+	if rerr == nil && bytes.Equal(stored, data) {
 		return putCommitted, nil
-	case bytes.Equal(stored, base):
-		return putFailed, &StoreError{Op: op, Detail: "put primary", Err: err}
-	default:
-		return putOvertaken, nil
 	}
+	open := &StoreError{Op: op, Detail: "put primary, outcome unknown", Err: errors.Join(err, textOf(rerr))}
+	if rerr != nil || bytes.Equal(stored, base) {
+		return putUnknown, open
+	}
+	return putOvertaken, open
 }
 
 // lostRoleWrite is the error of a role write that lost to other writers on
@@ -506,6 +520,9 @@ func lostRoleWrite(tenantID, op string) error {
 // waitToRetry pauses before a lost role write is computed again, so that the
 // writer it lost to can finish.
 func (s *kvRoleStore) waitToRetry(ctx context.Context, op string) error {
+	if err := ctx.Err(); err != nil {
+		return &StoreError{Op: op, Detail: "waiting to read the role again", Err: err}
+	}
 	select {
 	case <-ctx.Done():
 		return &StoreError{Op: op, Detail: "waiting to read the role again", Err: ctx.Err()}

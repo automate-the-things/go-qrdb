@@ -37,9 +37,12 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward/replicaforwardtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp/mcphttp"
 )
@@ -341,6 +344,141 @@ func TestForwardToLeader_UnresolvableLeaderDoesNotForward(t *testing.T) {
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
 	if _, _, ok := f.forwardToLeader(ctx, mcpgo.CallToolRequest{}, "raft-unknown"); ok {
 		t.Fatal("forwardToLeader forwarded to a leader with no member record")
+	}
+}
+
+// notLeaderStore is a role store's KV whose node loses the lead of its shard:
+// it refuses what follows a hook's write as a former leader does. Its role
+// stores rename with single keys.
+type notLeaderStore struct {
+	*kvstore.MemoryKVStore
+	refusal error
+	// swap is the answer to a CompareAndSwap, after the write when lands.
+	swap  error
+	lands bool
+	// refuseReads and refuseRemovals are what the node refuses from the
+	// first CompareAndSwap on.
+	refuseReads, refuseRemovals bool
+	swapped                     atomic.Bool
+}
+
+func (s *notLeaderStore) HasGuardedBatch() bool { return false }
+
+func (s *notLeaderStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	s.swapped.Store(true)
+	if s.lands {
+		if applied, err := s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next); err != nil || !applied || s.swap == nil {
+			return applied, err
+		}
+	}
+	return false, s.swap
+}
+
+func (s *notLeaderStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if s.refuseRemovals {
+		return false, &kvstore.NotAppliedError{Err: s.refusal}
+	}
+	return s.MemoryKVStore.CompareAndDelete(ctx, key, expected)
+}
+
+func (s *notLeaderStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.refuseReads && s.swapped.Load() {
+		return nil, s.refusal
+	}
+	return s.MemoryKVStore.Get(ctx, key)
+}
+
+// TestReplicaForwardMCP_RoleUpdateIsForwardedOnlyWhenItsWriteWasRefused: a
+// role update goes to the leader when the node refused its write. An update
+// that wrote something, or may have, is answered here, whatever a later step
+// of it met, and the answer still tells the reader what that was.
+func TestReplicaForwardMCP_RoleUpdateIsForwardedOnlyWhenItsWriteWasRefused(t *testing.T) {
+	refusal := &service.NotLeaderError{ShardID: 1, LeaderID: 3, LeaderAddress: "raft-leader"}
+	refused := &kvstore.NotAppliedError{Err: refusal}
+	lost := &service.ProposeError{Err: errors.New("the answer was lost")}
+
+	for name, tc := range map[string]struct {
+		store     *notLeaderStore
+		rename    bool
+		forwarded int32
+	}{
+		"the write is refused":                       {store: &notLeaderStore{swap: refused}, forwarded: 1},
+		"the rename's write is refused":              {store: &notLeaderStore{swap: refused}, rename: true, forwarded: 1},
+		"the answer is lost, the read-back refused":  {store: &notLeaderStore{swap: lost, lands: true, refuseReads: true}},
+		"the rename stands, its clean-up is refused": {store: &notLeaderStore{lands: true, refuseRemovals: true}, rename: true},
+		"the rename's claim cannot be given back":    {store: &notLeaderStore{swap: refused, refuseRemovals: true}, rename: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ca := replicaforwardtest.NewCA(t)
+			var forwarded atomic.Int32
+			leaderMW := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithUserService(authtest.NewBindingUsers()))
+			leader := NewServer(newMockKVService(), nil, "127.0.0.1:0", WithTLS(ca.TLS(t, "node-3")), WithAuthMiddleware(leaderMW),
+				WithUserService(&mockUserService{}), WithRoleService(&mockRoleService{updateRoleFn: func(_ context.Context, req *role.UpdateRoleRequest) (*role.Role, error) {
+					forwarded.Add(1)
+					return &role.Role{ID: req.ID}, nil
+				}}))
+			if err := leader.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(leader.Stop)
+
+			tc.store.MemoryKVStore, tc.store.refusal = kvstore.NewMemoryKVStore(), refusal
+			roles, err := role.NewStore(tc.store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := roles.CreateRole(context.Background(), &role.CreateRoleRequest{
+				Name: "a", TenantID: authtest.BindingTenant, Permissions: []permission.Permission{permission.KVGet},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			members := replicaforwardtest.Members{
+				{NodeID: 3, Address: "raft-leader", APIEndpoints: map[cluster.APIProtocol]string{cluster.APIProtocolMCP: leader.Addr()}},
+			}
+			caller := authtest.NewFixedAuthenticator(&auth.Identity{Subject: "alice", TenantID: authtest.BindingTenant})
+			mw := authmw.New(&guardMCPAllowAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(caller), authmw.WithUserService(authtest.NewBindingUsers()))
+			ingress := NewServer(newMockKVService(), nil, "127.0.0.1:0", WithTLS(ca.TLS(t, "node-a")), WithAuthMiddleware(mw),
+				WithUserService(&mockUserService{}), WithRoleService(roles),
+				WithReplicaForwarding(replicaforward.Config{Locator: replicaforward.NewLocator(members, replicaforward.NewLeaderCache(), "raft-a", nil), RootCAs: ca.Pool, Timeout: 5 * time.Second}))
+			if err := ingress.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(ingress.Stop)
+
+			req := mcpgo.CallToolRequest{}
+			req.Params.Name = "qrdb_role_update"
+			args := map[string]any{"id": r.ID, "permissions": string(permission.KVPut)}
+			if tc.rename {
+				args["name"] = "b"
+			}
+			req.Params.Arguments = args
+			client := dialMCP(t, ingress.Addr(), &http.Client{Transport: &http.Transport{TLSClientConfig: ca.TLS(t, "")}})
+			res, err := client.CallTool(callCtx(t), req)
+
+			if n := forwarded.Load(); n != tc.forwarded {
+				t.Errorf("the leader was sent the update %d times, want %d", n, tc.forwarded)
+			}
+			if tc.forwarded > 0 {
+				if err != nil || res.IsError {
+					t.Errorf("CallTool = %+v, %v, want the leader's answer", res, err)
+				}
+				return
+			}
+			var answer string
+			switch {
+			case err != nil:
+				answer = err.Error()
+			case res.IsError:
+				answer = resultText(t, res)
+			default:
+				t.Fatalf("CallTool = %+v, want the update's own error", res)
+			}
+			if !strings.Contains(answer, "not leader") {
+				t.Errorf("answer %q does not say what the later step met", answer)
+			}
+		})
 	}
 }
 

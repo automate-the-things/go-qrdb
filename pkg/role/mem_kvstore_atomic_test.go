@@ -94,6 +94,25 @@ func (m *memKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gua
 // requires of a store before it claims an id in one.
 func (m *memKVStore) HasGuardedBatch() bool { return true }
 
+// HasGuardedBatch reports false: swapHookKVStore acts on the single-key
+// writes, which are how a store without a guarded batch renames a role.
+func (h *swapHookKVStore) HasGuardedBatch() bool { return false }
+
+// HasGuardedBatch reports false while a write is set to fail: failPut acts on
+// the single-key writes.
+func (f *faultStore) HasGuardedBatch() bool {
+	for _, n := range f.failPut {
+		if n > 0 {
+			return false
+		}
+	}
+	return !f.noBatch && f.fakeKVStore.HasGuardedBatch()
+}
+
+// HasGuardedBatch reports false while onCompareAndDelete is set: it acts on
+// the single-key delete.
+func (f *quotaFaultKV) HasGuardedBatch() bool { return f.onCompareAndDelete == nil }
+
 func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -110,6 +129,10 @@ func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Gu
 		}
 	}
 	for _, w := range writes {
+		if w.Delete {
+			m.data.Delete(w.Key)
+			continue
+		}
 		m.data.Store(w.Key, append([]byte(nil), w.Value...))
 	}
 	return true, nil

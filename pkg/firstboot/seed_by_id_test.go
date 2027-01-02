@@ -117,8 +117,9 @@ func TestBuiltInRoleAlreadySeededWithin_ByID(t *testing.T) {
 			t.Fatalf("GetRoleByName after the repair = (%+v, %v), want id %s", got, err, want.ID)
 		}
 		tk, err := kv.Get(ctx, testRoleTenantPrefix+want.TenantID+"/"+want.ID)
-		if err != nil || string(tk) != want.ID {
-			t.Fatalf("tenant index after the repair = (%q, %v), want %q", tk, err, want.ID)
+		// An entry is the role id, with the claim's generation after a NUL.
+		if id, _, _ := strings.Cut(string(tk), "\x00"); err != nil || id != want.ID {
+			t.Fatalf("tenant index after the repair = (%q, %v), want an entry of %q", tk, err, want.ID)
 		}
 	})
 

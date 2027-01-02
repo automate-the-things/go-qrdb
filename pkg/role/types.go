@@ -131,6 +131,12 @@ type Role struct {
 
 	// UpdatedAt records the last modification time (UTC).
 	UpdatedAt time.Time `json:"updatedAt"`
+
+	// generation tells this role from every other one created with its id. It
+	// is set at the create, never changes, and is empty on a record written
+	// before roles had one. The record keeps it (see roleRecord); no answer to
+	// a caller carries it.
+	generation string
 }
 
 // CreateRoleRequest holds parameters for creating a role.

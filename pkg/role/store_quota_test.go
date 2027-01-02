@@ -17,6 +17,7 @@ package role
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -72,7 +73,8 @@ type quotaFaultKV struct {
 	getErr  func(key string) error
 	putErr  func(key string) error
 	scanErr error
-	// onCompareAndDelete runs first; handled makes its answer the store's.
+	// onCompareAndDelete runs before the conditional delete of a role record;
+	// handled makes its answer the store's.
 	onCompareAndDelete func(key string) (handled, removed bool, err error)
 }
 
@@ -105,7 +107,7 @@ func (f *quotaFaultKV) Scan(ctx context.Context, prefix string, fn func(string, 
 }
 
 func (f *quotaFaultKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	if f.onCompareAndDelete != nil {
+	if f.onCompareAndDelete != nil && strings.HasPrefix(key, keyPrefixPrimary) {
 		if handled, removed, err := f.onCompareAndDelete(key); handled {
 			return removed, err
 		}
@@ -281,9 +283,9 @@ func TestRoleQuota_DeleteOfARecordAlreadyGoneFreesNothing(t *testing.T) {
 	q.requireCount(t, "acme", 1, 0)
 }
 
-// The record changes between the read and the conditional delete: the delete
-// reads it again and removes the new version.
-func TestRoleQuota_DeleteRetriesARecordThatChanged(t *testing.T) {
+// The record changes between the read and the conditional delete: it is no
+// longer the one the delete marked, so it stays, and so does its quota slot.
+func TestRoleQuota_DeleteKeepsARecordThatChanged(t *testing.T) {
 	kv := &quotaFaultKV{memKVStore: newMemKVStore()}
 	q := newMemQuota(1)
 	s := newMeteredRoleStore(t, kv, q)
@@ -300,14 +302,14 @@ func TestRoleQuota_DeleteRetriesARecordThatChanged(t *testing.T) {
 		}
 		return false, false, nil
 	}
-	if err := s.DeleteRole(ctx, "ops-id"); err != nil {
-		t.Fatalf("DeleteRole: %v", err)
+	if err := s.DeleteRole(ctx, "ops-id"); !errors.Is(err, tenant.ErrConcurrentUpdate) {
+		t.Fatalf("DeleteRole = %v, want tenant.ErrConcurrentUpdate", err)
 	}
-	if tries != 2 {
-		t.Fatalf("conditional deletes = %d, want 2", tries)
+	if tries != 1 {
+		t.Fatalf("conditional deletes = %d, want 1", tries)
 	}
-	q.requireCount(t, "acme", 0, 1)
-	requireRoleStored(t, kv.memKVStore, "ops-id", false)
+	q.requireCount(t, "acme", 1, 0)
+	requireRoleStored(t, kv.memKVStore, "ops-id", true)
 }
 
 func TestRoleQuota_AFailedDeleteKeepsTheSlot(t *testing.T) {
@@ -343,9 +345,12 @@ func TestRoleQuota_AFailedDeleteKeepsTheSlot(t *testing.T) {
 		if _, err := s.CreateRole(ctx, customRole("ops")); err != nil {
 			t.Fatalf("CreateRole: %v", err)
 		}
-		kv.getErr = failKey(key)
-		if err := s.deleteMeteredPrimary(ctx, "acme", "ops-id"); !errors.Is(err, errQuotaFault) {
-			t.Fatalf("deleteMeteredPrimary = %v, want the store's failure", err)
+		s.holders = revokerFunc(func() error {
+			kv.getErr = failKey(key)
+			return nil
+		})
+		if err := s.DeleteRole(ctx, "ops-id"); !errors.Is(err, errQuotaFault) {
+			t.Fatalf("DeleteRole = %v, want the store's failure", err)
 		}
 		q.requireCount(t, "acme", 1, 0)
 		requireRoleStored(t, kv.memKVStore, "ops-id", true)

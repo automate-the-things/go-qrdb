@@ -948,6 +948,8 @@ var errInjected = errors.New("injected storage fault")
 // so a wrapper that hid it would model a store this code rejects.
 type faultStore struct {
 	*fakeKVStore
+	// noBatch hides the guarded batch.
+	noBatch    bool
 	failPut    map[string]int
 	failDelete map[string]int
 	// failCompareAndDelete injects on the GUARDED delete, which is the one
@@ -1369,8 +1371,17 @@ func TestRoutingRoleService_ARetryNeverFreesAnotherTenantsClaim(t *testing.T) {
 //
 // The name index is the observable one: a leaked entry makes the name
 // permanently unusable in that tenant.
+//
+// On a store with a guarded batch the one batch removes every key or none.
 func TestRoutingRoleService_AnInterruptedDeleteLeaksNoIndexEntry(t *testing.T) {
+	t.Run("single-key writes", func(t *testing.T) { testInterruptedDelete(t, true) })
+	t.Run("guarded batch", func(t *testing.T) { testInterruptedDelete(t, false) })
+}
+
+func testInterruptedDelete(t *testing.T, noBatch bool) {
+	t.Helper()
 	tenantStore := newFaultStore()
+	tenantStore.noBatch = noBatch
 	resolver := &fakeResolver{
 		shared:  newFakeKVStore(),
 		tenants: map[string]kvstore.KVStore{"acme": tenantStore},
@@ -1390,9 +1401,18 @@ func TestRoutingRoleService_AnInterruptedDeleteLeaksNoIndexEntry(t *testing.T) {
 	}
 
 	// Fail the NAME-INDEX delete once, mid-delete.
-	tenantStore.failDelete["__sys:role_idx/name/acme/reusable"] = 1
+	tenantStore.failCompareAndDelete["__sys:role_idx/name/acme/reusable"] = 1
 	if derr := svc.DeleteRole(ctx, created.ID); !errors.Is(derr, errInjected) {
 		t.Fatalf("first delete = %v, want the injected fault", derr)
+	}
+	for key, kept := range map[string]bool{
+		primaryKey(created.ID):             true,
+		nameIndexKey("acme", "reusable"):   true,
+		tenantIndexKey("acme", created.ID): !noBatch,
+	} {
+		if v, gerr := tenantStore.Get(ctx, key); gerr != nil || (v != nil) != kept {
+			t.Errorf("after the interrupted delete Get(%q) = %q, %v, want it kept: %t", key, v, gerr, kept)
+		}
 	}
 
 	// The retry must COMPLETE the delete, not declare victory over a leak.

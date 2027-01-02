@@ -95,7 +95,7 @@ func (b kvSealBackend) PutIfAbsent(ctx context.Context, key string, data []byte)
 		nil,
 	)
 	if err != nil {
-		return false, err
+		return false, markNotApplied(err)
 	}
 	return resp.Succeeded, nil
 }
@@ -129,7 +129,7 @@ func putIfAllAbsent(ctx context.Context, tx service.TransactionServicer, key str
 		nil,
 	)
 	if err != nil {
-		return false, err
+		return false, markNotApplied(err)
 	}
 	return resp.Succeeded, nil
 }
@@ -159,7 +159,7 @@ func (b kvSealBackend) CompareAndDelete(ctx context.Context, key string, expecte
 		nil,
 	)
 	if err != nil {
-		return false, err
+		return false, markNotApplied(err)
 	}
 	return resp.Succeeded, nil
 }
@@ -188,7 +188,7 @@ func (b kvSealBackend) CompareAndSwap(ctx context.Context, key string, expected,
 		nil,
 	)
 	if err != nil {
-		return false, err
+		return false, markNotApplied(err)
 	}
 	return resp.Succeeded, nil
 }
@@ -354,25 +354,29 @@ func (a *fencedKVStoreAdapter) PutIfAllAbsent(ctx context.Context, key string, v
 // replicas cannot diverge — which is the cross-node guarantee an in-process
 // check-then-put cannot provide.
 func (a *kvStoreAdapter) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	return a.svc.PutIfAbsent(ctx, key, value)
+	applied, err := a.svc.PutIfAbsent(ctx, key, value)
+	return applied, markNotApplied(err)
 }
 
 // CompareAndDelete removes key only when its stored value still equals
 // expected, delegating to the KV service's own guarded delete.
 func (a *kvStoreAdapter) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	return a.svc.CompareAndDelete(ctx, key, expected)
+	applied, err := a.svc.CompareAndDelete(ctx, key, expected)
+	return applied, markNotApplied(err)
 }
 
 // CompareAndSwap replaces key's value only when it still equals expected.
 func (a *kvStoreAdapter) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	return a.svc.CompareAndSwap(ctx, key, expected, next)
+	applied, err := a.svc.CompareAndSwap(ctx, key, expected, next)
+	return applied, markNotApplied(err)
 }
 
 // SwapErasingHistory implements kvstore.HistoryEraser through
 // service.SwapErasingHistory, which refuses a service that cannot do it with
 // kvstore.ErrHistoryEraseUnsupported.
 func (a *kvStoreAdapter) SwapErasingHistory(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	return service.SwapErasingHistory(ctx, a.svc, key, expected, next)
+	applied, err := service.SwapErasingHistory(ctx, a.svc, key, expected, next)
+	return applied, markNotApplied(err)
 }
 
 // Put stores a key-value pair through the KV service.
@@ -794,12 +798,23 @@ func ExecuteGuardedBatch(ctx context.Context, tx service.TransactionServicer, gu
 		if errors.As(err, &unsupported) {
 			return false, &kvstore.GuardedBatchUnsupportedError{Err: err}
 		}
-		if errors.Is(err, service.ErrNotStored) {
-			return false, &kvstore.NotAppliedError{Err: err}
-		}
-		return false, err
+		return false, markNotApplied(err)
 	}
 	return resp.Succeeded, nil
+}
+
+// markNotApplied puts the error of a conditional write into kvstore's
+// vocabulary: one the service layer marks service.ErrNotStored proves that
+// nothing was written and becomes a kvstore.NotAppliedError, with the cause
+// intact. Any other error, whose write may stand, is returned as is. Every
+// conditional write of the adapters in this file answers through it, so a
+// caller that cannot import the service layer can tell a refused write from
+// one whose outcome is unknown.
+func markNotApplied(err error) error {
+	if errors.Is(err, service.ErrNotStored) {
+		return &kvstore.NotAppliedError{Err: err}
+	}
+	return err
 }
 
 // guardCompares translates each kvstore.Guard into the service.Compare the
