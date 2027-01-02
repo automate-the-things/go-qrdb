@@ -175,7 +175,10 @@ func (a *volumeHostAdapter) RecordDataFeature(shardID uint64, f feature.Feature)
 // opens the encrypted Pebble immediately and a sealed barrier would fail every
 // file open with seal.ErrSealed. The caller (TenantHostRegistry) drives the
 // barrier through Initialize (create) or Unseal (boot re-attach) first.
-func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, raftCfg qrdbconfig.RaftConfig, watchHubOpts []watch.HubOption, logger *slog.Logger, records ...dataFeatureRecord) (*tenantHost, error) {
+//
+// Every proposal of the returned services is admitted against writes; a nil
+// writes admits them all.
+func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.TenantBarrier, importSessionCfg qrdbconfig.ImportSessionConfig, indexCfg qrdbconfig.IndexConfig, tsCfg qrdbconfig.TimeSeriesConfig, raftCfg qrdbconfig.RaftConfig, watchHubOpts []watch.HubOption, writes *tenantWriteFence, logger *slog.Logger, records ...dataFeatureRecord) (*tenantHost, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -259,7 +262,7 @@ func newTenantHost(ctx context.Context, tenantID, dataRoot string, tb *seal.Tena
 		lessor:   lessor,
 		cancel:   cancel,
 		logger:   logger,
-		services: buildDataPlaneServices(adapter, tenantHostShardID, hub, importSessionCfg, indexCfg, tsCfg),
+		services: buildDataPlaneServices(fencedHost{volumeHostAdapter: adapter, tenantID: tenantID, fence: writes}, tenantHostShardID, hub, importSessionCfg, indexCfg, tsCfg),
 	}
 
 	// Leader-side lease-expiry sweeper. The tenant host is a single-node

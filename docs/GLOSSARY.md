@@ -161,7 +161,9 @@ names replication, not a storage technology.
 | Auth (mTLS+RBAC IAM), seal barrier, audit | ✅ always-on core | ✅ always-on core |
 | MVCC revisions, watch, lease, lock, transactions | ✅ | ✅ |
 | etcd compatibility | ❌ requires raft | ✅ (qrdb_etcd tag) |
-| Cluster membership, rebalance, shard backup | ❌ requires raft | ✅ |
+| Backup and verify | ✅ always encrypted | ✅ |
+| Restore into a serving node | ❌ refused | ✅ |
+| Cluster membership, rebalance | ❌ requires raft | ✅ |
 
 **Raft mode × state machine (`raft.sm_type`)**:
 

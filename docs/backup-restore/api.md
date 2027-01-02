@@ -6,11 +6,9 @@
 gRPC service `qrdb.v1.QRDBService`. The Unix socket transport serves the same
 gRPC wire over a UDS, so its methods match the gRPC column.
 
-**Raft mode only.** A standalone server is composed without the backup
-service: gRPC, Unix and QUIC answer `Unimplemented`; REST answers 501
-(`service not implemented: backup`) on `GET /v1/backups/list` and the
-`/v1/backups/{id}` routes, and does not register `POST /v1/backups` or
-`POST /v1/backups/restore`.
+**Run modes.** Both modes serve these calls under the same permissions. On a
+standalone server a backup is always encrypted, so Create must name a key,
+and Restore is refused while the server serves.
 
 ## Capability matrix
 
@@ -131,6 +129,18 @@ has already passed verification, named per shard.
 { "valid": true, "checksum_match": true,
   "expected_checksum": "9f2c…e41a", "actual_checksum": "9f2c…e41a" }
 ```
+
+Verifying an encrypted backup also unwraps its data key and authenticates its
+sealed manifest, then checks every stored artifact against the digest the
+manifest records, so the server needs the key the backup was taken with.
+`valid` is `false`, with the reasons in `errors`, when the checksum differs,
+the envelope is missing, the manifest cannot be opened (tampered, or the key is
+absent or wrong) or names an unknown run mode, or an artifact is missing,
+altered or not listed. A shard is named by its number and a standalone node's
+unit by its name, for example
+`unit tenant/acme: not found in the backup`. `checksum_match` reports the
+checksum alone and can be `true` while `valid` is `false`. A backup taken with
+`encryption: none` has no manifest: only its checksum is checked.
 
 ## Compression and encryption
 
