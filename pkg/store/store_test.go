@@ -998,6 +998,19 @@ func TestInvalidQueryError_UnsupportedQueryType(t *testing.T) {
 	}
 }
 
+func TestInvalidQueryError_LessorNotConfigured(t *testing.T) {
+	for reason, want := range map[string]bool{
+		"lessor not configured":  true,
+		"unsupported query type": false,
+		"lease not found":        false,
+		"":                       false,
+	} {
+		if got := (&InvalidQueryError{Reason: reason}).LessorNotConfigured(); got != want {
+			t.Errorf("LessorNotConfigured() = %v for reason %q, want %v", got, reason, want)
+		}
+	}
+}
+
 func TestNotOpenError(t *testing.T) {
 	e := &NotOpenError{}
 	if e.Error() != "pebbledb: store not open" {
